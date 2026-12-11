@@ -93,7 +93,7 @@ from catalog.services.vend_probe import (
     ProbeReport,
     summarize_probe,
 )
-from catalog.services.warehouses import WantedWarehouse
+from catalog.services.warehouses import BucketClaim, WantedWarehouse
 from lakehouse.database import Database
 from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.governed import fga_ids, fga_writes
@@ -125,6 +125,8 @@ management_router = APIRouter(prefix="/management/v1/warehouses", tags=["warehou
 _ID_RE = CONTROL_ID_RE
 #: The verb, on the estate root, of the identity that reconciles the warehouses git declares (ADR 0235).
 _DECLARES: Final = "can_declare_warehouses"
+#: The verb, on the estate root, that lets a create take over a bucket that stands with no warehouse's mark.
+_ADOPTS_BUCKET: Final = "can_adopt_bucket"
 
 
 def _validate_id(value: str, *, what: str) -> str:
@@ -156,6 +158,11 @@ async def create_warehouse(
     declaration, and grants its caller nothing: the project's admins own the warehouse through the project. A new
     warehouse is made marked; one git already declares converges onto the body; one made at its doors is refused 409
     and left as it stood, unless the create says ``adopt``.
+
+    **A bucket that stands** is admitted only when it carries this warehouse's mark, the tag the catalog writes on a bucket
+    it makes (:func:`catalog.services.warehouses.provision_bucket`); any other is refused 409 before the probe, with no
+    row, grant or catalog row written. ``adopt_bucket`` takes over one that carries no mark, and asks
+    ``can_adopt_bucket`` on the estate root besides the create's own gate.
     """
     wanted = wanted_warehouse(context.settings, body)
     await hierarchy.require_project_exists(database, wanted.project)
@@ -166,6 +173,10 @@ async def create_warehouse(
         # A declaration naming the warehouse's deletion protection asks what the protection door asks ([[LH-548]]).
         if body.protected is not None:
             await _require_project_admin(context, project=wanted.project)
+    # Taking over a bucket the catalog did not make hands its bytes to this project, so it is the estate's call, asked on
+    # the estate root on top of the create's own gate.
+    if body.adopt_bucket:
+        await door_gates.require_relation(context, relation=_ADOPTS_BUCKET, obj=context.settings.fga_root_object)
     record = await establish_warehouse(
         request, context, body, wanted=wanted, database=database, control=control, vendor=vendor, author=author_of(context.token)
     )
@@ -221,7 +232,7 @@ async def establish_warehouse(
     """Make the warehouse ``body`` names, or converge the one that stands onto it; the warehouse as written.
 
     What the create door does once its caller is authorized, and what the catalog does for a warehouse git declares
-    ([[XC-213]]): refuse an id or a bucket another warehouse holds, provision the bucket (idempotent) and probe its store,
+    ([[XC-213]]): refuse an id or a bucket another warehouse holds, provision the bucket under its mark and probe its store,
     then write the warehouse's row, give it its row in its own catalog and seed its grants, in that one transaction
     (:func:`_write`), and announce it. The probe refuses a store that ignores credential scope, a conditional put or the
     write tier's policy (400) and one it cannot reach (503), so no such warehouse is ever written ([[LH-481]],
@@ -231,7 +242,7 @@ async def establish_warehouse(
 
     Raises:
         NamespaceAlreadyExistsError: The id or the bucket is another warehouse's, or the id is this one's on another
-            bucket.
+            bucket, or the bucket stands in the store without this warehouse's mark and is not adopted.
         TableNotFoundError: The project is gone, or its delete has started.
         PermissionDeniedError: Git declares the warehouse and the create does not claim it.
         NotDeclaredByGitError: The create claims the warehouse without adopting it, and it stands unmarked or is kept
@@ -241,8 +252,12 @@ async def establish_warehouse(
         ConcurrentModificationError: Another write of the warehouse held its row past the wait; retry.
     """
     warehouse_id, project, bucket = wanted.id, wanted.project, wanted.bucket
-    standing = await _refuse_a_taken_id_or_bucket(database, wanted, settings=context.settings, owner=context.token)
-    await run_in_threadpool(warehouses.provision_bucket, bucket, context.settings.storage_options())
+    taken = await _refuse_a_taken_id_or_bucket(database, wanted, settings=context.settings, owner=context.token)
+    standing = taken.standing
+    # A row holding the bucket for this id is the authority, so it marks the bucket whatever it carries; any other create
+    # is admitted over a standing bucket only on its mark, or, when it adopts, while the bucket carries none.
+    claim = BucketClaim.HELD if taken.holds_bucket else BucketClaim.ADOPT if body.adopt_bucket else BucketClaim.MARKED
+    await run_in_threadpool(partial(warehouses.provision_bucket, bucket, context.settings.storage_options(), warehouse_id=warehouse_id, claim=claim))
     await _require_a_conforming_store(context.settings, vendor, f"s3://{bucket}", warehouse_id=warehouse_id, author=author)
     actor = author.actor if author is not None else None
     if body.protected is not None:
@@ -269,7 +284,18 @@ async def establish_warehouse(
     return record
 
 
-async def _refuse_a_taken_id_or_bucket(database: Database, wanted: WantedWarehouse, *, settings: Settings, owner: Caller | None) -> WarehouseRecord | None:
+class _Taken(BaseModel):
+    """What a create found holding its id: the warehouse that stands, and whether a row holds the bucket for the id."""
+
+    model_config = ConfigDict(frozen=True)
+
+    #: The warehouse as it stands, ``None`` for one new or deleted with its bytes kept.
+    standing: WarehouseRecord | None
+    #: Whether the id's row, standing or deleted with its bytes kept, holds the create's bucket.
+    holds_bucket: bool
+
+
+async def _refuse_a_taken_id_or_bucket(database: Database, wanted: WantedWarehouse, *, settings: Settings, owner: Caller | None) -> _Taken:
     """Refuse a create that would take another warehouse's id or bucket, move a warehouse to another bucket, or that
     the warehouse holding the id does not admit: one claiming nothing over a warehouse git declares, or one claiming
     for git, without adopting, a warehouse its doors manage or one deleted with its bytes kept.
@@ -280,7 +306,7 @@ async def _refuse_a_taken_id_or_bucket(database: Database, wanted: WantedWarehou
     naming either is refused, so no other project registers a bucket holding this project's data.
 
     Returns:
-        The warehouse as it stands, ``None`` for one new or deleted with its bytes kept.
+        The warehouse as it stands, and whether the id's row holds the bucket.
 
     Raises:
         NamespaceAlreadyExistsError: The id or the bucket belongs to another warehouse, or the id to this project's
@@ -318,7 +344,8 @@ async def _refuse_a_taken_id_or_bucket(database: Database, wanted: WantedWarehou
     # the ESTATE's store, so a row naming another store is refused unless the re-POST re-points it.
     if standing is not None and wanted.endpoint is None:
         require_estate_store(standing.endpoint, estate=settings.s3_endpoint, subject=f"warehouse {warehouse_id!r}")
-    return standing
+    # `_taken_by` admitted the id's row only on this bucket, so a row there holds it for this id.
+    return _Taken(standing=standing, holds_bucket=held is not None)
 
 
 def _taken_by(

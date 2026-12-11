@@ -128,11 +128,23 @@ async def recorded_grants(session: AsyncSession) -> set[GrantTuple]:
     return {GrantTuple(user=row.grantee, relation=row.relation, object=row.object) for row in rows}
 
 
-async def record_grant(session: AsyncSession, grant: GrantTuple, *, source: Source) -> bool:
-    """Record ``grant`` as ``source``'s, before its tuple is written, and say whether this call made the record; the
-    other writer's record of the tuple, where one stands, is untouched."""
-    row = insert(DeclaredGrantRow).values(object=grant.object, relation=grant.relation, grantee=grant.user, source=source)
-    made = await session.exec(row.on_conflict_do_nothing().returning(col(DeclaredGrantRow.object)))
+async def record_grant(session: AsyncSession, grant: GrantTuple, *, source: Source, written: bool) -> bool:
+    """Record ``grant`` as ``source``'s and say whether this call made or changed the record; the other writer's record
+    of the tuple, where one stands, is untouched.
+
+    ``written`` records a tuple the writer writes, before it is written, and marks a standing record of a tuple it only
+    found as written from then on. A record of a tuple found standing (``written`` false) is made only where none
+    stands, so it never unmarks one the writer wrote."""
+    row = insert(DeclaredGrantRow).values(object=grant.object, relation=grant.relation, grantee=grant.user, source=source, written=written)
+    if written:
+        settled = row.on_conflict_do_update(
+            index_elements=[col(DeclaredGrantRow.object), col(DeclaredGrantRow.relation), col(DeclaredGrantRow.grantee), col(DeclaredGrantRow.source)],
+            set_={"written": True},
+            where=col(DeclaredGrantRow.written).is_(False),
+        )
+    else:
+        settled = row.on_conflict_do_nothing()
+    made = await session.exec(settled.returning(col(DeclaredGrantRow.object)))
     return made.first() is not None
 
 
@@ -142,10 +154,18 @@ async def is_recorded(session: AsyncSession, grant: GrantTuple, *, source: Sourc
     return found.first() is not None
 
 
-async def identity_grants_on(session: AsyncSession, obj: str) -> set[tuple[str, str]]:
-    """Each ``(user, relation)`` on ``obj`` the declaring identity granted and has not taken back."""
+async def identity_wrote(session: AsyncSession, grant: GrantTuple) -> bool | None:
+    """Whether the declaring identity wrote the tuple it recorded (``True``) or found it standing (``False``); ``None``
+    where it recorded none."""
+    found = await session.exec(select(col(DeclaredGrantRow.written)).where(*_row_of(grant, IDENTITY)))
+    return found.first()
+
+
+async def identity_grants_on(session: AsyncSession, obj: str) -> dict[tuple[str, str], bool]:
+    """Each ``(user, relation)`` on ``obj`` the declaring identity recorded and has not let go, with whether it wrote the
+    tuple."""
     rows = await session.exec(select(DeclaredGrantRow).where(col(DeclaredGrantRow.object) == obj, col(DeclaredGrantRow.source) == IDENTITY))
-    return {(row.grantee, row.relation) for row in rows}
+    return {(row.grantee, row.relation): row.written for row in rows}
 
 
 async def identity_grants_to(session: AsyncSession, grantee: str) -> list[GrantTuple]:
@@ -159,9 +179,17 @@ async def identity_grants_to(session: AsyncSession, grantee: str) -> list[GrantT
     return [GrantTuple(user=row.grantee, relation=row.relation, object=row.object) for row in rows]
 
 
-async def forget_grant(session: AsyncSession, grant: GrantTuple, *, source: Source) -> None:
-    """Remove ``source``'s record of ``grant``, once its tuple is revoked; another writer's record of it stays."""
-    await session.exec(delete(DeclaredGrantRow).where(*_row_of(grant, source)))
+async def forget_grant(session: AsyncSession, grant: GrantTuple, *, source: Source) -> bool | None:
+    """Remove ``source``'s record of ``grant``, once its tuple is revoked, and answer the ``written`` the record had, read
+    by the statement that deletes it (``None`` where there was none); another writer's record of it stays."""
+    gone = await session.exec(delete(DeclaredGrantRow).where(*_row_of(grant, source)).returning(col(DeclaredGrantRow.written)))
+    return gone.scalars().first()
+
+
+async def forget_found_grant(session: AsyncSession, grant: GrantTuple) -> None:
+    """Remove the declaring identity's record of ``grant`` where it found the tuple standing (``written`` false), leaving
+    the tuple: a record it wrote the tuple for, which a grant of its own may have made meanwhile, stays."""
+    await session.exec(delete(DeclaredGrantRow).where(*_row_of(grant, IDENTITY), col(DeclaredGrantRow.written).is_(False)))
 
 
 async def forget_grants_on(session: AsyncSession, obj: str) -> None:

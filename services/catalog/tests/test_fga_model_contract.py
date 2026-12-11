@@ -118,11 +118,11 @@ def _catalog_pairs(monkeypatch: pytest.MonkeyPatch) -> set[tuple[str, str]]:
     #    directly in a warehouse is the warehouse, which the resolver governs a one-segment namespace name as — so each
     #    can_create_* must resolve on BOTH types.
     resolver = Resolver(cast("Request", None), settings)
-    for resource in rungs.CREATE_ON_PARENT_SUFFIXES:
-        nested = rungs.create_parent_rung(resource, ["acme-wh", "parent_ns", "child"])
+    for resource, suffix in ((resource, suffix) for resource, suffixes in rungs.CREATE_ON_PARENT_SUFFIXES.items() for suffix in suffixes):
+        nested = rungs.create_parent_rung(resource, ["acme-wh", "parent_ns", "child"], suffix=suffix)
         assert nested is not None
         pairs.add((_rung_type(nested), nested.relation))
-        top = rungs.create_parent_rung(resource, ["acme-wh", "child"])
+        top = rungs.create_parent_rung(resource, ["acme-wh", "child"], suffix=suffix)
         assert top is not None and isinstance(top.on, write_judge.Named)
         warehouse = asyncio.run(resolver.object(top.on.kind, list(top.on.segments)))
         assert warehouse is not None and _obj_type(warehouse) == "warehouse", f"a create directly in a warehouse is asked on {warehouse!r}"

@@ -201,6 +201,11 @@ type estate
         define can_declare_unowned_run_rule: owner
         # Deregistering a table no uuid identifies, which therefore holds no grant of its own ([[LH-534]]).
         define can_deregister_unidentified_table: owner
+        # Taking over, as a warehouse's, a bucket that stands in the store with no warehouse's mark: one the catalog did
+        # not make, which may hold anyone's bytes. The estate's administrator alone: the declaring identity never takes a
+        # bucket over (a warehouse git declares names a bucket the catalog makes), and no project admin does, since the
+        # bucket is not theirs to claim.
+        define can_adopt_bucket: owner
         # The catalog's refused events owed (`/management/v1/events-owed`): reading them, and asking for one again or
         # ending it. Two verbs, since a retry publishes an event and a read does not.
         define can_read_parked_events: owner
@@ -288,6 +293,12 @@ type warehouse
     define reader_effective: reader or writer_effective
     define describer: [user, role#assignee, user with non_expired_grant, role#assignee with non_expired_grant]
     define describer_effective: describer or reader_effective or describer from project
+    # CREATING WITHOUT REACHING THE SIBLINGS: `creator` makes tables and namespaces here and sees the containers it may
+    # make them in, and reads and writes no table it did not make; what it makes, it owns, as every create's caller
+    # does. Off the ladder on purpose: no data rung reads it, so a pipeline that lands new tables holds no right over
+    # the ones already there. A writer creates too.
+    define creator: [user, role#assignee, user with non_expired_grant, role#assignee with non_expired_grant]
+    define creator_effective: creator or writer_effective
     # THE MAINTENANCE IDENTITY, the platform's own: the catalog writes it for `LANCE_FGA_MAINTAINERS` at warehouse
     # create and backfill, no grant door hands it out, and it alone opens the maintain storage tier
     # (`table.can_vend_maintain`, ADR 0156 C4). One tuple per warehouse keeps the grant enumerable.
@@ -407,14 +418,15 @@ type warehouse
     # to something you were deliberately given is not a leak, and it is the whole browse story.
     #
     # BOUNDED BY CONSTRUCTION ([[LH-222]]): `visible_below` is "a grant on this object or anywhere below it". It reads
-    # the STORED rungs alone, and only the five that make a describer (`owner`, `modifier`, `writer`, `reader`,
-    # `describer`), and recurses
+    # the STORED rungs alone, the five that make a describer (`owner`, `modifier`, `writer`, `reader`, `describer`)
+    # and `creator`, which sees the containers it creates in, and recurses
     # downward through `child`. Each object it reaches contributes its own tuples and never asks its parent, because
     # whatever a descendant inherits from above is already answered by `describer_effective` on the object being
     # checked. A refusal therefore costs one walk of the subtree, where recursing through the children's effective
     # rungs made every descendant walk back up to the project.
-    define visible_below: owner or modifier or writer or reader or describer or visible_below from child
-    define can_get_metadata: describer_effective or visible_below from child
+    define visible_below: owner or modifier or writer or reader or describer or creator or visible_below from child
+    # `creator_effective` sees this container, and no table in it: a table's `can_get_metadata` reads its own ladder.
+    define can_get_metadata: describer_effective or creator_effective or visible_below from child
     # NOTIFICATION delivery, and it is deliberately NOT `can_get_metadata`.
     #
     # `can_get_metadata` answers "is there anything beneath this you may see?" — that is the right
@@ -431,8 +443,18 @@ type warehouse
     # op->privilege mapping: it is the verb the lakehouse publishes for any notifier, asked through the decision
     # door — and as a `can_*` it takes no direct assignment, it names a role (§10.4).
     define can_be_notified: reader_effective
-    define can_create_namespace: writer_effective
-    define can_create_table: writer_effective
+    define can_create_namespace: creator_effective
+    define can_create_table: creator_effective
+    # REGISTERING existing storage as a table asks more than creating one: a create makes new bytes the caller writes,
+    # and a register attaches bytes that are already there, which the caller may have no right to, so it is the
+    # modifier's. Declared here as well as on `namespace` for the reason the `can_create_*` relations are.
+    define can_register_table: modifier_effective
+    # THE RECOVERY WINDOW AND THE PROTECTION BELOW ARE THE WAREHOUSE OWNER'S POLICY (ADR 0146). A drop with
+    # `purge=true` under a grace period destroys what the window would keep, and a cascade with `force=true` removes
+    # objects another owner protected; each asks its own verb, held from the warehouse's owners down, so neither a
+    # modifier of a table nor of a namespace turns the warehouse's policy off per request.
+    define can_skip_recovery_window: owner_effective
+    define can_override_descendant_protection: owner_effective
     # The warehouse root is ALSO the create-on-parent target for a TOP-LEVEL child (no enclosing
     # namespace) when `fga_lock_root_create` is on, so every `can_create_*` the app can check on a parent
     # must exist on BOTH `namespace` and `warehouse` — otherwise the check 400s ("relation not found") and
@@ -454,6 +476,7 @@ type warehouse
     define can_grant_writer: manage_grants or (writer_effective and pass_grants)
     define can_grant_reader: manage_grants or (reader_effective and pass_grants)
     define can_grant_describer: manage_grants or (describer_effective and pass_grants)
+    define can_grant_creator: manage_grants or (creator_effective and pass_grants)
     # Maintaining is a bring-your-own compaction's rung (ADR 0162): `version/create` admits a `ReserveFragments`
     # and a `Rewrite` only from a `maintainer`. A job's own identity is never an owner (LH-433), so it is granted
     # this rung, with the same grant option as `writer`; the maintain-tier credential stays `maintenance`'s alone.
@@ -509,6 +532,9 @@ type namespace
     define reader_effective: reader or writer_effective or reader_effective from parent
     define describer: [user, role#assignee, user with non_expired_grant, role#assignee with non_expired_grant]
     define describer_effective: describer or reader_effective or describer_effective from parent
+    # See the `warehouse` rung: makes tables and namespaces here and beneath, sees the containers, reaches no table.
+    define creator: [user, role#assignee, user with non_expired_grant, role#assignee with non_expired_grant]
+    define creator_effective: creator or writer_effective or creator_effective from parent
     # The maintainer rung is SEPARATE from writer IN BOTH DIRECTIONS, which is the whole point of it.
     # A writer is not a maintainer, and — the half that matters — a MAINTAINER IS NOT A WRITER: the
     # sweep may rewrite a dataset's files and reclaim its versions, and may not change what the data
@@ -552,8 +578,8 @@ type namespace
     # Upward visibility — same rule and same reason as `warehouse#can_get_metadata`. Recursive through
     # `child: [namespace, ...]`, so a grant nested three namespaces deep lights the whole path to it.
     # Bounded as on the warehouse: `visible_below` reads stored rungs and recurses downward only.
-    define visible_below: owner or modifier or writer or reader or describer or visible_below from child
-    define can_get_metadata: describer_effective or visible_below from child
+    define visible_below: owner or modifier or writer or reader or describer or creator or visible_below from child
+    define can_get_metadata: describer_effective or creator_effective or visible_below from child
     # NOTIFICATION delivery, and it is deliberately NOT `can_get_metadata` — see `warehouse` above for
     # the full reasoning. In one line: `can_get_metadata` answers "is there anything beneath this you
     # may see?", which is right for a breadcrumb and wrong for interrupting someone, and since C1 it
@@ -562,8 +588,13 @@ type namespace
     define can_be_notified: reader_effective
     # The decision scope of the warehouse or namespace above ([[LH-563]]).
     define can_decide_access: can_decide_access from parent
-    define can_create_namespace: writer_effective
-    define can_create_table: writer_effective
+    define can_create_namespace: creator_effective
+    define can_create_table: creator_effective
+    # Registering existing storage as a table, the modifier's: see `warehouse`.
+    define can_register_table: modifier_effective
+    # The warehouse owner's policy, asked where it applies: see `warehouse`.
+    define can_skip_recovery_window: can_skip_recovery_window from parent
+    define can_override_descendant_protection: can_override_descendant_protection from parent
     # Creating a materialized view is a create-on-parent op gated on the enclosing namespace (writer rung),
     # exactly like can_create_table — the view itself does not exist yet at authorization time.
     define can_create_materialized_view: writer_effective
@@ -588,6 +619,7 @@ type namespace
     define can_grant_writer: manage_grants or (writer_effective and pass_grants)
     define can_grant_reader: manage_grants or (reader_effective and pass_grants)
     define can_grant_describer: manage_grants or (describer_effective and pass_grants)
+    define can_grant_creator: manage_grants or (creator_effective and pass_grants)
     define can_grant_maintainer: manage_grants or (maintainer_effective and pass_grants)
     # The same tier as its three neighbours, and at the SAME level as the rung it confers:
     # `classifier` cascades `... from parent`, so a tenant grant made here reaches every table
@@ -687,6 +719,9 @@ type table
     # contract below all read `modifier_effective`, which an owner holds through the ladder. None of them hands out
     # access: that is `manage_grants`, which no data rung below `owner` reaches.
     define can_drop: modifier_effective
+    # A drop that skips the recovery window its warehouse keeps: the warehouse owner's policy, see `warehouse`. Not this
+    # table's owner's, so the caller who made a table does not turn the window off for it.
+    define can_skip_recovery_window: can_skip_recovery_window from parent
     # ARMING OR DISARMING deletion protection ([[LH-055]]). A DISTINCT ACTION over the SAME effective
     # tier as the destruction it guards — the reference model's shape, and the reason it is a non-problem
     # there that protection and drop share a tier: they are two actions, not one collapsed permission.

@@ -15,6 +15,8 @@ import pytest
 from botocore.exceptions import EndpointConnectionError
 from fastapi.testclient import TestClient
 from lance_namespace import DescribeNamespaceRequest, LanceNamespace, ListNamespacesRequest, connect
+from moto.core.models import DEFAULT_ACCOUNT_ID
+from moto.s3.models import s3_backends
 from pydantic import SecretStr
 
 from catalog.api.dependencies import get_vendor, request_settings
@@ -352,7 +354,7 @@ def test_create_warehouse_reserved_bucket_refused(client: TestClient, tmp_path: 
     # (LANCE_RESERVED_BUCKETS, populated by the chart from objectStore.buckets) are platform storage — no
     # project may register a warehouse over them.
     provisioned: list[str] = []
-    monkeypatch.setattr(wh_svc, "provision_bucket", lambda bucket, so: provisioned.append(bucket))
+    monkeypatch.setattr(wh_svc, "provision_bucket", lambda bucket, so, **claim: provisioned.append(bucket))
     app_of(client).dependency_overrides[request_settings] = lambda: _settings(tmp_path, moto_url, reserved="lance-source")
     _mk_projects(client, "evil")
     for bucket in ("lance-catalog", "lance-source"):  # the shared root + a configured zone bucket
@@ -445,8 +447,7 @@ def test_a_warehouse_deleted_with_its_bytes_kept_holds_its_bucket_until_it_comes
     """A plain delete keeps the bucket's bytes, so the deleted warehouse keeps the bucket (ADR 0230 §1): no other
     warehouse is registered on it, the project that owns it is not deleted from under it, and only the same warehouse,
     its id, project and bucket, comes back on it. A delete that purges the bucket ends the warehouse, and another project
-    may then register the bucket."""
-    monkeypatch.setattr(wh_svc, "purge_bucket", lambda bucket, so, *, before_each_delete: 0)
+    may then register the bucket, which the purge removed with its mark."""
     app_of(client).dependency_overrides[request_settings] = lambda: _settings(tmp_path, moto_url)
     _mk_projects(client, "acme", "globex")
     assert client.post("/management/v1/warehouses", json={"id": "wh-kept", "project": "acme", "bucket": "kept-bkt"}).status_code == 200
@@ -459,11 +460,17 @@ def test_a_warehouse_deleted_with_its_bytes_kept_holds_its_bucket_until_it_comes
     retired = client.delete("/management/v1/projects/acme")
     back = client.post("/management/v1/warehouses", json={"id": "wh-kept", "project": "acme", "bucket": "kept-bkt"})
     purged = client.delete("/management/v1/warehouses/wh-kept", params={"purge_bucket": "true"})
+    # S3 removes a bucket's tags with the bucket; moto keeps them by the bucket's ARN past its delete
+    # (`moto/s3/models.py`: `delete_bucket` pops the bucket, `put_bucket_tagging` keys the tagger by ARN), so a bucket
+    # made again under the name would read the purged warehouse's mark. Dropped here as the store drops them.
+    s3_backends[DEFAULT_ACCOUNT_ID]["aws"].tagger.delete_all_tags_for_resource("arn:aws:s3:::kept-bkt")
     adopted = client.post("/management/v1/warehouses", json={"id": "wh-g1", "project": "globex", "bucket": "kept-bkt"})
 
     answers = [(answer.status_code, answer.json().get("code")) for answer in (rival, beside, moved, retired, back, purged, adopted)]
     expected = [(409, 2), (409, 2), (409, 2), (409, 3), (200, None), (200, None), (200, None)]
-    assert (gone, answers, retired.json().get("holds")) == (404, expected, ["wh-kept"]), [answer.text for answer in (rival, beside, moved, retired, back)]
+    assert (gone, answers, retired.json().get("holds")) == (404, expected, ["wh-kept"]), [
+        answer.text for answer in (rival, beside, moved, retired, back, purged, adopted)
+    ]
 
 
 def test_a_replayed_delete_answers_the_first_one_and_leaves_a_warehouse_registered_since(

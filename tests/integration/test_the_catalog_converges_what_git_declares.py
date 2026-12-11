@@ -361,7 +361,7 @@ def test_what_the_declaring_identity_marked_is_released_to_its_doors_once_git_na
 def test_the_declaring_identitys_revoke_takes_back_only_a_rung_it_granted_and_a_tick_takes_none_of_them(estate: Estate) -> None:
     """A rung the declaring identity grants where the store lacked it is recorded as its own, which the catalog's tick
     reads as none of its: the tick revokes nothing of it. A rung somebody granted at the door first is theirs, so the
-    identity's grant of it records nothing and its revoke leaves it, at a warehouse's door, a namespace's and a
+    identity's grant of it records it as not written by the identity and its revoke leaves it, at a warehouse's door, a namespace's and a
     project's members alike. Its records of a project and a warehouse end with them: a rung granted at a door on one
     made again under the id is not the identity's to take back, and neither is a rung somebody took away and granted
     again at the door, on the members door and a namespace's."""

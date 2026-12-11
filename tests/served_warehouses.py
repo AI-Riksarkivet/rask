@@ -23,7 +23,7 @@ def serve_warehouse(database_url: str, settings: Settings, record: Mapping[str, 
     """Provision ``record``'s warehouse as its create door does, on the store and the database ``settings`` and
     ``database_url`` name; the warehouse as its row reads."""
     served = seeding.warehouse({"bucket": f"{record['id']}-{token_hex(4)}", **record})
-    warehouses.provision_bucket(served.bucket, settings.storage_options())
+    warehouses.provision_bucket(served.bucket, settings.storage_options(), warehouse_id=served.id, claim=warehouses.BucketClaim.HELD)
     seeding.put_warehouse(database_url, served.model_dump(mode="json"))
     warehouses.ensure_catalog_row(catalog_of(settings, served), served.id)
     return served

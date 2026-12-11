@@ -799,8 +799,11 @@ securityContext:
 {{- toPrettyJson (dict "Version" "2012-10-17" "Statement" $statements) -}}
 {{- end -}}
 
+{{- /* A bucket the catalog makes for a warehouse carries that warehouse's mark, the bucket tag `rask.warehouse`, which
+the catalog reads before it takes a bucket that already stands and writes on one it makes or adopts
+(`catalog.services.warehouses.provision_bucket`); no vended session names a bucket action, so only the catalog writes it. */ -}}
 {{- define "lance.objectStorePolicy.catalog" -}}
-{{- toJson (list (dict "Sid" "TheWholeDataPlaneItGoverns" "Effect" "Allow" "Action" (list "s3:ListBucket" "s3:GetBucketLocation" "s3:ListAllMyBuckets" "s3:GetObject" "s3:PutObject" "s3:DeleteObject" "s3:AbortMultipartUpload" "s3:CreateBucket" "s3:DeleteBucket") "Resource" (list "arn:aws:s3:::*" "arn:aws:s3:::*/*"))) -}}
+{{- toJson (list (dict "Sid" "TheWholeDataPlaneItGoverns" "Effect" "Allow" "Action" (list "s3:ListBucket" "s3:GetBucketLocation" "s3:ListAllMyBuckets" "s3:GetObject" "s3:PutObject" "s3:DeleteObject" "s3:AbortMultipartUpload" "s3:CreateBucket" "s3:DeleteBucket" "s3:GetBucketTagging" "s3:PutBucketTagging") "Resource" (list "arn:aws:s3:::*" "arn:aws:s3:::*/*"))) -}}
 {{- end -}}
 
 {{- /* Each governed bucket's event configuration is read by the hourly audit (`maintenance.services.bucket_events`): the

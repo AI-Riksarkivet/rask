@@ -2640,3 +2640,107 @@ tests:
       - user: user:cleo
         object: table:ladder_t
         assertions: { classifier: true, can_classify: true, can_get_metadata: false }
+  - name: a creator makes children and sees its containers, reaches no sibling, and the warehouse's policy verbs are its owner's
+    # [[LH-633]] `creator` creates tables and namespaces in its container and beneath, and sees those containers; it
+    # reads, writes and sees no table it did not make (the catalog makes it the owner of what it makes). Registering
+    # existing storage asks the modifier's `can_register_table`, above a create. Skipping the recovery window and
+    # overriding a descendant's protection are the warehouse owner's, never a modifier's. Taking over an unmarked bucket
+    # is the estate's. Each subject holds exactly one stored rung, asserted live, so a negative cannot go vacuous.
+    tuples:
+      - { user: project:crt, relation: project, object: warehouse:crt_wh }
+      - { user: warehouse:crt_wh, relation: parent, object: namespace:crt_ns }
+      - { user: namespace:crt_ns, relation: child, object: warehouse:crt_wh }
+      - { user: namespace:crt_ns, relation: parent, object: namespace:crt_deep }
+      - { user: namespace:crt_deep, relation: child, object: namespace:crt_ns }
+      - { user: namespace:crt_ns, relation: parent, object: table:crt_sibling }
+      - { user: table:crt_sibling, relation: child, object: namespace:crt_ns }
+      - { user: namespace:crt_ns, relation: parent, object: table:crt_made }
+      - { user: table:crt_made, relation: child, object: namespace:crt_ns }
+      - { user: user:cora, relation: creator, object: namespace:crt_ns }
+      - { user: user:cora, relation: owner, object: table:crt_made }
+      - { user: user:whcora, relation: creator, object: warehouse:crt_wh }
+      - { user: user:nswade, relation: writer, object: namespace:crt_ns }
+      - { user: user:nsmona, relation: modifier, object: namespace:crt_ns }
+      - { user: user:tmona, relation: modifier, object: table:crt_sibling }
+      - { user: user:whowen, relation: owner, object: warehouse:crt_wh }
+      - { user: user:cpasser, relation: creator, object: namespace:crt_ns }
+      - { user: user:cpasser, relation: pass_grants, object: namespace:crt_ns }
+      - { user: user:crt_admin, relation: admin, object: estate:crt }
+      - { user: user:crt_operator, relation: operator, object: estate:crt }
+    check:
+      # The creator creates in its namespace and beneath, sees those containers, and holds no data rung there.
+      - user: user:cora
+        object: namespace:crt_ns
+        assertions:
+          creator: true
+          can_create_table: true
+          can_create_namespace: true
+          can_get_metadata: true
+          describer_effective: false
+          can_register_table: false
+          can_create_materialized_view: false
+          can_delete: false
+          can_grant_creator: false
+      - user: user:cora
+        object: namespace:crt_deep
+        assertions: { can_create_table: true, can_get_metadata: true }
+      # The sibling table it did not make: no sight, no read, no write.
+      - user: user:cora
+        object: table:crt_sibling
+        assertions: { can_get_metadata: false, can_read_data: false, can_write_data: false, can_drop: false }
+      # What it made, it owns.
+      - user: user:cora
+        object: table:crt_made
+        assertions: { can_read_data: true, can_write_data: true, can_drop: true, can_skip_recovery_window: false }
+      # Its grant lends the warehouse above visibility, as any stored rung does, and no create there.
+      - user: user:cora
+        object: warehouse:crt_wh
+        assertions: { can_get_metadata: true, can_create_namespace: false }
+      # A creator on the warehouse creates in every namespace beneath it, and sees no table.
+      - user: user:whcora
+        object: warehouse:crt_wh
+        assertions: { creator: true, can_create_namespace: true, can_create_table: true, can_get_metadata: true, can_register_table: false }
+      - user: user:whcora
+        object: namespace:crt_ns
+        assertions: { can_create_table: true, can_get_metadata: true }
+      - user: user:whcora
+        object: table:crt_sibling
+        assertions: { can_get_metadata: false, can_read_data: false }
+      # A writer still creates, and registers nothing: registering is the modifier's.
+      - user: user:nswade
+        object: namespace:crt_ns
+        assertions: { writer: true, creator_effective: true, can_create_table: true, can_register_table: false }
+      - user: user:nsmona
+        object: namespace:crt_ns
+        assertions: { modifier: true, can_register_table: true, can_delete: true, can_skip_recovery_window: false, can_override_descendant_protection: false }
+      # A modifier of a table or of a namespace drops it, and turns off neither of the warehouse's policies.
+      - user: user:nsmona
+        object: table:crt_sibling
+        assertions: { can_drop: true, can_skip_recovery_window: false }
+      - user: user:tmona
+        object: table:crt_sibling
+        assertions: { modifier: true, can_drop: true, can_skip_recovery_window: false }
+      # The warehouse's owner, and the project's admins who own it, hold both, on every object beneath.
+      - user: user:whowen
+        object: warehouse:crt_wh
+        assertions: { owner: true, can_skip_recovery_window: true, can_override_descendant_protection: true, can_register_table: true }
+      - user: user:whowen
+        object: namespace:crt_deep
+        assertions: { can_skip_recovery_window: true, can_override_descendant_protection: true }
+      - user: user:whowen
+        object: table:crt_sibling
+        assertions: { can_skip_recovery_window: true }
+      # With the grant option a creator hands on its rung, and nothing above it.
+      - user: user:cpasser
+        object: namespace:crt_ns
+        assertions: { can_grant_creator: true, can_grant_writer: false, can_grant_describer: false }
+      # An unmarked bucket is taken over by the estate's administrator alone: not the declaring identity, nor a tenant.
+      - user: user:crt_admin
+        object: estate:crt
+        assertions: { can_adopt_bucket: true }
+      - user: user:crt_operator
+        object: estate:crt
+        assertions: { operator: true, can_adopt_bucket: false, can_create_project: false }
+      - user: user:whowen
+        object: estate:crt
+        assertions: { can_adopt_bucket: false }

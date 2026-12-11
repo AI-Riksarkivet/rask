@@ -441,6 +441,7 @@ def create_table(
     file_commit: table_claims.CommitFiler | None = None,
     before_register: Callable[[str, str], None] | None = None,
     after_register: Callable[[], None] | None = None,
+    before_writing_declared: Callable[[str], None] | None = None,
 ) -> CreatedTable:
     """Create a table at file format 2.2 with stable row ids — the ONLY create path (audit 2026-07-14).
 
@@ -498,6 +499,10 @@ def create_table(
     backend records it: a governed create writes the table's grants there ([[LH-588]]). It is not called for a table the
     call finds under the name (written, or declared by an earlier request), which holds its own grants.
 
+    ``before_writing_declared`` is handed the location of a table an earlier request declared, before this call writes
+    its first version there: a governed create asks there whether its caller may write that table, which is not the
+    caller's for having created in its namespace. A failure in it fails the create with nothing written.
+
     Raises:
         ConcurrentModificationError: The table an ``Overwrite`` resolved changed since.
     """
@@ -542,6 +547,8 @@ def create_table(
     if existing is not None and only_declared:  # declared, no data yet → write into it (all modes)
         if overwriting is not None:
             overwriting.require_held()
+        if before_writing_declared is not None:
+            before_writing_declared(existing)
         owed = table_claims.take_declared(claims.database, existing, table=holder) if claims is not None else None
         return CreatedTable(
             response=_write_blob_into(

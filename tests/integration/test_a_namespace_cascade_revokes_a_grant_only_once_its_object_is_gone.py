@@ -56,10 +56,11 @@ class _SecondDeregisterFails:
 
 @pytest.fixture
 def governed(governed_catalog: GovernedCatalog, monkeypatch: pytest.MonkeyPatch) -> GovernedCatalog:
-    """The catalog as deployed with recoverable drops, as alice, who may create a namespace in the estate's warehouse."""
+    """The catalog as deployed with recoverable drops, as alice, who owns the estate's warehouse: she creates a namespace
+    in it, and purging inside its recovery window is its owner's."""
     monkeypatch.setenv("LANCE_TRASH_GRACE_DAYS", "7")
     get_settings.cache_clear()
-    governed_catalog.store.write((governed_catalog.person("alice"), "writer", GovernedCatalog.ESTATE))
+    governed_catalog.store.write((governed_catalog.person("alice"), "owner", GovernedCatalog.ESTATE))
     governed_catalog.act_as("alice")
     return governed_catalog
 

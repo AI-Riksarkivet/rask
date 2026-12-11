@@ -5,7 +5,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from functools import partial
 
 from fastapi.concurrency import run_in_threadpool
-from lance_namespace import InvalidInputError
+from lance_namespace import InvalidInputError, PermissionDeniedError, TableAlreadyExistsError
 
 from catalog.api.authz.context import AuthzContext
 from catalog.api.authz.decisions import authorization, refusal_of_absent, require_any, require_rung
@@ -104,6 +104,44 @@ async def require_staged_operation(
     await authz.require(relation, fga_ids.table_object(table_uuid), label=fga_ids.addressed_object("table", canonical))
 
 
+async def require_writer_of_declared(context: AuthzContext, *, segments: list[str], location: str, database: Database) -> None:
+    """Refuse a create that writes the first version of a table an earlier request declared at ``location``, unless the
+    caller holds the writer rung on that table.
+
+    The router asked only ``can_create_table`` on the parent, which a ``creator`` holds; the table is somebody else's
+    once declared, and its first version is a write of its rows, as :func:`require_staged_operation` asks of one
+    (``creates``). Asked before anything is written. With FGA off it allows (:func:`authorization`).
+
+    Raises:
+        PermissionDeniedError: The caller may not write the declared table.
+    """
+    if (authz := authorization(context)) is None:
+        return
+    table_uuid = await run_in_threadpool(table_claims.uuid_at, database, location, segments)
+    await authz.require("can_write_data", fga_ids.table_object(table_uuid), label=fga_ids.addressed_object("table", fga_ids.canonical_object_id(segments)))
+
+
+async def require_sight_of_kept(context: AuthzContext, *, segments: list[str], location: str, database: Database) -> None:
+    """Refuse an ExistOk create's answer about the table it kept at ``location``, its location and version, to a caller
+    who may not describe that table.
+
+    The refusal is the conflict a ``Create`` of the name answers: a write door cannot hide that a name is taken, which
+    every create of it would show, so this tells the caller nothing a ``Create`` would not, and nothing that describe
+    hides ([[LH-236]]). With FGA off it allows (:func:`authorization`).
+
+    Raises:
+        TableAlreadyExistsError: The caller may not describe the kept table.
+    """
+    if (authz := authorization(context)) is None:
+        return
+    table_uuid = await run_in_threadpool(table_claims.uuid_at, database, location, segments)
+    canonical = fga_ids.canonical_object_id(segments)
+    try:
+        await authz.require("can_get_metadata", fga_ids.table_object(table_uuid), label=fga_ids.addressed_object("table", canonical))
+    except PermissionDeniedError:
+        raise TableAlreadyExistsError(f"Table already exists: {'$'.join(segments)}") from None
+
+
 async def require_rename_destination(
     context: AuthzContext,
     *,
@@ -122,7 +160,7 @@ async def require_rename_destination(
     """
     if (authz := authorization(context)) is None:
         return
-    if (parent := create_parent_rung("table", destination)) is None:
+    if (parent := create_parent_rung("table", destination, suffix="create")) is None:
         return
     if moves_namespace(source, destination):
         parent = write_judge.Rung(relation=ACCEPT_MOVED_TABLE_RELATION, on=parent.on)

@@ -50,6 +50,7 @@ from catalog.api import lineage_deps, listings
 from catalog.api.announcing import Announcer, AnnouncerDep, Filing
 from catalog.api.authz import decisions, door_gates, hierarchy, object_grants, visible_pages, write_doors
 from catalog.api.authz.context import AuthzContext, AuthzContextDep
+from catalog.api.authz.rungs import SKIP_RECOVERY_WINDOW_RELATION
 from catalog.api.dependencies import (
     ControlEmitterDep,
     DatabaseDep,
@@ -841,7 +842,8 @@ async def drop_table(
     Deletion protection (#73, the warehouse door's Decision-5 contract extended to the rung where a
     drop deletes BYTES): a protection armed on the table's row refuses 409 unless ``force=true``, and
     ``force`` turns the protection lock ONLY — the FGA gate ran before this handler, identically
-    with or without it."""
+    with or without it. ``purge=true`` while the warehouse keeps a recovery window asks the warehouse owner's
+    ``can_skip_recovery_window`` on the table before anything changes ([[LH-633]])."""
     # SAME AMPLIFIER AS create (see `catalog.api.idempotency`): a replay re-enters a door that
     # DELETES BYTES or files a trash record. OPTIONAL, because the spec defines no such header and a stock client must keep working.
     segments = parse_identifier(id)
@@ -850,17 +852,21 @@ async def drop_table(
     if converge.replay is not None:
         return DropTableResponse.model_validate(converge.replay.body)
 
-    await hierarchy.require_table_unprotected(database, table, force=force)
     table_uuid = table.require_uuid()
-    # What the drop's announcements name the table by, read while it still stands (ADR 0173 §10).
-    known = await uuids.table(segments, uuid=table.uuid)
     # #75 the drop→undrop path. With a grace period configured, a drop DEREGISTERS (detaches the
     # pointer; the bytes stay exactly where they are) and files a trash record naming the location and
     # the deadline. This is what makes a fat-fingered drop survivable: time-travel cannot help here,
     # because `restore_table` rewinds a LIVE table and a real drop leaves no version to rewind to.
     # `purge=true` is the explicit opt-out — a caller who means "destroy the bytes, no undrop" says so. The grace period is the
-    # table's warehouse's delete profile, else the estate's (ADR 0146).
-    grace = 0.0 if purge else await trash_doors.drop_grace_days(database, context.settings, segments)
+    # table's warehouse's delete profile, else the estate's (ADR 0146), and skipping it is that policy's owner's call, asked
+    # before anything changes.
+    window = await trash_doors.drop_grace_days(database, context.settings, segments)
+    if purge and window > 0:
+        await door_gates.require_relation(context, relation=SKIP_RECOVERY_WINDOW_RELATION, obj=fga_ids.table_object(table_uuid), label=canonical)
+    await hierarchy.require_table_unprotected(database, table, force=force)
+    # What the drop's announcements name the table by, read while it still stands (ADR 0173 §10).
+    known = await uuids.table(segments, uuid=table.uuid)
+    grace = 0.0 if purge else window
     trashed = grace > 0
     # What the drop announces is filed before anything changes, so a door failing after the drop still announces it
     # ([[LH-576]]). Every drop mints its own id, which its fence and the table's row carry. A recoverable drop landed when

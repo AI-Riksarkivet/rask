@@ -114,7 +114,7 @@ async def authorize_batch(request: Request, client: OpenFgaClient, resolver: Res
     rungs: set[write_judge.Rung] = set()
     for kind, segments in batch_ids(body):
         if kind == "declare_table":  # creating a table -> can_create_table on its parent
-            if (parent := create_parent_rung("table", segments)) is not None:
+            if (parent := create_parent_rung("table", segments, suffix="declare")) is not None:
                 rungs.add(parent)
         elif kind is not None and kind in BATCH_OWNER_OPS:  # destructive -> owner tier (no writer back-door)
             rungs.add(rung_on(BATCH_OWNER_OPS[kind], "table", segments))
@@ -221,7 +221,7 @@ async def _decide_on_id(request: Request, context: AuthzContext, resolver: Resol
     # the object itself.
     # Create-on-parent: child does not exist yet → authorize the parent.
     if suffix in CREATE_ON_PARENT_SUFFIXES.get(resource, frozenset()):
-        if (parent := create_parent_rung(resource, segments)) is not None:
+        if (parent := create_parent_rung(resource, segments, suffix=suffix)) is not None:
             await require_rung(client, resolver, user=token.subject, rung=parent)
         return
 

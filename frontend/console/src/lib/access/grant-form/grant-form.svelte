@@ -66,6 +66,9 @@
 		rung('owner'),
 	];
 	const MAINTAINER = rung('maintainer', 'maintainer — may run its maintenance');
+	// `creator` sits beside the ladder: it adds tables and namespaces in a container and sees the
+	// container, and reads, writes and sees no table it did not make. A writer holds it too.
+	const CREATOR = rung('creator', 'creator — may add tables here, reads no other table');
 	// `classifier` labels columns and does NOT see the object, so the picker offers it only together
 	// with `describer`: a steward is granted both. `describer` is listed first because it is granted
 	// first and revoked last, so no failure half-way leaves `classifier` held alone.
@@ -87,8 +90,8 @@
 	// reach every warehouse of the project.
 	const ENTRIES: Record<GrantKind, readonly Entry[]> = {
 		table: [...LADDER, MAINTAINER, STEWARD, ...GRANT_AXIS],
-		namespace: [...LADDER, MAINTAINER, STEWARD, ...GRANT_AXIS],
-		warehouse: [...LADDER, MAINTAINER, STEWARD, DECIDER, ...GRANT_AXIS],
+		namespace: [...LADDER, CREATOR, MAINTAINER, STEWARD, ...GRANT_AXIS],
+		warehouse: [...LADDER, CREATOR, MAINTAINER, STEWARD, DECIDER, ...GRANT_AXIS],
 		project: [
 			rung('describer', 'describer — may see every warehouse of the project, reads no data'),
 			rung('modifier', 'modifier — may change and retire every warehouse of the project'),

@@ -702,12 +702,17 @@ estate's first administrator or the operator its role. The model is `catalog.ser
   deleted. With FGA off no grant is converged. Revision 0026 handed the tick's rows on tenants' objects to the
   declaring identity (`source = 'identity'`), so the operator's resources own them.
 - **The declaring identity's grants** (`catalog.api.declared_grants`, ADR 0235 §8): each row of the ledger names its
-  writer in `source`, `converge` or `identity` (revision 0025), and each reads and removes only its own. The grant
+  writer in `source`, `converge` or `identity` (revision 0025), and each reads and removes only its own; `written`
+  (revision 0027, the catalog's only `UPDATE` on the table) says whether that writer wrote the tuple. The grant
   gates (`grant_authority.authorize_grant`, `authorize_revoke`, and the members doors' `_admitted`) admit the holder of
   `can_declare_grants` on the root for a project, a tenant's warehouse or a namespace in one (`grant_authority.DECLARED_ON`; the estate's own warehouse and its names stay the catalog's), still
-  under `refuse_self_elevation`; the door then asks `declares_grants` again and, for that caller, grants only a rung
-  the store lacks (`recorded_first`: record, then tuple, the record this call made dropped where the write was refused) and revokes
-  only a rung `is_recorded` names. `declaration.forget_grants_on` removes the identity's rows with a project's or a
+  under `refuse_self_elevation`; the door then asks `declares_grants` again and, for that caller, records every rung it
+  asks for: one the store lacks is granted (`recorded_first`: record with `written` true, then tuple, the record this
+  call made dropped where the write was refused), and one the store already holds is recorded with `written` false and
+  left standing (`declared_grants.claimed`, [[LH-633]]: unrecorded, it was missing from `access/declared` and the
+  operator asked for it on every recheck); it revokes only a tuple it wrote (`declared_grants.wrote`), and of a rung it
+  found drops the record and leaves the tuple (`declared_grants.let_go`), so deleting a grant resource revokes the grant
+  it wrote and no other. `declaration.forget_grants_on` removes the identity's rows with a project's or a
   warehouse's row. Pinned by `tests/integration/test_the_catalog_converges_what_git_declares.py` (the ledger rule and
   the tick) and `services/catalog/tests/test_the_operator_declares_tenants_and_reads_no_data.py` (the doors, the
   refusals on data, vend and raw tuples, the last administrator).
@@ -1731,13 +1736,15 @@ governing their data. The project-scoped surface is the console's project page, 
   governed row needs no column (C9, [[LH-477]]): the platform names none.
 
   **`register_table` is the door for bytes written outside the catalog's own doors.** It turns written
-  bytes into a `table:` object, seeds ownership tuples, and every governed path (protection, trash,
+  bytes into a `table:` object, seeds ownership tuples (it asks `can_register_table` on the parent, the modifier's,
+  above a create's `can_create_table`, [[LH-633]]), and every governed path (protection, trash,
   credential vending, the FGA doors) keys off that object. It needs no warehouse, so it works in the
   RESERVED bucket — while the WAREHOUSE route over that bucket is refused: `POST /management/v1/warehouses
   {bucket: lance-catalog}` answers **400 "bucket 'lance-catalog' is reserved platform storage …"**
   (`catalog/api/v1/endpoints/warehouses.py`, `settings.reserved_bucket_set`). The reason is the disclosure
-  the claim would create: `provision_bucket` is idempotent on an existing bucket, so the claim would
-  silently succeed, make that project the bucket's owner, and let **a later project-policy set govern
+  the claim would create: an estate admin's `adopt_bucket` takes over an unmarked existing bucket
+  (`provision_bucket` admits a standing bucket only under its warehouse's mark, the bucket tag `rask.warehouse`,
+  [[LH-633]]), so the claim would make that project the bucket's owner, and let **a later project-policy set govern
   every tenant's data in the shared catalog bucket**. The reservation is DEFENCE IN DEPTH in three
   places: `reserved_bucket_set` (`catalog/core/config.py` — the catalog root, the control/registry root,
   every approved multi-base data bucket, and `LANCE_RESERVED_BUCKETS`), the

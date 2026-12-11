@@ -177,7 +177,7 @@ class _Converger:
             return
         # Recorded before the tuple: a tuple written and never recorded would outlive its declaration.
         async with self._database.writing() as session:
-            await declaration.record_grant(session, grant, source=declaration.CONVERGE)
+            await declaration.record_grant(session, grant, source=declaration.CONVERGE, written=True)
         told = announcing.grant_announcement(grant.client_tuple, action="grant_added", actor=DECLARATION.actor, extra={"reason": "declared"})
         async with self._announcer.announcing(door="declaration_converge", target=grant.object, announcements=[told]) as filing:
             await fga_writes.write_tuples(client, [grant.client_tuple], actor=DECLARATION.subject, origin="declaration")  # noqa: TID251

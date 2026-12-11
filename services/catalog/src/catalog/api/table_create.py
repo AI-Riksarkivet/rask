@@ -40,6 +40,7 @@ from collections.abc import Callable, Mapping
 from functools import partial
 from uuid import UUID
 
+import anyio
 import pyarrow as pa
 from fastapi.concurrency import run_in_threadpool
 from lance_namespace import (
@@ -269,6 +270,7 @@ async def create_governed_table(
         file_commit=door_commit_filer(context.settings),
         before_register=grants,
         after_register=partial(grants.parent_as_authorized, ns),
+        before_writing_declared=_writer_of_declared(context, segments=segments, database=database),
     )
     written = await _write_the_table(create, kept=partial(creation.kept_table, ns, so, segments), ns=ns, mode=mode, grants=grants)
     response = written.response
@@ -280,6 +282,10 @@ async def create_governed_table(
     # it did not keep (a declaration that lost the race to the name) are taken back.
     table_uuid = await run_in_threadpool(table_claims.uuid_at, database, response.location or "", segments)
     await grants.take_back_unless_kept(table_uuid)
+    if not written.committed:
+        # A table an ExistOk kept is answered by its location and version, which describe hides from a caller who
+        # cannot see it: a `creator` of the namespace is told only that the name is taken, as a `Create` is.
+        await door_gates.require_sight_of_kept(context, segments=segments, location=response.location or "", database=database)
     # Record provenance authoritatively: the catalog knows the verified principal. The
     # canonical id names the lineage Dataset as the catalog names the table, and the event carries the table's uuid,
     # which its OpenFGA object names (ADR 0173 §8, §10); the
@@ -323,6 +329,16 @@ async def _declaring_inputs(*, database: Database, resolver: Resolver, declared:
         declaration.declare_from_thread(provenance.SeenTable(uuid=UUID(table_uuid), name=table_id, location=location))
 
     return before_commit
+
+
+def _writer_of_declared(context: AuthzContext, *, segments: list[str], database: Database) -> Callable[[str], None]:
+    """What a create asks, from the thread it writes on, before writing the first version of a table an earlier request
+    declared under the name (:func:`door_gates.require_writer_of_declared`)."""
+
+    def before_writing_declared(location: str) -> None:
+        anyio.from_thread.run(partial(door_gates.require_writer_of_declared, context, segments=segments, location=location, database=database))
+
+    return before_writing_declared
 
 
 async def _write_the_table(

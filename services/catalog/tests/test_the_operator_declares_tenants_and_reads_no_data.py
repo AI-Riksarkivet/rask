@@ -565,27 +565,58 @@ def test_the_operator_grants_and_revokes_a_rung_on_a_project_a_warehouse_and_a_n
 
 def test_the_operator_reads_the_rungs_it_granted_and_which_still_stand(lake: Any) -> None:  # noqa: ANN401
     """The operator reads back, on a project, a warehouse and a namespace, each rung it granted there and whether the
-    store still holds it: one alice deleted at the raw tuple door is listed as not held. A plain member of the project
-    is refused the read."""
+    store still holds it: one alice deleted at the raw tuple door is listed as not held. A rung it asks for that the store
+    already held, granted at a door, is listed too, since git declares it: erin's reader, which bob granted, and dave's
+    membership, which the estate's administrator granted ([[LH-633]]), each as not written by the operator. Its revoke of
+    either leaves the rung standing and drops it from the list. A rung granted at a door that the operator never asked
+    for is not listed (frank's). A plain member of the project is refused the read."""
     operator, carol = lake.bearer(OPERATOR), {"user": "dex~carol"}
     rungs = [(ON_PROJECT, "decider"), (ON_WAREHOUSE, "reader"), (ON_NAMESPACE, "writer")]
+    lake.client.put(MEMBERS, json={"user": "dex~dave", "relation": "member"}, headers=lake.bearer(ROOT)).raise_for_status()
+    for person in ("erin", "frank"):
+        lake.ok(f"{ON_WAREHOUSE}/grant", "bob", json={"user": f"dex~{person}", "relation": "reader"})
     for door, rung in rungs:
         lake.ok(f"{door}/grant", OPERATOR, json=carol | {"relation": rung})
-    lake.client.put(MEMBERS, json={"user": "dex~dave", "relation": "member"}, headers=lake.bearer(ROOT)).raise_for_status()
+    held_already = lake.client.post(f"{ON_WAREHOUSE}/grant", json={"user": "dex~erin", "relation": "reader"}, headers=operator)
+    member_already = lake.client.put(MEMBERS, json={"user": "dex~dave", "relation": "member"}, headers=operator)
+    assert (held_already.status_code, held_already.json().get("changed"), member_already.status_code) == (200, False, 200), held_already.text
     namespace = f"namespace:{lake.uuid('namespace', NAMESPACE, 'bob')}"
     taken = {"user": "user:dex~carol", "relation": "writer", "object": namespace}
     lake.client.request("DELETE", "/management/v1/access/tuples", json=taken, headers=lake.bearer(ROOT)).raise_for_status()
 
     declared = [lake.client.get(f"{door}/declared", headers=operator) for door, _ in rungs]
     refused = lake.client.get(f"{ON_PROJECT}/declared", headers=lake.bearer("dave"))
+    let_go = lake.client.post(f"{ON_WAREHOUSE}/revoke", json={"user": "dex~erin", "relation": "reader"}, headers=operator)
+    lake.client.request("DELETE", MEMBERS, json={"user": "dex~dave", "relation": "member"}, headers=operator).raise_for_status()
+    after = [lake.client.get(f"{door}/declared", headers=operator).json() for door in (ON_PROJECT, ON_WAREHOUSE)]
+
+    def git(grantee: str, relation: str, *, held: bool = True, written: bool = True) -> dict[str, Any]:
+        return {"grantee": grantee, "relation": relation, "held": held, "written": written}
 
     assert [answer.status_code for answer in declared] == [200] * 3, [answer.text for answer in declared]
     assert [answer.json() for answer in declared] == [
-        {"grants": [{"grantee": "dex~carol", "relation": "decider", "held": True}]},
-        {"grants": [{"grantee": "dex~carol", "relation": "reader", "held": True}]},
-        {"grants": [{"grantee": "dex~carol", "relation": "writer", "held": False}]},
+        {"grants": [git("dex~carol", "decider"), git("dex~dave", "member", written=False)]},
+        {"grants": [git("dex~carol", "reader"), git("dex~erin", "reader", written=False)]},
+        {"grants": [git("dex~carol", "writer", held=False)]},
     ]
     assert (refused.status_code, refused.json()["code"]) == (403, 15), refused.text
+    assert (let_go.status_code, let_go.json()["changed"]) == (200, False), let_go.text
+    assert ("reader", f"warehouse:{WAREHOUSE}") in _held_by(lake, "erin")
+    assert ("member", f"project:{PROJECT}") in _held_by(lake, "dave")
+    assert after == [{"grants": [git("dex~carol", "decider")]}, {"grants": [git("dex~carol", "reader")]}]
+
+    # gina's reader, found at bob's door and recorded as not written, is deleted at the raw tuple door, which leaves the
+    # record; the operator's next ask writes the tuple, so the record says written and its revoke takes the tuple.
+    gina = {"user": "dex~gina", "relation": "reader"}
+    lake.ok(f"{ON_WAREHOUSE}/grant", "bob", json=gina)
+    lake.ok(f"{ON_WAREHOUSE}/grant", OPERATOR, json=gina)
+    raw = {"user": "user:dex~gina", "relation": "reader", "object": f"warehouse:{WAREHOUSE}"}
+    lake.client.request("DELETE", "/management/v1/access/tuples", json=raw, headers=lake.bearer(ROOT)).raise_for_status()
+    written = lake.client.post(f"{ON_WAREHOUSE}/grant", json=gina, headers=operator)
+    listed = lake.client.get(f"{ON_WAREHOUSE}/declared", headers=operator).json()
+    taken_back = lake.client.post(f"{ON_WAREHOUSE}/revoke", json=gina, headers=operator)
+    assert (written.json()["changed"], listed) == (True, {"grants": [git("dex~carol", "reader"), git("dex~gina", "reader")]}), written.text
+    assert (taken_back.json()["changed"], _held_by(lake, "gina")) == (True, set()), taken_back.text
 
 
 @pytest.mark.parametrize(

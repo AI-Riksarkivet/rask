@@ -28,6 +28,7 @@ __all__ = [
     "ContainerHoldsError",
     "ProtectedContainerError",
     "ProtectedTableError",
+    "protected_descendants",
     "require_descendants_unprotected",
     "require_namespace_as_identified",
     "require_namespace_depth",
@@ -267,9 +268,16 @@ async def require_descendants_unprotected(database: Database, descendants: list[
     So the check belongs here, where the destroyed set is actually enumerated. The whole subtree's protection is read in
     one query, however large it is.
     """
-    if force or not descendants:
+    if force:
         return
+    for item in await protected_descendants(database, descendants):
+        require_not_protected(True, kind=item.kind, obj_id=fga_ids.canonical_object_id(item.segments), force=False)
+
+
+async def protected_descendants(database: Database, descendants: list[GovernedObject]) -> list[GovernedObject]:
+    """The objects among ``descendants`` whose protection is armed, in ``descendants``' order, read in one query."""
+    if not descendants:
+        return []
     async with database.reading() as session:
         armed = await protections.armed_among(session, [item.uuid for item in descendants])
-    for item in descendants:
-        require_not_protected(item.uuid in armed, kind=item.kind, obj_id=fga_ids.canonical_object_id(item.segments), force=False)
+    return [item for item in descendants if item.uuid in armed]

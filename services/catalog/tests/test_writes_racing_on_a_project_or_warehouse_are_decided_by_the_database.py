@@ -127,8 +127,16 @@ def _written_by_the_loser(tuples: set[tuple[str, str, str]], *, lost: dict[str, 
     ],
 )
 def test_of_two_creates_one_is_refused_and_leaves_nothing(
-    estate: GovernedCatalog, two_connections: PostgresDatabase, rival_id: str, rival_project: str, same_bucket: bool
+    estate: GovernedCatalog, two_connections: PostgresDatabase, monkeypatch: pytest.MonkeyPatch, rival_id: str, rival_project: str, same_bucket: bool
 ) -> None:
+    # The bucket's mark refuses a create that reads it after the rival marked it ([[LH-633]]); this is the interleaving
+    # the mark cannot decide, both reading the bucket before either marks it, which the bucket's unique column decides.
+    provision = warehouses.provision_bucket
+    monkeypatch.setattr(
+        warehouses,
+        "provision_bucket",
+        lambda bucket, so, *, warehouse_id, claim: provision(bucket, so, warehouse_id=warehouse_id, claim=warehouses.BucketClaim.HELD),
+    )
     bucket = f"lake-{token_hex(4)}"
     bodies = [
         {"id": "acme-wh", "project": "acme", "bucket": bucket},

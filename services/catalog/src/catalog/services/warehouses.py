@@ -9,14 +9,15 @@ keeps the bucket its project's, so no other project registers a bucket still hol
 with purge removes the bytes and then the row. A row marked deleted is no warehouse to any door but the two that may act
 on it: a create of the same id, project and bucket, which brings it back, and a delete with purge.
 
-Bucket creation uses boto3 ``create_bucket``, idempotent: an existing bucket the catalog owns is a no-op. The bucket's
-IO here is blocking, and its callers threadpool it; the registry's reads and writes take the request's session.
+A bucket the catalog makes carries its warehouse's mark, a bucket tag (:data:`BUCKET_MARK`), and a create over a bucket
+that stands is admitted only on that mark (:func:`provision_bucket`). The bucket's IO here is blocking, and its callers threadpool it; the registry's reads and writes take the request's session.
 """
 
 import logging
 from collections.abc import Callable, Mapping
 from contextlib import suppress
 from datetime import datetime
+from enum import StrEnum
 from itertools import batched
 from typing import Any, Final
 
@@ -44,7 +45,8 @@ from lakehouse.records import trash
 from lakehouse.records.trash import TrashRecord
 from lakehouse.records.warehouse_records import DeleteMode, WarehouseRecord, WarehouseRow, WarehouseStatus, get_warehouse, warehouse_record
 from lakehouse.storage import stored_objects
-from lakehouse.storage.errors import BucketExistsError, BucketNotFoundError, store_call
+from lakehouse.storage.client import S3Client
+from lakehouse.storage.errors import BucketExistsError, BucketNotFoundError, ObjectNotFoundError, store_call
 from lakehouse.storage.options import DEFAULT_REGION, StorageOptions, object_client
 
 
@@ -436,16 +438,89 @@ async def release_marked(session: AsyncSession) -> list[str]:
     return sorted(released.scalars())
 
 
-def provision_bucket(bucket: str, storage_options: StorageOptions) -> None:
-    """Create the physical S3 bucket, idempotently: one the catalog already owns is a no-op.
+#: The bucket tag that marks a bucket as one warehouse's, its value the warehouse id. A bucket tag, so only an identity
+#: whose policy grants ``s3:PutBucketTagging`` writes one: the catalog's canned policy does, and no vended session
+#: policy names a bucket action at all.
+BUCKET_MARK: Final = "rask.warehouse"
 
-    Uses boto3 against the same endpoint/credentials the catalog already holds. An already-owned/existing
-    bucket is a no-op (a re-provision on a warehouse-create retry must not fail). Blocking IO; threadpool it.
+
+class BucketClaim(StrEnum):
+    """What a warehouse create may do with a bucket that already stands in the store."""
+
+    #: Admit it only when it carries this warehouse's mark: a bucket the catalog made for this id.
+    MARKED = "marked"
+    #: Mark it for this warehouse whatever it carries: the warehouse's row already holds the bucket for this id, and the
+    #: row, under its unique constraint, is the authority the mark follows.
+    HELD = "held"
+    #: Mark it for this warehouse while it carries no mark; one marked for another warehouse is still refused.
+    ADOPT = "adopt"
+
+
+def provision_bucket(bucket: str, storage_options: StorageOptions, *, warehouse_id: str, claim: BucketClaim) -> None:
+    """Make ``bucket`` the warehouse ``warehouse_id``'s in the store: create and mark it where it is absent, admit it
+    where it carries the warehouse's mark, and mark it where ``claim`` allows; refuse it otherwise, changing nothing.
+
+    A bucket that stands may hold another tenant's bytes, or be an operator's, so a create over it is admitted only on
+    the mark the catalog wrote when it made the bucket for this id, never on the bucket's existence alone.
+
+    Existence is read with HeadBucket, and the mark is read again after a CreateBucket: a create racing this one may
+    have made and marked the bucket between the two, and the store does not always say so (RustFS 1.0.3 answers
+    CreateBucket on a bucket that exists with success, measured 2026-12-06, ``scripts/rustfs_admin.py``; S3 in
+    us-east-1 answers one of the caller's own buckets so). So no mark is ever written over another warehouse's unless
+    the warehouse's row holds the bucket (``HELD``), and a bucket this call found standing is judged by ``claim`` as
+    any other. A mark the store refuses removes the bucket this call made, so no unmarked bucket is left for every
+    later create to refuse; S3 refuses to delete a bucket holding objects, so that removal takes no bytes. Blocking IO;
+    threadpool it.
 
     Raises:
-        OSError: The store refused the create, or did not answer it.
+        NamespaceAlreadyExistsError: The bucket stands with another warehouse's mark, or with none and ``claim`` does not
+            adopt it.
+        OSError: The store refused a call, or did not answer it.
     """
-    region = storage_options.region or DEFAULT_REGION
+    client = object_client(storage_options)
+    try:
+        with store_call(f"reading bucket {bucket}"):
+            client.head_bucket(Bucket=bucket)
+        made = False
+    except ObjectNotFoundError:
+        made = _create(client, bucket, region=storage_options.region or DEFAULT_REGION)
+    tags = _bucket_tags(client, bucket)
+    marked = tags.get(BUCKET_MARK)
+    if marked == warehouse_id:
+        return
+    if claim is BucketClaim.HELD or (marked is None and (made or claim is BucketClaim.ADOPT)):
+        _mark_or_remove(client, bucket, {**tags, BUCKET_MARK: warehouse_id}, made=made)
+        log.info("warehouse_bucket_marked", extra={"bucket": bucket, "warehouse": warehouse_id, "claim": claim.value, "made": made})
+        return
+    if marked is None:
+        raise NamespaceAlreadyExistsError(
+            f"bucket {bucket!r} already exists and the catalog did not make it for warehouse {warehouse_id!r}; an estate "
+            "admin takes it over with `adopt_bucket: true`, or choose another bucket"
+        )
+    raise NamespaceAlreadyExistsError(f"bucket {bucket!r} already exists and is marked as another warehouse's; choose another bucket")
+
+
+def _mark_or_remove(client: S3Client, bucket: str, tags: Mapping[str, str], *, made: bool) -> None:
+    """Write ``tags``, the mark among them, as the bucket's; where the store refuses it, remove the bucket this call
+    made, so no unmarked bucket is left for every later create to refuse.
+
+    Raises:
+        OSError: The store refused the mark, or did not answer.
+    """
+    try:
+        with store_call(f"marking bucket {bucket}"):
+            _mark(client, bucket, tags)
+    except OSError:
+        if made:
+            with suppress(OSError), store_call(f"removing unmarked bucket {bucket}"):
+                client.delete_bucket(Bucket=bucket)
+        raise
+
+
+def _create(client: S3Client, bucket: str, *, region: str) -> bool:
+    """Create ``bucket``, and say whether the store answered that this call made it: ``False`` where it says the bucket
+    exists. A store that answers success for a bucket that exists reads as made, which the caller's read of the mark
+    judges."""
     # Real AWS S3 REJECTS create_bucket without a LocationConstraint outside us-east-1; RustFS ignores
     # it. Sending it only when region != us-east-1 keeps RustFS working and a real-S3 backend correct.
     # dict[str, object] makes the **splat mismatch every typed create_bucket parameter
@@ -455,9 +530,27 @@ def provision_bucket(bucket: str, storage_options: StorageOptions) -> None:
         kwargs["CreateBucketConfiguration"] = {"LocationConstraint": region}
     try:
         with store_call(f"creating bucket {bucket}"):
-            object_client(storage_options).create_bucket(**kwargs)
+            client.create_bucket(**kwargs)
     except BucketExistsError:
+        # Made since the HeadBucket, by a create racing this one: judged by the mark it carries, as one found standing.
         log.info("warehouse_bucket_exists", extra={"bucket": bucket})
+        return False
+    return True
+
+
+def _bucket_tags(client: S3Client, bucket: str) -> dict[str, str]:
+    """The tags on ``bucket``; none where the store answers ``NoSuchTagSet`` (a 404)."""
+    try:
+        with store_call(f"reading the tags of bucket {bucket}"):
+            answered = client.get_bucket_tagging(Bucket=bucket)
+    except ObjectNotFoundError:
+        return {}
+    return {tag["Key"]: tag["Value"] for tag in answered["TagSet"]}
+
+
+def _mark(client: S3Client, bucket: str, tags: Mapping[str, str]) -> None:
+    """Write ``tags`` as ``bucket``'s whole tag set: S3 replaces a bucket's tags, so the mark rides with those it keeps."""
+    client.put_bucket_tagging(Bucket=bucket, Tagging={"TagSet": [{"Key": key, "Value": value} for key, value in sorted(tags.items())]})
 
 
 async def trash_owned_by(session: AsyncSession, warehouse_id: str) -> list[TrashRecord]:

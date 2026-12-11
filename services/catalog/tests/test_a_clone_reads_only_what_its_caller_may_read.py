@@ -8,7 +8,8 @@ or claim behind. Its refusal is one sentence whether a governed table is at the 
 root, which the caller's own manifest holds, never the table there ([[LH-436]]).
 
 Every decision is the real model's, on a store of this test's own: alice owns ``lance_catalog$db`` and its table ``lance_catalog$db$src``, carol is a
-writer on ``lance_catalog$db2`` with no grant on ``lance_catalog$db``, and bob is a writer on ``lance_catalog$db2`` and a reader on ``lance_catalog$db``.
+modifier on ``lance_catalog$db2`` (the rung a register asks) with no grant on ``lance_catalog$db``, and bob is a modifier on ``lance_catalog$db2`` and a
+reader on ``lance_catalog$db``.
 """
 
 from pathlib import Path
@@ -41,7 +42,7 @@ def _source_root(clone: Path) -> str:
 @pytest.fixture
 def cloned(governed_catalog: Any, tmp_path: Path) -> Any:  # noqa: ANN401 — the conftest's GovernedCatalog
     """alice's ``lance_catalog$db$src`` and a shallow clone of it at ``<root>/clone``; a dataset no table holds and a shallow clone of it
-    at ``<root>/stray``; carol a writer on ``lance_catalog$db2``, bob a writer on ``lance_catalog$db2`` and a reader on ``lance_catalog$db``, and dave a writer on
+    at ``<root>/stray``; carol a modifier on ``lance_catalog$db2``, bob a modifier on ``lance_catalog$db2`` and a reader on ``lance_catalog$db``, and dave a modifier on
     ``lance_catalog$db2`` and a tagger of ``lance_catalog$db$src`` who reads nothing there."""
     catalog = governed_catalog
     alice = catalog.bearer("alice")
@@ -57,10 +58,10 @@ def cloned(governed_catalog: Any, tmp_path: Path) -> Any:  # noqa: ANN401 — th
     ungoverned = lance.write_dataset(rows, str(tmp_path / "raw"), data_storage_version="2.2", enable_stable_row_ids=True)
     ungoverned.shallow_clone(str(tmp_path / "stray"), ungoverned.version)
     for user, namespace, relation in (
-        ("carol", "lance_catalog$db2", "writer"),
-        ("bob", "lance_catalog$db2", "writer"),
+        ("carol", "lance_catalog$db2", "modifier"),
+        ("bob", "lance_catalog$db2", "modifier"),
         ("bob", "lance_catalog$db", "reader"),
-        ("dave", "lance_catalog$db2", "writer"),
+        ("dave", "lance_catalog$db2", "modifier"),
     ):
         granted = catalog.client.post(f"/management/v1/namespace/{namespace}/access/grant", json={"user": f"dex~{user}", "relation": relation}, headers=alice)
         assert granted.status_code == 200, granted.text
@@ -95,6 +96,31 @@ def test_a_clone_is_registered_only_by_a_caller_who_may_read_and_tag_its_source(
     assert seeding.table_at(catalog_database.url, str(tmp_path / dataset)) is None, "the refused registration held the clone's location before it was asked"
 
 
+def test_registering_bytes_asks_the_modifiers_rung_where_a_create_asks_the_writers(cloned: Any) -> None:  # noqa: ANN401 — the conftest's GovernedCatalog
+    """[[LH-633]] A register attaches bytes that already stand, which a caller who may only add tables has no right to:
+    it asks ``can_register_table`` on the namespace, a modifier's, where a create there asks a writer's. A writer's refused
+    registration leaves nothing attached, and a modifier registers the same location."""
+    alice = cloned.bearer("alice")
+    granted = cloned.client.post("/management/v1/namespace/lance_catalog$db2/access/grant", json={"user": "dex~erin", "relation": "writer"}, headers=alice)
+    assert granted.status_code == 200, granted.text
+    rows = encode_arrow_stream(pa.table({"id": pa.array([1], pa.int64())}))
+
+    made = cloned.client.post(
+        "/v1/table/lance_catalog$db2$made/create", content=rows, headers={**cloned.bearer("erin"), "Content-Type": ARROW_STREAM_MEDIA_TYPE}
+    )
+    refused = cloned.client.post("/v1/table/lance_catalog$db2$raw/register", json={"location": "raw"}, headers=cloned.bearer("erin"))
+    left = cloned.client.post("/v1/table/lance_catalog$db2$raw/describe", json={}, headers=alice).status_code
+    registered = cloned.client.post("/v1/table/lance_catalog$db2$raw/register", json={"location": "raw"}, headers=cloned.bearer("carol"))
+
+    assert (made.status_code, refused.status_code, refused.json().get("detail"), left) == (
+        200,
+        403,
+        "can_register_table required on namespace:lance_catalog$db2",
+        404,
+    ), refused.text
+    assert registered.status_code == 200, registered.text
+
+
 def test_a_clone_of_a_clone_is_refused_a_caller_who_holds_nothing_on_the_first_source(cloned: Any, tmp_path: Path) -> None:  # noqa: ANN401 — the conftest's GovernedCatalog
     """A clone of a clone reads the first source's files too, and its registration tags that source: a caller who owns
     only the clone between them is refused on the first source, by the root their own manifest names."""
@@ -125,15 +151,19 @@ def test_a_clone_of_a_clone_is_refused_a_caller_who_holds_nothing_on_the_first_s
 
 def test_a_refusal_names_the_nearest_source_and_not_what_that_source_reads_through(cloned: Any, tmp_path: Path) -> None:  # noqa: ANN401 — the conftest's GovernedCatalog
     """The sources are asked in the order the clone reads through them: a caller who may not tag the governed clone
-    between (carol, a writer on its namespace) is refused there, whatever stands at the root that clone reads through,
-    so the refusal tells them nothing of what the clone between is a clone of ([[LH-436]])."""
+    between (erin, who reads it and registers into another namespace) is refused there, whatever stands at the root that
+    clone reads through, so the refusal tells them nothing of what the clone between is a clone of ([[LH-436]])."""
     alice = cloned.bearer("alice")
     assert cloned.client.post("/v1/table/lance_catalog$db2$clone/register", json={"location": "clone"}, headers=alice).status_code == 200
+    assert cloned.create_in_the_estate("alice", "db3").status_code == 200
+    for namespace, relation in (("lance_catalog$db2", "reader"), ("lance_catalog$db3", "modifier")):
+        granted = cloned.client.post(f"/management/v1/namespace/{namespace}/access/grant", json={"user": "dex~erin", "relation": relation}, headers=alice)
+        assert granted.status_code == 200, granted.text
     between = lance.dataset(str(tmp_path / "clone"))
     between.shallow_clone(str(tmp_path / "second"), between.version)
     assert cloned.client.post("/v1/table/lance_catalog$db$src/deregister", json={}, headers=alice).status_code == 200
 
-    refused = cloned.client.post("/v1/table/lance_catalog$db2$second/register", json={"location": "second"}, headers=cloned.bearer("carol"))
+    refused = cloned.client.post("/v1/table/lance_catalog$db3$second/register", json={"location": "second"}, headers=cloned.bearer("erin"))
 
     assert (refused.status_code, refused.json().get("detail")) == (403, f"can_create_tag required on {_source_root(tmp_path / 'second')}"), refused.text
 

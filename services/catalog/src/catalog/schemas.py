@@ -749,6 +749,10 @@ class CreateWarehouseRequest(RequestBody):
     #: Take over a warehouse that stands and git does not declare; the fields this create names converge on it. Only with
     #: `managed_by: git`.
     adopt: bool = False
+    #: Take over a bucket that stands in the store and carries no warehouse's mark, writing this warehouse's on it. A
+    #: bucket the catalog did not make may hold anyone's bytes, so this asks `can_adopt_bucket` on the estate root. A
+    #: bucket marked as another warehouse's is refused whatever this says.
+    adopt_bucket: bool = False
 
     @model_validator(mode="after")
     def _only_a_declared_create_adopts(self) -> Self:
@@ -1066,7 +1070,7 @@ class MemberList(BaseModel):
 
 
 class DeclaredGrant(BaseModel):
-    """One rung the declaring identity granted on an object and has not taken back (ADR 0235 §8)."""
+    """One rung the declaring identity asked for on an object and has not let go (ADR 0235 §8)."""
 
     #: A principal key (``dex~carol``) or a userset (``role:<id>#assignee``), as a grant or revoke door takes it.
     grantee: str
@@ -1074,10 +1078,13 @@ class DeclaredGrant(BaseModel):
     #: Whether the store holds the tuple: ``false`` where the tuple went and the record stayed, as a delete at the raw
     #: tuple door leaves it.
     held: bool
+    #: Whether the declaring identity wrote the tuple: ``false`` where it asked for a rung already granted at a door,
+    #: which its revoke leaves standing.
+    written: bool
 
 
 class DeclaredGrantList(BaseModel):
-    """The rungs the declaring identity granted on one object, ordered by grantee and relation."""
+    """The rungs the declaring identity asked for on one object, ordered by grantee and relation."""
 
     grants: list[DeclaredGrant]
 

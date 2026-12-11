@@ -88,7 +88,9 @@ class DeclaredGrantRow(SQLModel, table=True):
     """A tuple git declares, recorded before it was written and removed once it was revoked (ADR 0206, ADR 0235).
     ``source`` names its writer, the catalog's converge (``converge``) or the declaring identity at a grant door
     (``identity``); the tuple and its writer are the row's key, so each writer keeps one record of a tuple and takes back
-    only its own. A tuple of the same shape somebody else made at a door has no row, so neither takes it back."""
+    only its own. ``written`` says whether the writer wrote the tuple: the identity also records a rung it asked for that
+    the store already held, granted at a door, with ``written`` false, and its revoke drops that record and leaves the
+    tuple. A tuple of the same shape somebody else made at a door that no writer asked for has no row."""
 
     __tablename__ = "declared_grants"
     __table_args__ = ({"schema": SCHEMA},)
@@ -97,6 +99,7 @@ class DeclaredGrantRow(SQLModel, table=True):
     relation: str = Field(sa_column=Column(Text, primary_key=True))
     grantee: str = Field(sa_column=Column(Text, primary_key=True))
     source: str = Field(sa_column=Column(Text, primary_key=True))
+    written: bool = Field(sa_column=Column(Boolean, nullable=False))
 
 
 class ProvenanceRow(SQLModel, table=True):

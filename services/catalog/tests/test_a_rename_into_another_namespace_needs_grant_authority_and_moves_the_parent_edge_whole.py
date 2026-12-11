@@ -527,10 +527,11 @@ _REGISTERED_AGAIN = ("/v1/table/lance_catalog$open$t/register", {"json": {"locat
 
 #: Each door that finds a table standing under the name it is asked for, and so brings none into being. A registration
 #: made again is refused, and a refused request writes no tuple, whatever the table lacks. A create that keeps the table
-#: and its owner's Overwrite answer 200 and write no tuple either: no link for a table that inherits from nowhere, no
+#: and its owner's Overwrite write no tuple either, a keep answering 200 where its caller sees the table and the name's
+#: conflict where it does not ([[LH-633]]): no link for a table that inherits from nowhere, which bob no longer sees, no
 #: second parent on a table a rename left half-moved, and no ownership for the caller, not even where the table it keeps
 #: was made by a create that won the race to the name, which bob's own grants, written before his declaration lost the
-#: race, do not outlast ([[LH-588]]). bob only writes in `open`.
+#: race, do not outlast ([[LH-588]]). bob writes in `open`, and modifies it for a registration, which asks that rung.
 @pytest.mark.parametrize(
     ("caller", "path", "sent", "answer", "found", "adds"),
     [
@@ -540,7 +541,7 @@ _REGISTERED_AGAIN = ("/v1/table/lance_catalog$open$t/register", {"json": {"locat
             "bob",
             "/v1/table/lance_catalog$open$t/create?mode=exist_ok",
             _ARROW,
-            (200, None),
+            (409, ErrorCode.TABLE_ALREADY_EXISTS.value),
             _it_inherits_from_nowhere,
             _nothing,
             id="a-create-keeping-a-table-that-inherits-from-nowhere",
@@ -582,6 +583,9 @@ def test_a_door_that_finds_a_table_standing_grants_nothing_and_a_refused_registr
     estate.ok("/v1/table/lance_catalog$open$t/register", "alice", json={"location": "held"})
     scene = _Scene(estate, monkeypatch, _object(estate, "table", "lance_catalog$open$t"), catalog_database.url)
     lacking = found(scene)
+    if path.endswith("/register"):
+        # A register asks the namespace's modifier rung, above the writer's create.
+        estate.store.write((estate.person(caller), "modifier", scene.space("lance_catalog$open")))
     held = estate.store.tuples()
 
     answered = _post(estate, path, caller, **sent)

@@ -105,6 +105,7 @@ def test_the_door_revokes_every_grant_naming_the_principal_and_records_it_delete
         pytest.param("root", ALICE, "named-in-the-catalogs-settings", (400, INVALID_INPUT), id="an-account-the-catalog-seeds-from-its-settings"),
         pytest.param("root", OPERATOR, "named-in-the-declaration", (400, INVALID_INPUT), id="the-operator-the-declaration-names"),
         pytest.param("root", ALICE, "granted-by-a-resource", (400, INVALID_INPUT), id="a-grantee-a-resource-the-operator-reconciles-names"),
+        pytest.param("root", ALICE, "found-by-a-resource", (400, INVALID_INPUT), id="a-grantee-a-resource-names-whose-rung-a-door-granted"),
         pytest.param("root", ALICE, "in-a-role-git-declares", (400, INVALID_INPUT), id="an-assignee-of-a-role-git-declares"),
     ],
 )
@@ -142,12 +143,13 @@ def test_a_deletion_that_would_strand_an_administration_or_undo_git_is_refused_w
         catalog.store.write((fga_ids.user_object(OPERATOR), "operator", "estate:rask"))
         monkeypatch.setenv("LANCE_DECLARATION_FILE", str(declared))
         get_settings.cache_clear()
-    if arrange == "granted-by-a-resource":
-        # As the declaring identity records alice's admin on acme at the members door, before it writes the tuple.
+    if arrange in {"granted-by-a-resource", "found-by-a-resource"}:
+        # As the declaring identity records alice's admin on acme at the members door: before it writes the tuple, or as
+        # one a door granted that it asked for (`written` false).
         with psycopg.connect(catalog_database.url) as connection:
             connection.execute(
-                "INSERT INTO rask.declared_grants (object, relation, grantee, source) VALUES ('project:acme', 'admin', %s, 'identity')",
-                (fga_ids.user_object(ALICE),),
+                "INSERT INTO rask.declared_grants (object, relation, grantee, source, written) VALUES ('project:acme', 'admin', %s, 'identity', %s)",
+                (fga_ids.user_object(ALICE), arrange == "granted-by-a-resource"),
             )
     if arrange == "in-a-role-git-declares":
         # As the declaring identity makes a role of acme's and puts alice in it.

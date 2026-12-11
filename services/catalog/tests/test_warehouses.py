@@ -13,6 +13,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import boto3
+import botocore.exceptions
 import lance_namespace
 import pytest
 from fastapi import Request
@@ -59,28 +60,74 @@ _WEST = StorageOptions.from_flat({"access_key_id": "k", "secret_access_key": "s"
 
 
 @mock_aws
-def test_provisioning_creates_the_bucket_in_the_stores_region() -> None:
-    warehouses.provision_bucket("bkt-a", _WEST)
+def test_provisioning_creates_the_bucket_in_the_stores_region_under_its_warehouses_mark() -> None:
+    warehouses.provision_bucket("bkt-a", _WEST, warehouse_id="wh-a", claim=warehouses.BucketClaim.MARKED)
 
-    assert boto3.client("s3", region_name="eu-west-1").get_bucket_location(Bucket="bkt-a")["LocationConstraint"] == "eu-west-1"
+    client = boto3.client("s3", region_name="eu-west-1")
+    assert client.get_bucket_location(Bucket="bkt-a")["LocationConstraint"] == "eu-west-1"
+    assert client.get_bucket_tagging(Bucket="bkt-a")["TagSet"] == [{"Key": warehouses.BUCKET_MARK, "Value": "wh-a"}]
 
 
+@pytest.mark.parametrize(
+    ("found", "claim"),
+    [
+        # A retry of a create finds the bucket under the mark it wrote.
+        pytest.param("wh-a", warehouses.BucketClaim.MARKED, id="its-own-mark"),
+        # The warehouse's row holds the bucket, so a mark another create left on it (two creates raced to make it) is
+        # put right, and a bucket made before marks existed gets one.
+        pytest.param("wh-other", warehouses.BucketClaim.HELD, id="held-by-its-row-under-another-mark"),
+        pytest.param(None, warehouses.BucketClaim.HELD, id="held-by-its-row-unmarked"),
+    ],
+)
 @mock_aws
-def test_provisioning_a_bucket_the_catalog_already_owns_changes_nothing() -> None:
-    """A retry of a warehouse create provisions again, and must find the bucket as it left it."""
-    warehouses.provision_bucket("bkt-a", _WEST)
-    boto3.client("s3", region_name="eu-west-1").put_object(Bucket="bkt-a", Key="kept", Body=b"x")
+def test_provisioning_a_bucket_its_warehouse_holds_keeps_its_bytes_and_leaves_its_mark(found: str | None, claim: warehouses.BucketClaim) -> None:
+    client = boto3.client("s3", region_name="eu-west-1")
+    client.create_bucket(Bucket="bkt-a", CreateBucketConfiguration={"LocationConstraint": "eu-west-1"})
+    client.put_bucket_tagging(Bucket="bkt-a", Tagging={"TagSet": [{"Key": "team", "Value": "kept"}]})
+    if found is not None:
+        client.put_bucket_tagging(Bucket="bkt-a", Tagging={"TagSet": [{"Key": "team", "Value": "kept"}, {"Key": warehouses.BUCKET_MARK, "Value": found}]})
+    client.put_object(Bucket="bkt-a", Key="kept", Body=b"x")
 
-    warehouses.provision_bucket("bkt-a", _WEST)
+    warehouses.provision_bucket("bkt-a", _WEST, warehouse_id="wh-a", claim=claim)
 
-    assert [held["Key"] for held in boto3.client("s3", region_name="eu-west-1").list_objects_v2(Bucket="bkt-a")["Contents"]] == ["kept"]
+    assert [held["Key"] for held in client.list_objects_v2(Bucket="bkt-a")["Contents"]] == ["kept"]
+    assert {tag["Key"]: tag["Value"] for tag in client.get_bucket_tagging(Bucket="bkt-a")["TagSet"]} == {"team": "kept", warehouses.BUCKET_MARK: "wh-a"}
+
+
+@pytest.mark.parametrize(
+    "region",
+    [
+        # S3 answers a create of a bucket that exists `BucketAlreadyOwnedByYou` here.
+        pytest.param("eu-west-1", id="a-store-that-says-it-exists"),
+        # And 200 here, as RustFS answers every create of a bucket that exists.
+        pytest.param("us-east-1", id="a-store-that-answers-success"),
+    ],
+)
+@mock_aws
+def test_a_bucket_another_create_made_and_marked_after_the_read_is_refused_and_left_as_it_stands(region: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A create racing this one makes the bucket and marks it for its own warehouse between this create's HeadBucket and
+    its CreateBucket: the mark is read again before any is written, so the bucket keeps its mark and bytes."""
+    options = StorageOptions.from_flat({"access_key_id": "k", "secret_access_key": "s", "region": region})
+    warehouses.provision_bucket("bkt-a", options, warehouse_id="wh-other", claim=warehouses.BucketClaim.MARKED)
+    client = boto3.client("s3", region_name=region)
+    client.put_object(Bucket="bkt-a", Key="theirs", Body=b"x")
+    raced = boto3.client("s3", region_name=region)
+    absent = botocore.exceptions.ClientError({"Error": {"Code": "404", "Message": "Not Found"}}, "HeadBucket")
+    monkeypatch.setattr(raced, "head_bucket", MagicMock(side_effect=absent))
+    monkeypatch.setattr(warehouses, "object_client", lambda options: raced)
+
+    with pytest.raises(lance_namespace.NamespaceAlreadyExistsError):
+        warehouses.provision_bucket("bkt-a", options, warehouse_id="wh-a", claim=warehouses.BucketClaim.MARKED)
+
+    assert client.get_bucket_tagging(Bucket="bkt-a")["TagSet"] == [{"Key": warehouses.BUCKET_MARK, "Value": "wh-other"}]
+    assert [held["Key"] for held in client.list_objects_v2(Bucket="bkt-a")["Contents"]] == ["theirs"]
 
 
 @mock_aws
 def test_a_create_the_store_refuses_is_the_stores_refusal() -> None:
     """S3 refuses a bucket name of fewer than three characters, which the warehouse door never sends."""
     with pytest.raises(StoreRefusedError):
-        warehouses.provision_bucket("b", _WEST)
+        warehouses.provision_bucket("b", _WEST, warehouse_id="wh-b", claim=warehouses.BucketClaim.MARKED)
 
 
 @pytest.mark.parametrize(
@@ -221,7 +268,7 @@ def test_estate_admin_creates_a_project_and_the_project_then_governs_itself(
 
     estate_admin = ("user:dex~alice", "admin", _ROOT_OBJECT)
     openfga_store.write(estate_admin, ("user:dex~bob", "owner", _ROOT_OBJECT))
-    monkeypatch.setattr(warehouses, "provision_bucket", lambda bucket, so: None)
+    monkeypatch.setattr(warehouses, "provision_bucket", lambda bucket, so, **claim: None)
     settings = governed_settings(control_root=_root(tmp_path))
 
     with pytest.raises(PermissionDeniedError):
@@ -277,7 +324,7 @@ def test_an_ordinary_user_cannot_mint_a_tenant_through_any_door(
 
     openfga_store.write(("user:dex~alice", "admin", _ROOT_OBJECT))
     provisioned: list[str] = []
-    monkeypatch.setattr(warehouses, "provision_bucket", lambda bucket, so: provisioned.append(bucket))
+    monkeypatch.setattr(warehouses, "provision_bucket", lambda bucket, so, **claim: provisioned.append(bucket))
     settings = governed_settings(control_root=_root(tmp_path))
 
     with pytest.raises(PermissionDeniedError):

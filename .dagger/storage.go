@@ -132,6 +132,7 @@ func (m *Rask) RustfsProvisioning(
 			"tests/e2e-py/test_the_storage_probe_finds_rustfs_refusing_a_writer_the_final_manifest.py",
 			"tests/e2e-py/test_a_writers_session_rewrites_a_table_holding_external_blob_pointers.py",
 			"tests/e2e-py/test_the_store_answers_maintenance_which_buckets_send_store_events.py",
+			"tests/e2e-py/test_the_catalog_takes_only_a_bucket_marked_for_its_warehouse.py",
 			"tests/e2e-py/test_maintenance_s3_e2e.py",
 			"tests/e2e-py/test_a_bucket_at_its_quota_refuses_a_write_in_words_the_lakehouse_reads.py",
 			"-m", "rustfs_provisioning", "-v", "-rs", "-p", "no:cacheprovider", "--timeout=300", "--timeout-method=thread", "--require-live",

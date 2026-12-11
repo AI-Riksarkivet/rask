@@ -132,6 +132,8 @@ def app(ns, emitted: list[dict[str, Any]], tmp_path: Path, monkeypatch: pytest.M
     application.dependency_overrides[CurrentToken.__metadata__[0].dependency] = lambda: _CALLER
     control = _RecordingControl(emitted)
     application.dependency_overrides[ControlEmitterDep.__metadata__[0].dependency] = lambda: control
+    # Authorization off, as the lifespan wires it where the settings name no store: the branch delete reads the context.
+    application.state.fga = None
     yield application
 
 

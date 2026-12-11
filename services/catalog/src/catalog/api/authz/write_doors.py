@@ -107,7 +107,7 @@ async def write_door(request: Request) -> write_judge.Write | None:
     obj = fga_ids.addressed_object(fga_type, segments)
     run = run_context.from_headers(request.headers) if suffix in write_judge.STAMPING_DOORS else None
     if suffix in CREATE_ON_PARENT_SUFFIXES.get(resource, frozenset()):
-        return write_judge.Write(op=suffix, obj=obj, rung=create_parent_rung(resource, segments), table=tuple(segments), run=run)
+        return write_judge.Write(op=suffix, obj=obj, rung=create_parent_rung(resource, segments, suffix=suffix), table=tuple(segments), run=run)
     if suffix == "credentials":
         # A vend is a read at its default tier and a WRITE at a writing one: the credential is how a
         # direct-to-storage writer writes, so it is judged on the rung its tier opens.

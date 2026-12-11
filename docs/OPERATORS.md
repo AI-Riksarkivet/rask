@@ -112,7 +112,14 @@ that authenticates nobody. A project's and a warehouse's doors admit one caller 
 0235), which also makes a project or a warehouse as git's (`POST /management/v1/projects` or `/management/v1/warehouses`
 with `managed_by: "git"`; `adopt: true` to take over one that stands, which is otherwise refused 409 and left as it
 stood), reads one git declares, and releases one (`POST /management/v1/projects/{id}/release`,
-`/management/v1/warehouses/{id}/release`). A warehouse it makes grants it nothing: the project's admins own it through
+`/management/v1/warehouses/{id}/release`). A warehouse's bucket carries its mark, the bucket tag `rask.warehouse=<id>`
+the catalog writes on a bucket it makes, and a create over a bucket that already stands is admitted only on that mark:
+a bucket made outside the catalog (one the platform provisioned ahead, say) is taken over only by a create that adds
+`adopt_bucket: true`, which asks `can_adopt_bucket` on the estate root and writes the mark, and a bucket marked for
+another warehouse is refused 409 whatever the create says. The rask operator's resource carries no such field: a bucket
+a declared warehouse names is made by the catalog, or adopted once by the estate's administrator before git declares
+it. The catalog's canned policy grants `s3:GetBucketTagging` and `s3:PutBucketTagging` for this; a platform store
+replacing RustFS must honour bucket tagging. A warehouse it makes grants it nothing: the project's admins own it through
 the project. Its delete ends only what is empty and unprotected: `force` on a declared project, and `cascade`,
 `purge_bucket` or `force` on a declared warehouse, are refused 400, a declared warehouse whose trash still holds a
 dropped table is refused 409 naming it, and a warehouse deleted with its bucket kept leaves that bucket to its project's
@@ -140,10 +147,12 @@ identity marked, so the catalog's tick releases every marked project, warehouse 
 
 **Grants the declaring identity makes.** The identity hands out a rung on a project, a warehouse or a namespace at the
 object's own grant door (`POST .../access/grant` and `.../access/revoke`, and a project's `PUT`/`DELETE .../members`),
-admitted on `can_declare_grants` on the estate root in place of the object's own grant rung; a table's rungs and the estate's own warehouse, with every name in it, are not its to hand out on, and it may not name itself (403 code 15). A rung it grants that the store lacked is recorded in
-`rask.declared_grants` under `source = 'identity'`, before its tuple is written; a rung somebody already held is theirs
-and is not recorded. Its revoke removes a rung it recorded and answers 200 for any other, changing nothing, so a grant
-made at a door outlives a declaration of the same shape. The catalog's own tick reads only the rows it wrote
+admitted on `can_declare_grants` on the estate root in place of the object's own grant rung; a table's rungs and the estate's own warehouse, with every name in it, are not its to hand out on, and it may not name itself (403 code 15). Every rung it asks for is recorded in
+`rask.declared_grants` under `source = 'identity'`, so `access/declared` lists it and the identity stops asking for it:
+one the store lacked with `written = true`, before its tuple is written, and one somebody already held, granted at a
+door, with `written = false`, left as it stands. Its revoke removes a tuple it wrote; of a rung it found it drops the
+record and leaves the tuple, and it answers 200 for either and for a rung it never asked for, changing nothing, so a
+grant made at a door outlives every declaration of the same shape. The catalog's own tick reads only the rows it wrote
 (`source = 'converge'`, on the estate's own objects) and revokes none of the identity's. A project's or a warehouse's delete removes the identity's
 records on it with its row. A namespace that does not exist is answered 404 code 1. The last-administrator rule refuses
 the identity's revoke of a project's `admin` as it refuses anyone's (409 code 14). A rung the identity recorded that

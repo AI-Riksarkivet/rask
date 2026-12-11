@@ -4669,6 +4669,11 @@
             "title": "Adopt",
             "type": "boolean"
           },
+          "adopt_bucket": {
+            "default": false,
+            "title": "Adopt Bucket",
+            "type": "boolean"
+          },
           "bucket": {
             "anyOf": [
               {
@@ -5071,7 +5076,7 @@
         "type": "object"
       },
       "DeclaredGrant": {
-        "description": "One rung the declaring identity granted on an object and has not taken back (ADR 0235 \u00a78).",
+        "description": "One rung the declaring identity asked for on an object and has not let go (ADR 0235 \u00a78).",
         "properties": {
           "grantee": {
             "title": "Grantee",
@@ -5084,18 +5089,23 @@
           "relation": {
             "title": "Relation",
             "type": "string"
+          },
+          "written": {
+            "title": "Written",
+            "type": "boolean"
           }
         },
         "required": [
           "grantee",
           "relation",
-          "held"
+          "held",
+          "written"
         ],
         "title": "DeclaredGrant",
         "type": "object"
       },
       "DeclaredGrantList": {
-        "description": "The rungs the declaring identity granted on one object, ordered by grantee and relation.",
+        "description": "The rungs the declaring identity asked for on one object, ordered by grantee and relation.",
         "properties": {
           "grants": {
             "items": {
@@ -20489,7 +20499,7 @@
     },
     "/management/v1/projects/{project_id}/members": {
       "delete": {
-        "description": "Revoke one tenant rung \u2014 gated identically to granting it.\n\nREFUSES the last administrator: an ``admin`` after whose removal the project's ``admin`` tuples reach no\nperson, directly or through a role (:func:`project_admins.withdraw`). That leaves a tenant nobody inside can\nadminister, grant on, or delete \u2014 recoverable only by estate intervention, which is exactly the state the API\nexists to avoid. Named rather than discovered later.\n\nRevoking a rung that is not there is a no-op, not a 404: the caller asked for a state and that\nstate already holds.\n\nThe declaring identity's revoke removes a rung it recorded as git's and no other (ADR 0235 \u00a78): a rung granted at\nthis door stays, and the last-administrator rule refuses it as it refuses anyone. A rung it recorded that anybody\nelse revokes here is no longer its own.",
+        "description": "Revoke one tenant rung \u2014 gated identically to granting it.\n\nREFUSES the last administrator: an ``admin`` after whose removal the project's ``admin`` tuples reach no\nperson, directly or through a role (:func:`project_admins.withdraw`). That leaves a tenant nobody inside can\nadminister, grant on, or delete \u2014 recoverable only by estate intervention, which is exactly the state the API\nexists to avoid. Named rather than discovered later.\n\nRevoking a rung that is not there is a no-op, not a 404: the caller asked for a state and that\nstate already holds.\n\nThe declaring identity's revoke removes a rung it wrote and no other (ADR 0235 \u00a78): a rung granted at this door\nstays, its record dropped where the identity had asked for it, and the last-administrator rule refuses the\nidentity as it refuses anyone. A rung it recorded that anybody else revokes here is no longer its own.",
         "operationId": "revoke_member_management_v1_projects__project_id__members_delete",
         "parameters": [
           {
@@ -20689,7 +20699,7 @@
         ]
       },
       "put": {
-        "description": "Grant one tenant rung to one subject \u2014 gated PER RUNG (``can_grant_admin`` / ``can_grant_member``).\n\nA role is granted only on its own project: one another project owns is refused 400 (code 13), as every grant door\nrefuses it (:func:`grant_authority.refuse_a_cross_tenant_role_grant`), since that project's security admins decide who is\nin it ([[LH-557]]).\n\nIdempotent: re-granting what someone already holds is a no-op. That is not an optimisation \u2014 an\nOpenFGA Write is transactional and REJECTS an existing tuple, so without the read this would 400\non the second call. An ``admin`` is granted in one Write with the project's ``admin_revision``\n(:func:`project_admins.confer`), since it changes who administers the project.\n\nThe declaring identity is admitted in place of the rung's own gate (ADR 0235 \u00a78) and may not name itself. A rung it\ngrants that the store lacked is recorded as git's; one somebody already holds is left as their grant at this door.",
+        "description": "Grant one tenant rung to one subject \u2014 gated PER RUNG (``can_grant_admin`` / ``can_grant_member``).\n\nA role is granted only on its own project: one another project owns is refused 400 (code 13), as every grant door\nrefuses it (:func:`grant_authority.refuse_a_cross_tenant_role_grant`), since that project's security admins decide who is\nin it ([[LH-557]]).\n\nIdempotent: re-granting what someone already holds is a no-op. That is not an optimisation \u2014 an\nOpenFGA Write is transactional and REJECTS an existing tuple, so without the read this would 400\non the second call. An ``admin`` is granted in one Write with the project's ``admin_revision``\n(:func:`project_admins.confer`), since it changes who administers the project.\n\nThe declaring identity is admitted in place of the rung's own gate (ADR 0235 \u00a78) and may not name itself. A rung it\ngrants is recorded as git's; one somebody already held is recorded as one it did not write, which its revoke leaves.",
         "operationId": "grant_member_management_v1_projects__project_id__members_put",
         "parameters": [
           {
@@ -26880,7 +26890,7 @@
         ]
       },
       "post": {
-        "description": "Provision a warehouse: create its physical bucket + register it + seed FGA. Admin-gated.\n\nOrder (fail-closed): the request's shape (400), then the project must EXIST (``require_project_exists`` \u2014 404 naming\n``POST /management/v1/projects`` as the fix; existence is the registry's answer, identical for every caller, so\nit runs before authz), THEN authorize ``can_create_warehouse`` on the project, then :func:`establish_warehouse`\nmakes it. A warehouse git declares is not changed here ([[XC-213]]): its declaration is. A re-run with the same id is\nidempotent.\n\n**A create that declares the warehouse as git's** (``managed_by: git``, ADR 0235) is gated on\n``can_declare_warehouses`` on the estate root instead, the verb of the identity that reconciles the estate's\ndeclaration, and grants its caller nothing: the project's admins own the warehouse through the project. A new\nwarehouse is made marked; one git already declares converges onto the body; one made at its doors is refused 409\nand left as it stood, unless the create says ``adopt``.",
+        "description": "Provision a warehouse: create its physical bucket + register it + seed FGA. Admin-gated.\n\nOrder (fail-closed): the request's shape (400), then the project must EXIST (``require_project_exists`` \u2014 404 naming\n``POST /management/v1/projects`` as the fix; existence is the registry's answer, identical for every caller, so\nit runs before authz), THEN authorize ``can_create_warehouse`` on the project, then :func:`establish_warehouse`\nmakes it. A warehouse git declares is not changed here ([[XC-213]]): its declaration is. A re-run with the same id is\nidempotent.\n\n**A create that declares the warehouse as git's** (``managed_by: git``, ADR 0235) is gated on\n``can_declare_warehouses`` on the estate root instead, the verb of the identity that reconciles the estate's\ndeclaration, and grants its caller nothing: the project's admins own the warehouse through the project. A new\nwarehouse is made marked; one git already declares converges onto the body; one made at its doors is refused 409\nand left as it stood, unless the create says ``adopt``.\n\n**A bucket that stands** is admitted only when it carries this warehouse's mark, the tag the catalog writes on a bucket\nit makes (:func:`catalog.services.warehouses.provision_bucket`); any other is refused 409 before the probe, with no\nrow, grant or catalog row written. ``adopt_bucket`` takes over one that carries no mark, and asks\n``can_adopt_bucket`` on the estate root besides the create's own gate.",
         "operationId": "create_warehouse_management_v1_warehouses_post",
         "parameters": [
           {
@@ -28554,7 +28564,7 @@
     },
     "/v1/namespace/{id}/drop": {
       "post": {
-        "description": "Drop namespace ``id`` (``drop_namespace``); revoke its FGA tuples \u2014 and, for a Cascade drop, every\ndropped child's \u2014 so a reused id can't inherit stale grants.\n\nDeletion protection (#73): a protection armed on the namespace's row refuses 409 unless ``force=true``.\nA CASCADE is checked against the whole SUBTREE before the native call \u2014 its children are destroyed\ninside that one call and never reach this door, so a protected table under a cascaded namespace\nwould otherwise die silently. ``force`` turns the protection lock only; the FGA gate ran first.\n\nWith a grace period configured (#96), a CASCADE becomes RECOVERABLE: the subtree is detached \u2014\ntables deregistered, namespaces emptied then dropped \u2014 with a trash record per destroyed object,\nand ``POST /management/v1/namespace/{id}/undrop`` rebuilds the whole subtree. ``purge=true`` is the same\nexplicit opt-out the table door has. A plain RESTRICT drop stays destructive-but-cheap: the\nnamespace it removes is empty by definition, and re-creating an empty namespace needs no trash.",
+        "description": "Drop namespace ``id`` (``drop_namespace``); revoke its FGA tuples \u2014 and, for a Cascade drop, every\ndropped child's \u2014 so a reused id can't inherit stale grants.\n\nDeletion protection (#73): a protection armed on the namespace's row refuses 409 unless ``force=true``.\nA CASCADE is checked against the whole SUBTREE before the native call \u2014 its children are destroyed\ninside that one call and never reach this door, so a protected table under a cascaded namespace\nwould otherwise die silently. ``force`` turns the protection lock; over the namespace's own protection the FGA gate\nthat ran first is the whole question, and over a protected descendant's it asks the warehouse owner's\n``can_override_descendant_protection`` on the namespace ([[LH-633]]).\n\nWith a grace period configured (#96), a CASCADE becomes RECOVERABLE: the subtree is detached \u2014\ntables deregistered, namespaces emptied then dropped \u2014 with a trash record per destroyed object,\nand ``POST /management/v1/namespace/{id}/undrop`` rebuilds the whole subtree. ``purge=true`` is the same\nexplicit opt-out the table door has, and asks the same ``can_skip_recovery_window``, here on the namespace. A plain\nRESTRICT drop stays destructive-but-cheap: the namespace it removes is empty by definition, and re-creating an empty\nnamespace needs no trash.",
         "operationId": "drop_namespace_v1_namespace__id__drop_post",
         "parameters": [
           {
@@ -30556,7 +30566,7 @@
     },
     "/v1/table/{id}/branches/delete": {
       "post": {
-        "description": "Delete a branch from the table \u2014 wraps the pylance ``delete_branch`` data-plane op.\n\nWhere the table's warehouse keeps what is dropped for a while (its delete profile, else ``LANCE_TRASH_GRACE_DAYS``),\nthe branch is HIDDEN for that long instead of destroyed ([[LH-429]]): no listing names it and no door opens it, and\n``POST /management/v1/table/{id}/branches/restore`` brings it back with every commit made on it. It is announced as\ndeleted either way, since it is gone from every reader's view.\n\n``purge=true`` destroys the branch at once whatever the warehouse keeps ([[LH-604]]), as on a table's drop.\n\nThe disappearance is the half worth announcing: a console holding a branch list has no other way\nto learn the branch is gone, and a reader that polls discovers it by a failing read. So EVERY branch the\ndelete removes is announced, each with the incarnation it was ([[LH-413]]): the branches nested inside the\nnamed one go with it, and a delete that stops part-way still announces those it removed before stopping. A branch it\nhides is announced with the step that hid it, in that step's own transaction, so the announcement outlives a request\nthat stops or dies after it.\n\nAuthorization alone governs it (``can_drop``): a branch holds the files it references against cleanup, so\ndeleting one makes them reclaimable, which is history reclaim, and deletion protection guards dropping the\ntable, not its history (ADR 0150).",
+        "description": "Delete a branch from the table \u2014 wraps the pylance ``delete_branch`` data-plane op.\n\nWhere the table's warehouse keeps what is dropped for a while (its delete profile, else ``LANCE_TRASH_GRACE_DAYS``),\nthe branch is HIDDEN for that long instead of destroyed ([[LH-429]]): no listing names it and no door opens it, and\n``POST /management/v1/table/{id}/branches/restore`` brings it back with every commit made on it. It is announced as\ndeleted either way, since it is gone from every reader's view.\n\n``purge=true`` destroys the branch at once whatever the warehouse keeps ([[LH-604]]), as on a table's drop, and where\nthe warehouse keeps it for a while, skipping that window asks ``can_skip_recovery_window`` on the table, the\nwarehouse owner's, before anything changes.\n\nThe disappearance is the half worth announcing: a console holding a branch list has no other way\nto learn the branch is gone, and a reader that polls discovers it by a failing read. So EVERY branch the\ndelete removes is announced, each with the incarnation it was ([[LH-413]]): the branches nested inside the\nnamed one go with it, and a delete that stops part-way still announces those it removed before stopping. A branch it\nhides is announced with the step that hid it, in that step's own transaction, so the announcement outlives a request\nthat stops or dies after it.\n\nAuthorization alone governs it (``can_drop``): a branch holds the files it references against cleanup, so\ndeleting one makes them reclaimable, which is history reclaim, and deletion protection guards dropping the\ntable, not its history (ADR 0150).",
         "operationId": "delete_table_branch_v1_table__id__branches_delete_post",
         "parameters": [
           {
@@ -32378,7 +32388,7 @@
     },
     "/v1/table/{id}/drop": {
       "post": {
-        "description": "Drop the table at ``id`` and emit its ``drop_table`` lineage event; its FGA tuples go here where the drop leaves\nnothing behind, and at its release where the trash keeps it or its bytes wait for the purge.\n\nDeletion protection (#73, the warehouse door's Decision-5 contract extended to the rung where a\ndrop deletes BYTES): a protection armed on the table's row refuses 409 unless ``force=true``, and\n``force`` turns the protection lock ONLY \u2014 the FGA gate ran before this handler, identically\nwith or without it.",
+        "description": "Drop the table at ``id`` and emit its ``drop_table`` lineage event; its FGA tuples go here where the drop leaves\nnothing behind, and at its release where the trash keeps it or its bytes wait for the purge.\n\nDeletion protection (#73, the warehouse door's Decision-5 contract extended to the rung where a\ndrop deletes BYTES): a protection armed on the table's row refuses 409 unless ``force=true``, and\n``force`` turns the protection lock ONLY \u2014 the FGA gate ran before this handler, identically\nwith or without it. ``purge=true`` while the warehouse keeps a recovery window asks the warehouse owner's\n``can_skip_recovery_window`` on the table before anything changes ([[LH-633]]).",
         "operationId": "drop_table_v1_table__id__drop_post",
         "parameters": [
           {

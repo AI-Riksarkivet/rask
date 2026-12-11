@@ -2,7 +2,7 @@
 
 The router authorizes a create on its parent namespace's uuid (ADR 0173 §8, [[LH-524]]), and the backend records the new
 object by name. A namespace dropped and created again between the two is another namespace under the same name: bob,
-granted `writer` on alice's `lance_catalog$db`, would put a table, or a namespace, into the `lance_catalog$db` alice
+granted `writer` (`modifier` to register) on alice's `lance_catalog$db`, would put a table, or a namespace, into the `lance_catalog$db` alice
 created after dropping that one, on which he holds nothing, hanging off a parent no object holds.
 
 So the rival lands exactly there, on each door that brings an object into being under a namespace: alice drops
@@ -67,7 +67,9 @@ def _send_raced(catalog: Any, tmp_path: Path, path: str, sent: dict[str, Any]) -
 
     alice = catalog.bearer("alice")
     assert catalog.create_in_the_estate("alice", "db").status_code == 200
-    granted = catalog.client.post("/management/v1/namespace/lance_catalog$db/access/grant", json={"user": "dex~bob", "relation": "writer"}, headers=alice)
+    # A register asks the namespace's modifier rung, above a create's writer ([[LH-633]]).
+    rung = "modifier" if path.endswith("/register") else "writer"
+    granted = catalog.client.post("/management/v1/namespace/lance_catalog$db/access/grant", json={"user": "dex~bob", "relation": rung}, headers=alice)
     assert granted.status_code == 200, granted.text
     lance.write_dataset(_TABLE, str(tmp_path / _OUTSIDE), data_storage_version="2.2", enable_stable_row_ids=True)
     pending = [True]

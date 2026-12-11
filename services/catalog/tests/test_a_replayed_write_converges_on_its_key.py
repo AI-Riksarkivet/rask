@@ -254,7 +254,8 @@ def test_a_keyed_resend_is_answered_as_its_door_declares_its_takeover(
     from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 
     catalog = governed_catalog
-    settings = get_settings().model_copy(update={"trash_grace_days": 1.0})
+    # A purging first drop runs where no recovery window is kept, which skipping asks the warehouse owner's verb for.
+    settings = get_settings().model_copy(update={"trash_grace_days": 0.0 if query.get("purge") else 1.0})
     catalog.client.app.dependency_overrides[request_settings] = lambda: settings
     assert catalog.create_in_the_estate("alice", "db").status_code == 200
     alice = catalog.bearer("alice")

@@ -6,6 +6,36 @@ One entry per change to `model.fga` that a store holding tuples has to know abou
 whether the change writes new tuples into a store. When both are `FALSE`, deploying the model is the whole migration:
 `write_model.py` writes it, and every tuple in the store keeps its name and is read by the new model as it stands.
 
+## 2026-12-11: a `creator` rung, register above create, and the warehouse's policy verbs
+
+```text
+MODIFIES_TUPLES: FALSE
+ADDS_TUPLES:     FALSE
+```
+
+Row LH-633 (#904).
+
+- **Added:** `warehouse#creator` and `namespace#creator`, each a stored rung with its `creator_effective` twin
+  (`creator or writer_effective`, and `or creator_effective from parent` on a namespace), granted at the access doors
+  through the new `can_grant_creator` (`manage_grants or (creator_effective and pass_grants)`). A creator creates
+  tables and namespaces in its container and beneath, and sees those containers: `creator` joins `visible_below` and
+  `creator_effective` joins the container's `can_get_metadata`. No data rung reads it, so a creator reads, writes and
+  sees no table it did not make; the catalog makes it the owner of what it makes, as for every create.
+- **Changed:** `can_create_table` and `can_create_namespace` on `warehouse` and `namespace` read `creator_effective`
+  (they read `writer_effective`, which `creator_effective` holds, so every writer keeps creating).
+- **Added:** `can_register_table` (`modifier_effective`) on `warehouse` and `namespace`. `RegisterTable` asks it on the
+  parent in place of `can_create_table`, so a writer or a creator no longer registers existing storage.
+- **Added:** `warehouse#can_skip_recovery_window` and `warehouse#can_override_descendant_protection`, each
+  `owner_effective`, and on `namespace` (both) and `table` (the first) each `... from parent`. A drop with `purge=true`
+  where the warehouse keeps a recovery window asks the first on the object dropped; a cascade with `force=true` that
+  meets a protected descendant asks the second on the namespace dropped. A modifier holds neither, and a table's own
+  owner does not hold the first unless it owns the warehouse.
+- **Added:** `estate#can_adopt_bucket` (`owner`): a warehouse create that takes over a bucket standing with no
+  warehouse's mark asks it on the estate root. The declaring identity does not hold it: it never sends `adopt_bucket`.
+- **Tuples:** none written or removed. A writer who registered tables is granted `modifier` on the namespace to go on
+  doing so; a caller who purged inside a recovery window or forced a cascade over protection as a modifier is granted
+  ownership of the warehouse, or no longer does.
+
 ## 2026-12-07: `operator` is the declaring identity's role, and it declares projects
 
 ```text

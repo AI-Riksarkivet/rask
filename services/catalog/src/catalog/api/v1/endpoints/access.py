@@ -292,7 +292,10 @@ async def _declared_grants(context: AuthzContext, *, database: Database, obj: st
     recorded = await declared_grants.granted_on(database, obj)
     stored = {(t.user, t.relation) for t in await fga_reads.read_object_tuples(client, obj) if t.object == obj}
     return DeclaredGrantList(
-        grants=[DeclaredGrant(grantee=_grantee_key(user), relation=relation, held=(user, relation) in stored) for user, relation in sorted(recorded)]
+        grants=[
+            DeclaredGrant(grantee=_grantee_key(user), relation=relation, held=(user, relation) in stored, written=recorded[user, relation])
+            for user, relation in sorted(recorded)
+        ]
     )
 
 
@@ -619,10 +622,11 @@ async def _change_access(
     before the write, so a door that fails after it is still announced, once ([[LH-576]]).
 
     THE DECLARING IDENTITY'S CHANGE IS GIT'S (ADR 0235 §8). On a project, a warehouse or a namespace the holder of
-    ``can_declare_grants`` on the estate root grants a rung the store lacks and records it as its own; a rung the store
-    already holds is somebody's grant at a door, which it leaves unrecorded. Its revoke removes a rung it recorded and
-    no other, so it answers a rung granted at a door, or held by nobody, as revoked and changes nothing. A rung it
-    recorded that anybody else revokes here is no longer its own."""
+    ``can_declare_grants`` on the estate root records every rung it asks for: one the store lacks it writes, and one the
+    store already holds, granted at a door, it records as not written by it (:func:`declared_grants.claimed`). Its revoke
+    removes a tuple it wrote and no other: of a rung it found, it drops the record and leaves the tuple, and it answers
+    that, or a rung it never asked for, as unchanged. A rung it recorded that anybody else revokes here is no longer its
+    own."""
     fga_type, body = target.fga_type, target.body
     client = decisions.require_fga(context.settings, context.client, feature="access mutation")
     grantable = _grantable_relations(fga_type)
@@ -650,7 +654,7 @@ async def _change_access(
         object=obj, name=name, user=grantee, relation=body.relation, granted=change.granted, changed=await _changes(granted, change, ledger)
     )
     if ledger is not None and ledger.declaring and not answer.changed:
-        audit(change.event, AuditOutcome.SUCCESS, subject=actor, resource=obj, grantee=grantee, relation=body.relation, changed="nothing")
+        await _declared_as_it_stands(granted, change, ledger)
         return answer
     told = announcing.grant_announcement(tup, action=change.action, actor=actor_of(context.token), object_name=name)
     async with announcer.announcing(door=change.door, target=obj, announcements=[told]) as filing:
@@ -667,6 +671,22 @@ async def _change_access(
     return answer
 
 
+async def _declared_as_it_stands(granted: GrantedTuple, change: _AccessChange, ledger: _Ledger) -> None:
+    """Answer the declaring identity's change that leaves the store as it is, audited as changing nothing: a grant of a
+    rung already held is recorded as one git declares and the identity did not write (:func:`declared_grants.claimed`),
+    and a revoke of such a rung drops that record and leaves the tuple (:func:`declared_grants.let_go`).
+
+    Raises:
+        ServiceUnavailableError: OpenFGA did not answer whether it holds the tuple.
+    """
+    tup = granted.tuple
+    if change.granted:
+        await declared_grants.claimed(ledger.database, granted)
+    else:
+        await declared_grants.let_go(ledger.database, tup)
+    audit(change.event, AuditOutcome.SUCCESS, subject=granted.actor, resource=tup.object, grantee=tup.user, relation=tup.relation, changed="nothing")
+
+
 async def _changes(granted: GrantedTuple, change: _AccessChange, ledger: _Ledger | None) -> bool:
     """Whether the grant or revoke of the tuple changes the store: a grant of a rung the store lacks, or a revoke of a
     rung it holds. The declaring identity's revoke changes only a rung it recorded, and leaves one granted at a door.
@@ -677,7 +697,7 @@ async def _changes(granted: GrantedTuple, change: _AccessChange, ledger: _Ledger
     if change.granted:
         return not await granted.held()
     if ledger is not None and ledger.declaring:
-        return await declared_grants.is_recorded(ledger.database, granted.tuple)
+        return await declared_grants.wrote(ledger.database, granted.tuple) is True
     return await granted.held()
 
 

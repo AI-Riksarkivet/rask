@@ -1579,7 +1579,7 @@ export interface paths {
          *     (:func:`project_admins.confer`), since it changes who administers the project.
          *
          *     The declaring identity is admitted in place of the rung's own gate (ADR 0235 §8) and may not name itself. A rung it
-         *     grants that the store lacked is recorded as git's; one somebody already holds is left as their grant at this door.
+         *     grants is recorded as git's; one somebody already held is recorded as one it did not write, which its revoke leaves.
          */
         put: operations["grant_member_management_v1_projects__project_id__members_put"];
         post?: never;
@@ -1595,9 +1595,9 @@ export interface paths {
          *     Revoking a rung that is not there is a no-op, not a 404: the caller asked for a state and that
          *     state already holds.
          *
-         *     The declaring identity's revoke removes a rung it recorded as git's and no other (ADR 0235 §8): a rung granted at
-         *     this door stays, and the last-administrator rule refuses it as it refuses anyone. A rung it recorded that anybody
-         *     else revokes here is no longer its own.
+         *     The declaring identity's revoke removes a rung it wrote and no other (ADR 0235 §8): a rung granted at this door
+         *     stays, its record dropped where the identity had asked for it, and the last-administrator rule refuses the
+         *     identity as it refuses anyone. A rung it recorded that anybody else revokes here is no longer its own.
          */
         delete: operations["revoke_member_management_v1_projects__project_id__members_delete"];
         options?: never;
@@ -3005,6 +3005,11 @@ export interface paths {
          *     declaration, and grants its caller nothing: the project's admins own the warehouse through the project. A new
          *     warehouse is made marked; one git already declares converges onto the body; one made at its doors is refused 409
          *     and left as it stood, unless the create says ``adopt``.
+         *
+         *     **A bucket that stands** is admitted only when it carries this warehouse's mark, the tag the catalog writes on a bucket
+         *     it makes (:func:`catalog.services.warehouses.provision_bucket`); any other is refused 409 before the probe, with no
+         *     row, grant or catalog row written. ``adopt_bucket`` takes over one that carries no mark, and asks
+         *     ``can_adopt_bucket`` on the estate root besides the create's own gate.
          */
         post: operations["create_warehouse_management_v1_warehouses_post"];
         delete?: never;
@@ -3387,13 +3392,16 @@ export interface paths {
          *     Deletion protection (#73): a protection armed on the namespace's row refuses 409 unless ``force=true``.
          *     A CASCADE is checked against the whole SUBTREE before the native call — its children are destroyed
          *     inside that one call and never reach this door, so a protected table under a cascaded namespace
-         *     would otherwise die silently. ``force`` turns the protection lock only; the FGA gate ran first.
+         *     would otherwise die silently. ``force`` turns the protection lock; over the namespace's own protection the FGA gate
+         *     that ran first is the whole question, and over a protected descendant's it asks the warehouse owner's
+         *     ``can_override_descendant_protection`` on the namespace ([[LH-633]]).
          *
          *     With a grace period configured (#96), a CASCADE becomes RECOVERABLE: the subtree is detached —
          *     tables deregistered, namespaces emptied then dropped — with a trash record per destroyed object,
          *     and ``POST /management/v1/namespace/{id}/undrop`` rebuilds the whole subtree. ``purge=true`` is the same
-         *     explicit opt-out the table door has. A plain RESTRICT drop stays destructive-but-cheap: the
-         *     namespace it removes is empty by definition, and re-creating an empty namespace needs no trash.
+         *     explicit opt-out the table door has, and asks the same ``can_skip_recovery_window``, here on the namespace. A plain
+         *     RESTRICT drop stays destructive-but-cheap: the namespace it removes is empty by definition, and re-creating an empty
+         *     namespace needs no trash.
          */
         post: operations["drop_namespace_v1_namespace__id__drop_post"];
         delete?: never;
@@ -3705,7 +3713,9 @@ export interface paths {
          *     ``POST /management/v1/table/{id}/branches/restore`` brings it back with every commit made on it. It is announced as
          *     deleted either way, since it is gone from every reader's view.
          *
-         *     ``purge=true`` destroys the branch at once whatever the warehouse keeps ([[LH-604]]), as on a table's drop.
+         *     ``purge=true`` destroys the branch at once whatever the warehouse keeps ([[LH-604]]), as on a table's drop, and where
+         *     the warehouse keeps it for a while, skipping that window asks ``can_skip_recovery_window`` on the table, the
+         *     warehouse owner's, before anything changes.
          *
          *     The disappearance is the half worth announcing: a console holding a branch list has no other way
          *     to learn the branch is gone, and a reader that polls discovers it by a failing read. So EVERY branch the
@@ -4000,7 +4010,8 @@ export interface paths {
          *     Deletion protection (#73, the warehouse door's Decision-5 contract extended to the rung where a
          *     drop deletes BYTES): a protection armed on the table's row refuses 409 unless ``force=true``, and
          *     ``force`` turns the protection lock ONLY — the FGA gate ran before this handler, identically
-         *     with or without it.
+         *     with or without it. ``purge=true`` while the warehouse keeps a recovery window asks the warehouse owner's
+         *     ``can_skip_recovery_window`` on the table before anything changes ([[LH-633]]).
          */
         post: operations["drop_table_v1_table__id__drop_post"];
         delete?: never;
@@ -6764,6 +6775,11 @@ export interface components {
              * @default false
              */
             adopt?: boolean;
+            /**
+             * Adopt Bucket
+             * @default false
+             */
+            adopt_bucket?: boolean;
             /** Bucket */
             bucket?: string | null;
             delete_profile?: components["schemas"]["DeleteProfile"] | null;
@@ -6922,7 +6938,7 @@ export interface components {
         };
         /**
          * DeclaredGrant
-         * @description One rung the declaring identity granted on an object and has not taken back (ADR 0235 §8).
+         * @description One rung the declaring identity asked for on an object and has not let go (ADR 0235 §8).
          */
         DeclaredGrant: {
             /** Grantee */
@@ -6931,10 +6947,12 @@ export interface components {
             held: boolean;
             /** Relation */
             relation: string;
+            /** Written */
+            written: boolean;
         };
         /**
          * DeclaredGrantList
-         * @description The rungs the declaring identity granted on one object, ordered by grantee and relation.
+         * @description The rungs the declaring identity asked for on one object, ordered by grantee and relation.
          */
         DeclaredGrantList: {
             /** Grants */

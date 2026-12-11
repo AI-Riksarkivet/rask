@@ -8,7 +8,8 @@ The op -> ``can_*`` mapping here is the ONLY policy logic in the app; the privil
   read ops   -> can_get_metadata (describer rung) / can_read_data (reader rung)
   mutations  -> can_write_data / can_update_properties   (writer rung)
   lifecycle  -> can_drop / can_deregister / can_delete   (modifier rung, which an owner holds)
-  create     -> can_create_table / can_create_namespace on the PARENT (create-on-parent)
+  create     -> can_create_table / can_create_namespace on the PARENT (create-on-parent; creator rung)
+  register   -> can_register_table on the PARENT                    (modifier rung)
   move       -> can_move on the table / can_accept_moved_table on the namespace it enters (grant authority)
   undeclared -> refused for every caller                 (no rung is a default)
 
@@ -38,9 +39,12 @@ __all__ = [
     "JUDGED_RESOURCES",
     "LISTING_BATCH",
     "MOST_TABLES_IN_A_BATCH",
+    "OVERRIDE_DESCENDANT_PROTECTION_RELATION",
     "OWNER_SUFFIX_RELATION",
     "READ_RELATIONS",
+    "REGISTER_RELATION",
     "ROOT_READ_SUFFIXES",
+    "SKIP_RECOVERY_WINDOW_RELATION",
     "STAGED_OPERATION_RELATION",
     "TENANT_HELD",
     "TRANSACTION_SUFFIXES",
@@ -472,19 +476,32 @@ def action_relation(fga_type: str, suffix: str, *, method: str) -> str:
 #: The rung a create asks on its parent, named after the child it creates; a table's for every other resource.
 _CREATE_RELATIONS: Final = frozendict({"namespace": "can_create_namespace", "materialized_view": "can_create_materialized_view"})
 
+#: What a drop with ``purge=true`` asks of the object it drops while its warehouse keeps a recovery window: the window
+#: is the warehouse owner's policy (ADR 0146), so the rung that drops the object does not also turn it off.
+SKIP_RECOVERY_WINDOW_RELATION: Final = "can_skip_recovery_window"
 
-def create_parent_rung(resource: str, id_segments: list[str]) -> write_judge.Rung | None:
-    """The ``can_create_*`` rung a create-on-parent op asks on the child's parent, by name.
+#: What a cascade with ``force=true`` asks of the namespace it drops once it meets a protected descendant: that
+#: protection is another owner's, and the rung that drops the namespace does not override it.
+OVERRIDE_DESCENDANT_PROTECTION_RELATION: Final = "can_override_descendant_protection"
+
+#: The rung a door that makes a table from existing storage asks on its parent, above a create's: a register attaches
+#: bytes that are already there, which a caller who may only create has no right to.
+REGISTER_RELATION: Final = "can_register_table"
+
+
+def create_parent_rung(resource: str, id_segments: list[str], *, suffix: str) -> write_judge.Rung | None:
+    """The rung a create-on-parent door, ``suffix`` on ``resource``, asks on the child's parent, by name.
 
     The parent is the namespace above the child, whose uuid the grants are held by, or the warehouse for a namespace
-    directly in one ([[LH-593]]): the resolver answers a one-segment name as ``warehouse:<id>``. The relation is named
-    after the child being created (``can_create_namespace`` / ``can_create_materialized_view`` / ``can_create_table``),
-    each of which is the writer rung on a namespace and on a warehouse alike. ``None`` for an id with no parent, which
-    the shape rung has already refused.
+    directly in one ([[LH-593]]): the resolver answers a one-segment name as ``warehouse:<id>``. A create's relation is
+    named after the child being created (``can_create_namespace`` / ``can_create_materialized_view`` /
+    ``can_create_table``), each held by a creator and a writer on a namespace and on a warehouse alike; a table's
+    ``register`` asks :data:`REGISTER_RELATION`, the modifier's. ``None`` for an id with no parent, which the shape rung
+    has already refused.
     """
     if len(id_segments) < 2:
         return None
-    relation = _CREATE_RELATIONS.get(resource, "can_create_table")
+    relation = REGISTER_RELATION if resource == "table" and suffix == "register" else _CREATE_RELATIONS.get(resource, "can_create_table")
     return write_judge.Rung(relation=relation, on=write_judge.Named(kind="namespace", segments=tuple(id_segments[:-1])))
 
 

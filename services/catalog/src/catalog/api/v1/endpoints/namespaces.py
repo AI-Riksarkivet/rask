@@ -35,6 +35,7 @@ from catalog.api import listings
 from catalog.api.announcing import Announcer, AnnouncerDep, Filing
 from catalog.api.authz import decisions, door_gates, hierarchy, object_grants, objects, visible_pages
 from catalog.api.authz.context import AuthzContext, AuthzContextDep
+from catalog.api.authz.rungs import OVERRIDE_DESCENDANT_PROTECTION_RELATION, SKIP_RECOVERY_WINDOW_RELATION
 from catalog.api.dependencies import (
     ControlEmitterDep,
     DatabaseDep,
@@ -453,13 +454,16 @@ async def drop_namespace(
     Deletion protection (#73): a protection armed on the namespace's row refuses 409 unless ``force=true``.
     A CASCADE is checked against the whole SUBTREE before the native call — its children are destroyed
     inside that one call and never reach this door, so a protected table under a cascaded namespace
-    would otherwise die silently. ``force`` turns the protection lock only; the FGA gate ran first.
+    would otherwise die silently. ``force`` turns the protection lock; over the namespace's own protection the FGA gate
+    that ran first is the whole question, and over a protected descendant's it asks the warehouse owner's
+    ``can_override_descendant_protection`` on the namespace ([[LH-633]]).
 
     With a grace period configured (#96), a CASCADE becomes RECOVERABLE: the subtree is detached —
     tables deregistered, namespaces emptied then dropped — with a trash record per destroyed object,
     and ``POST /management/v1/namespace/{id}/undrop`` rebuilds the whole subtree. ``purge=true`` is the same
-    explicit opt-out the table door has. A plain RESTRICT drop stays destructive-but-cheap: the
-    namespace it removes is empty by definition, and re-creating an empty namespace needs no trash."""
+    explicit opt-out the table door has, and asks the same ``can_skip_recovery_window``, here on the namespace. A plain
+    RESTRICT drop stays destructive-but-cheap: the namespace it removes is empty by definition, and re-creating an empty
+    namespace needs no trash."""
     segments = parse_identifier(id)
     if not segments:
         # Refused before anything is enumerated: a cascade of the root is every default-root table.
@@ -496,7 +500,7 @@ async def drop_namespace(
         ns,
         _DropTarget(segments=segments, cascade=cascade, drop_mode=drop_mode, purge=purge, force=force),
         resolver=resolver,
-        settings=context.settings,
+        context=context,
         database=database,
         converge=converge,
     )
@@ -567,9 +571,15 @@ class _DropPlan(BaseModel):
 
 
 async def _identify_the_drop(
-    ns: LanceNamespace, target: _DropTarget, *, resolver: Resolver, settings: Settings, database: Database, converge: idem.Converge
+    ns: LanceNamespace, target: _DropTarget, *, resolver: Resolver, context: AuthzContext, database: Database, converge: idem.Converge
 ) -> _IdentifiedDrop | DropNamespaceResponse:
-    """The namespace and subtree ``target`` drops, judged unprotected; a ``Skip`` of a namespace not there is answered."""
+    """The namespace and subtree ``target`` drops, judged unprotected; a ``Skip`` of a namespace not there is answered.
+
+    A cascade's ``purge=true`` under a recovery window, and its ``force=true`` over a protected descendant, each ask the
+    warehouse owner's verb on the namespace (:data:`SKIP_RECOVERY_WINDOW_RELATION`,
+    :data:`OVERRIDE_DESCENDANT_PROTECTION_RELATION`), here, before anything changes. ``force`` over the namespace's own
+    protection asks nothing more than the drop's rung.
+    """
     # The namespace the request was authorized on, with the uuid its records are kept under (ADR 0173 §8). A `Skip` of a
     # namespace that is not there answers here, before anything is enumerated.
     try:
@@ -597,8 +607,14 @@ async def _identify_the_drop(
             return await _skipped(converge)
         # Protection is a property of the SUBTREE, so it is checked against every id about to die, and
         # the refusal NAMES the protected descendant — "something in here is protected" is not an
-        # answer anyone can act on. `force` turns this lock exactly as it does at the named rung.
+        # answer anyone can act on. `force` turns this lock, and since a descendant's protection is its own owner's, the
+        # caller turning it holds the warehouse owner's verb for it.
         await hierarchy.require_descendants_unprotected(database, descendants, force=target.force)
+        canonical = fga_ids.canonical_object_id(target.segments)
+        if target.force and await hierarchy.protected_descendants(database, descendants):
+            await door_gates.require_relation(context, relation=OVERRIDE_DESCENDANT_PROTECTION_RELATION, obj=dropped.fga_object(), label=canonical)
+        if target.purge and await trash_doors.drop_grace_days(database, context.settings, target.segments) > 0:
+            await door_gates.require_relation(context, relation=SKIP_RECOVERY_WINDOW_RELATION, obj=dropped.fga_object(), label=canonical)
     # The backend drops by name, so the name is asked once more, as late as the drop allows, to hold that namespace.
     await hierarchy.require_namespace_as_identified(ns, dropped)
     return _IdentifiedDrop(target=target, dropped=dropped, descendants=descendants)

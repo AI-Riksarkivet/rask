@@ -731,7 +731,8 @@ def _cut_drop(estate: _Estate, monkeypatch: pytest.MonkeyPatch, *, before_its_ma
             raise _Stopped
         return removal(ns, op, request)
 
-    with monkeypatch.context() as during:
+    # Purging inside the estate's recovery window is its warehouse owner's, which alice is for this drop alone.
+    with monkeypatch.context() as during, catalog.holding((catalog.person(ADMIN), "owner", catalog.ESTATE)):
         if before_its_mark:
             during.setattr(trashing, "mark_dropped", _ended)
         else:
@@ -841,7 +842,8 @@ def test_the_catalog_settles_each_step_a_stopped_request_left_owed(
     now = datetime.now(UTC)
     week: dict[str, Any] = {"dropped_at": now, "deadline": now + timedelta(days=7)}
     if not owed.holds_a_table:
-        assert catalog.client.post("/v1/table/lance_catalog$db$t/drop", params={"purge": "true"}, headers=headers).status_code == 200
+        with catalog.holding((catalog.person(ADMIN), "owner", catalog.ESTATE)):
+            assert catalog.client.post("/v1/table/lance_catalog$db$t/drop", params={"purge": "true"}, headers=headers).status_code == 200
     if owed.table_owed_a_drop:
         seeding.put_trash(estate.database.url, table, name="lance_catalog$db$t", owed_step="drop", owed_by="a-running-request", owed_since=now, **week)
     if owed.kind == "namespace":

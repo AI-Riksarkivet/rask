@@ -24,13 +24,16 @@ from lance_namespace import (
 )
 from pydantic import BaseModel, ConfigDict
 
+from catalog.api.authz import door_gates
+from catalog.api.authz.context import AuthzContextDep
+from catalog.api.authz.rungs import SKIP_RECOVERY_WINDOW_RELATION
 from catalog.api.dependencies import ClockDep, ControlEmitterDep, DatabaseDep, DoorTableDep, SettingsDep, StorageOptionsDep
 from catalog.api.pagination import ListLimit
 from catalog.api.rask_params import RaskFlag
 from catalog.api.security import Caller, CurrentToken, actor_of, record_actor_of
 from catalog.core.config import Settings
 from catalog.core.identifiers import parse_identifier, reconcile_body_id
-from catalog.services import erasure_release, warehouses
+from catalog.services import erasure_release, trash_doors, warehouses
 from catalog.services.owed_control import CatalogControl
 from catalog.services.table_claims import DoorTable
 from catalog.services.tables import hidden_branches, refs, versions
@@ -147,6 +150,7 @@ async def delete_table_branch(
     settings: SettingsDep,
     database: DatabaseDep,
     clock: ClockDep,
+    context: AuthzContextDep,
     token: CurrentToken = None,
     purge: RaskFlag = False,
 ) -> DeleteTableBranchResponse:
@@ -157,7 +161,9 @@ async def delete_table_branch(
     ``POST /management/v1/table/{id}/branches/restore`` brings it back with every commit made on it. It is announced as
     deleted either way, since it is gone from every reader's view.
 
-    ``purge=true`` destroys the branch at once whatever the warehouse keeps ([[LH-604]]), as on a table's drop.
+    ``purge=true`` destroys the branch at once whatever the warehouse keeps ([[LH-604]]), as on a table's drop, and where
+    the warehouse keeps it for a while, skipping that window asks ``can_skip_recovery_window`` on the table, the
+    warehouse owner's, before anything changes.
 
     The disappearance is the half worth announcing: a console holding a branch list has no other way
     to learn the branch is gone, and a reader that polls discovers it by a failing read. So EVERY branch the
@@ -172,7 +178,15 @@ async def delete_table_branch(
     """
     segments = parse_identifier(id)
     body.id = reconcile_body_id(segments, body.id)
-    # `purge=true` is the caller saying "gone now", as on a table's drop: nothing is kept ([[LH-604]]).
+    # `purge=true` is the caller saying "gone now", as on a table's drop: nothing is kept ([[LH-604]]). Where a delete
+    # would hide the branch for a window, skipping it is the window's owner's call, as on a table's drop.
+    if purge and settings.branch_trash_enabled and await trash_doors.drop_grace_days(database, settings, segments) > 0:
+        await door_gates.require_relation(
+            context,
+            relation=SKIP_RECOVERY_WINDOW_RELATION,
+            obj=fga_ids.table_object(table.resolved.require_uuid()),
+            label=fga_ids.canonical_object_id(segments),
+        )
     hiding = None if purge else await _hiding(settings, database, control, table=table, segments=segments, token=token, now=clock())
     try:
         removed = await run_in_threadpool(partial(refs.delete_branch, table, so, body, hiding=hiding))

@@ -164,7 +164,7 @@ async def grant_member(
     (:func:`project_admins.confer`), since it changes who administers the project.
 
     The declaring identity is admitted in place of the rung's own gate (ADR 0235 §8) and may not name itself. A rung it
-    grants that the store lacked is recorded as git's; one somebody already holds is left as their grant at this door.
+    grants is recorded as git's; one somebody already held is recorded as one it did not write, which its revoke leaves.
     \f
 
     Raises:
@@ -187,6 +187,8 @@ async def grant_member(
     existing = await fga_reads.read_object_tuples(wired, obj)
     tup = fga_writes.ClientTuple(user=user, relation=payload.relation, object=obj)
     if any(t.object == obj and t.relation == payload.relation and t.user == user for t in existing):
+        if declaring:
+            await declared_grants.claimed(database, GrantedTuple(client=wired, tuple=tup, actor=actor))
         audit(AuditAction.PROJECT_MEMBER_GRANT, AuditOutcome.SUCCESS, subject=actor, resource=obj, grantee=user, relation=payload.relation)
         return await _members(database, existing, obj)
     # TELL THE PERSON, filed before the write so a door failing after it still does ([[LH-576]]). Only a grant that
@@ -235,9 +237,9 @@ async def revoke_member(
     Revoking a rung that is not there is a no-op, not a 404: the caller asked for a state and that
     state already holds.
 
-    The declaring identity's revoke removes a rung it recorded as git's and no other (ADR 0235 §8): a rung granted at
-    this door stays, and the last-administrator rule refuses it as it refuses anyone. A rung it recorded that anybody
-    else revokes here is no longer its own.
+    The declaring identity's revoke removes a rung it wrote and no other (ADR 0235 §8): a rung granted at this door
+    stays, its record dropped where the identity had asked for it, and the last-administrator rule refuses the
+    identity as it refuses anyone. A rung it recorded that anybody else revokes here is no longer its own.
     \f
 
     Raises:
@@ -255,7 +257,9 @@ async def revoke_member(
     granted = GrantedTuple(client=wired, tuple=tup, actor=actor)
     # The record of a rung this revoke ends is settled as the identity's own revoke, or as one anybody else took away.
     forget = declared_grants.revoked if declaring else declared_grants.taken_away
-    if declaring and not await declared_grants.is_recorded(database, tup):
+    if declaring and await declared_grants.wrote(database, tup) is not True:
+        # A rung it never asked for, or one it found granted at this door, is not its to take: the second's record goes.
+        await declared_grants.let_go(database, tup)
         return await _members(database, await fga_reads.read_object_tuples(wired, obj), obj)
     if payload.relation not in ADMINISTRATIVE:
         existing = await fga_reads.read_object_tuples(wired, obj)

@@ -321,6 +321,7 @@ type CreateProjectRequestManagedBy string
 // CreateWarehouseRequest defines model for CreateWarehouseRequest.
 type CreateWarehouseRequest struct {
 	Adopt         *bool                            `json:"adopt,omitempty"`
+	AdoptBucket   *bool                            `json:"adopt_bucket,omitempty"`
 	Bucket        *string                          `json:"bucket"`
 	DeleteProfile *DeleteProfile                   `json:"delete_profile"`
 	Endpoint      *string                          `json:"endpoint"`
@@ -334,14 +335,15 @@ type CreateWarehouseRequest struct {
 // CreateWarehouseRequestManagedBy defines model for CreateWarehouseRequest.ManagedBy.
 type CreateWarehouseRequestManagedBy string
 
-// DeclaredGrant One rung the declaring identity granted on an object and has not taken back (ADR 0235 §8).
+// DeclaredGrant One rung the declaring identity asked for on an object and has not let go (ADR 0235 §8).
 type DeclaredGrant struct {
 	Grantee  string `json:"grantee"`
 	Held     bool   `json:"held"`
 	Relation string `json:"relation"`
+	Written  bool   `json:"written"`
 }
 
-// DeclaredGrantList The rungs the declaring identity granted on one object, ordered by grantee and relation.
+// DeclaredGrantList The rungs the declaring identity asked for on one object, ordered by grantee and relation.
 type DeclaredGrantList struct {
 	Grants []DeclaredGrant `json:"grants"`
 }
@@ -1292,9 +1294,9 @@ type ClientInterface interface {
 	// Revoking a rung that is not there is a no-op, not a 404: the caller asked for a state and that
 	// state already holds.
 	//
-	// The declaring identity's revoke removes a rung it recorded as git's and no other (ADR 0235 §8): a rung granted at
-	// this door stays, and the last-administrator rule refuses it as it refuses anyone. A rung it recorded that anybody
-	// else revokes here is no longer its own.
+	// The declaring identity's revoke removes a rung it wrote and no other (ADR 0235 §8): a rung granted at this door
+	// stays, its record dropped where the identity had asked for it, and the last-administrator rule refuses the
+	// identity as it refuses anyone. A rung it recorded that anybody else revokes here is no longer its own.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -1313,9 +1315,9 @@ type ClientInterface interface {
 	// Revoking a rung that is not there is a no-op, not a 404: the caller asked for a state and that
 	// state already holds.
 	//
-	// The declaring identity's revoke removes a rung it recorded as git's and no other (ADR 0235 §8): a rung granted at
-	// this door stays, and the last-administrator rule refuses it as it refuses anyone. A rung it recorded that anybody
-	// else revokes here is no longer its own.
+	// The declaring identity's revoke removes a rung it wrote and no other (ADR 0235 §8): a rung granted at this door
+	// stays, its record dropped where the identity had asked for it, and the last-administrator rule refuses the
+	// identity as it refuses anyone. A rung it recorded that anybody else revokes here is no longer its own.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -1347,7 +1349,7 @@ type ClientInterface interface {
 	// (:func:`project_admins.confer`), since it changes who administers the project.
 	//
 	// The declaring identity is admitted in place of the rung's own gate (ADR 0235 §8) and may not name itself. A rung it
-	// grants that the store lacked is recorded as git's; one somebody already holds is left as their grant at this door.
+	// grants is recorded as git's; one somebody already held is recorded as one it did not write, which its revoke leaves.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -1368,7 +1370,7 @@ type ClientInterface interface {
 	// (:func:`project_admins.confer`), since it changes who administers the project.
 	//
 	// The declaring identity is admitted in place of the rung's own gate (ADR 0235 §8) and may not name itself. A rung it
-	// grants that the store lacked is recorded as git's; one somebody already holds is left as their grant at this door.
+	// grants is recorded as git's; one somebody already held is recorded as one it did not write, which its revoke leaves.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -1605,6 +1607,11 @@ type ClientInterface interface {
 	// warehouse is made marked; one git already declares converges onto the body; one made at its doors is refused 409
 	// and left as it stood, unless the create says ``adopt``.
 	//
+	// **A bucket that stands** is admitted only when it carries this warehouse's mark, the tag the catalog writes on a bucket
+	// it makes (:func:`catalog.services.warehouses.provision_bucket`); any other is refused 409 before the probe, with no
+	// row, grant or catalog row written. ``adopt_bucket`` takes over one that carries no mark, and asks
+	// ``can_adopt_bucket`` on the estate root besides the create's own gate.
+	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with POST /management/v1/warehouses (the `CreateWarehouseManagementV1WarehousesPost` operationId).
@@ -1625,6 +1632,11 @@ type ClientInterface interface {
 	// declaration, and grants its caller nothing: the project's admins own the warehouse through the project. A new
 	// warehouse is made marked; one git already declares converges onto the body; one made at its doors is refused 409
 	// and left as it stood, unless the create says ``adopt``.
+	//
+	// **A bucket that stands** is admitted only when it carries this warehouse's mark, the tag the catalog writes on a bucket
+	// it makes (:func:`catalog.services.warehouses.provision_bucket`); any other is refused 409 before the probe, with no
+	// row, grant or catalog row written. ``adopt_bucket`` takes over one that carries no mark, and asks
+	// ``can_adopt_bucket`` on the estate root besides the create's own gate.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -2102,9 +2114,9 @@ func (c *Client) GetProjectManagementV1ProjectsProjectIdGet(ctx context.Context,
 // Revoking a rung that is not there is a no-op, not a 404: the caller asked for a state and that
 // state already holds.
 //
-// The declaring identity's revoke removes a rung it recorded as git's and no other (ADR 0235 §8): a rung granted at
-// this door stays, and the last-administrator rule refuses it as it refuses anyone. A rung it recorded that anybody
-// else revokes here is no longer its own.
+// The declaring identity's revoke removes a rung it wrote and no other (ADR 0235 §8): a rung granted at this door
+// stays, its record dropped where the identity had asked for it, and the last-administrator rule refuses the
+// identity as it refuses anyone. A rung it recorded that anybody else revokes here is no longer its own.
 //
 // Takes any type of body and a specified content type.
 //
@@ -2133,9 +2145,9 @@ func (c *Client) RevokeMemberManagementV1ProjectsProjectIdMembersDeleteWithBody(
 // Revoking a rung that is not there is a no-op, not a 404: the caller asked for a state and that
 // state already holds.
 //
-// The declaring identity's revoke removes a rung it recorded as git's and no other (ADR 0235 §8): a rung granted at
-// this door stays, and the last-administrator rule refuses it as it refuses anyone. A rung it recorded that anybody
-// else revokes here is no longer its own.
+// The declaring identity's revoke removes a rung it wrote and no other (ADR 0235 §8): a rung granted at this door
+// stays, its record dropped where the identity had asked for it, and the last-administrator rule refuses the
+// identity as it refuses anyone. A rung it recorded that anybody else revokes here is no longer its own.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -2187,7 +2199,7 @@ func (c *Client) ListMembersManagementV1ProjectsProjectIdMembersGet(ctx context.
 // (:func:`project_admins.confer`), since it changes who administers the project.
 //
 // The declaring identity is admitted in place of the rung's own gate (ADR 0235 §8) and may not name itself. A rung it
-// grants that the store lacked is recorded as git's; one somebody already holds is left as their grant at this door.
+// grants is recorded as git's; one somebody already held is recorded as one it did not write, which its revoke leaves.
 //
 // Takes any type of body and a specified content type.
 //
@@ -2218,7 +2230,7 @@ func (c *Client) GrantMemberManagementV1ProjectsProjectIdMembersPutWithBody(ctx 
 // (:func:`project_admins.confer`), since it changes who administers the project.
 //
 // The declaring identity is admitted in place of the rung's own gate (ADR 0235 §8) and may not name itself. A rung it
-// grants that the store lacked is recorded as git's; one somebody already holds is left as their grant at this door.
+// grants is recorded as git's; one somebody already held is recorded as one it did not write, which its revoke leaves.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -2635,6 +2647,11 @@ func (c *Client) RevokeWarehouseAccessManagementV1WarehouseIdAccessRevokePost(ct
 // warehouse is made marked; one git already declares converges onto the body; one made at its doors is refused 409
 // and left as it stood, unless the create says “adopt“.
 //
+// **A bucket that stands** is admitted only when it carries this warehouse's mark, the tag the catalog writes on a bucket
+// it makes (:func:`catalog.services.warehouses.provision_bucket`); any other is refused 409 before the probe, with no
+// row, grant or catalog row written. “adopt_bucket“ takes over one that carries no mark, and asks
+// “can_adopt_bucket“ on the estate root besides the create's own gate.
+//
 // Takes any type of body and a specified content type.
 //
 // Corresponds with POST /management/v1/warehouses (the `CreateWarehouseManagementV1WarehousesPost` operationId).
@@ -2665,6 +2682,11 @@ func (c *Client) CreateWarehouseManagementV1WarehousesPostWithBody(ctx context.C
 // declaration, and grants its caller nothing: the project's admins own the warehouse through the project. A new
 // warehouse is made marked; one git already declares converges onto the body; one made at its doors is refused 409
 // and left as it stood, unless the create says “adopt“.
+//
+// **A bucket that stands** is admitted only when it carries this warehouse's mark, the tag the catalog writes on a bucket
+// it makes (:func:`catalog.services.warehouses.provision_bucket`); any other is refused 409 before the probe, with no
+// row, grant or catalog row written. “adopt_bucket“ takes over one that carries no mark, and asks
+// “can_adopt_bucket“ on the estate root besides the create's own gate.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -5257,9 +5279,9 @@ type ClientWithResponsesInterface interface {
 	// Revoking a rung that is not there is a no-op, not a 404: the caller asked for a state and that
 	// state already holds.
 	//
-	// The declaring identity's revoke removes a rung it recorded as git's and no other (ADR 0235 §8): a rung granted at
-	// this door stays, and the last-administrator rule refuses it as it refuses anyone. A rung it recorded that anybody
-	// else revokes here is no longer its own.
+	// The declaring identity's revoke removes a rung it wrote and no other (ADR 0235 §8): a rung granted at this door
+	// stays, its record dropped where the identity had asked for it, and the last-administrator rule refuses the
+	// identity as it refuses anyone. A rung it recorded that anybody else revokes here is no longer its own.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5278,9 +5300,9 @@ type ClientWithResponsesInterface interface {
 	// Revoking a rung that is not there is a no-op, not a 404: the caller asked for a state and that
 	// state already holds.
 	//
-	// The declaring identity's revoke removes a rung it recorded as git's and no other (ADR 0235 §8): a rung granted at
-	// this door stays, and the last-administrator rule refuses it as it refuses anyone. A rung it recorded that anybody
-	// else revokes here is no longer its own.
+	// The declaring identity's revoke removes a rung it wrote and no other (ADR 0235 §8): a rung granted at this door
+	// stays, its record dropped where the identity had asked for it, and the last-administrator rule refuses the
+	// identity as it refuses anyone. A rung it recorded that anybody else revokes here is no longer its own.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5314,7 +5336,7 @@ type ClientWithResponsesInterface interface {
 	// (:func:`project_admins.confer`), since it changes who administers the project.
 	//
 	// The declaring identity is admitted in place of the rung's own gate (ADR 0235 §8) and may not name itself. A rung it
-	// grants that the store lacked is recorded as git's; one somebody already holds is left as their grant at this door.
+	// grants is recorded as git's; one somebody already held is recorded as one it did not write, which its revoke leaves.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5335,7 +5357,7 @@ type ClientWithResponsesInterface interface {
 	// (:func:`project_admins.confer`), since it changes who administers the project.
 	//
 	// The declaring identity is admitted in place of the rung's own gate (ADR 0235 §8) and may not name itself. A rung it
-	// grants that the store lacked is recorded as git's; one somebody already holds is left as their grant at this door.
+	// grants is recorded as git's; one somebody already held is recorded as one it did not write, which its revoke leaves.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -5582,6 +5604,11 @@ type ClientWithResponsesInterface interface {
 	// warehouse is made marked; one git already declares converges onto the body; one made at its doors is refused 409
 	// and left as it stood, unless the create says ``adopt``.
 	//
+	// **A bucket that stands** is admitted only when it carries this warehouse's mark, the tag the catalog writes on a bucket
+	// it makes (:func:`catalog.services.warehouses.provision_bucket`); any other is refused 409 before the probe, with no
+	// row, grant or catalog row written. ``adopt_bucket`` takes over one that carries no mark, and asks
+	// ``can_adopt_bucket`` on the estate root besides the create's own gate.
+	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /management/v1/warehouses (the `CreateWarehouseManagementV1WarehousesPost` operationId).
@@ -5602,6 +5629,11 @@ type ClientWithResponsesInterface interface {
 	// declaration, and grants its caller nothing: the project's admins own the warehouse through the project. A new
 	// warehouse is made marked; one git already declares converges onto the body; one made at its doors is refused 409
 	// and left as it stood, unless the create says ``adopt``.
+	//
+	// **A bucket that stands** is admitted only when it carries this warehouse's mark, the tag the catalog writes on a bucket
+	// it makes (:func:`catalog.services.warehouses.provision_bucket`); any other is refused 409 before the probe, with no
+	// row, grant or catalog row written. ``adopt_bucket`` takes over one that carries no mark, and asks
+	// ``can_adopt_bucket`` on the estate root besides the create's own gate.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -8118,9 +8150,9 @@ func (c *ClientWithResponses) GetProjectManagementV1ProjectsProjectIdGetWithResp
 // Revoking a rung that is not there is a no-op, not a 404: the caller asked for a state and that
 // state already holds.
 //
-// The declaring identity's revoke removes a rung it recorded as git's and no other (ADR 0235 §8): a rung granted at
-// this door stays, and the last-administrator rule refuses it as it refuses anyone. A rung it recorded that anybody
-// else revokes here is no longer its own.
+// The declaring identity's revoke removes a rung it wrote and no other (ADR 0235 §8): a rung granted at this door
+// stays, its record dropped where the identity had asked for it, and the last-administrator rule refuses the
+// identity as it refuses anyone. A rung it recorded that anybody else revokes here is no longer its own.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -8145,9 +8177,9 @@ func (c *ClientWithResponses) RevokeMemberManagementV1ProjectsProjectIdMembersDe
 // Revoking a rung that is not there is a no-op, not a 404: the caller asked for a state and that
 // state already holds.
 //
-// The declaring identity's revoke removes a rung it recorded as git's and no other (ADR 0235 §8): a rung granted at
-// this door stays, and the last-administrator rule refuses it as it refuses anyone. A rung it recorded that anybody
-// else revokes here is no longer its own.
+// The declaring identity's revoke removes a rung it wrote and no other (ADR 0235 §8): a rung granted at this door
+// stays, its record dropped where the identity had asked for it, and the last-administrator rule refuses the
+// identity as it refuses anyone. A rung it recorded that anybody else revokes here is no longer its own.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -8193,7 +8225,7 @@ func (c *ClientWithResponses) ListMembersManagementV1ProjectsProjectIdMembersGet
 // (:func:`project_admins.confer`), since it changes who administers the project.
 //
 // The declaring identity is admitted in place of the rung's own gate (ADR 0235 §8) and may not name itself. A rung it
-// grants that the store lacked is recorded as git's; one somebody already holds is left as their grant at this door.
+// grants is recorded as git's; one somebody already held is recorded as one it did not write, which its revoke leaves.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -8220,7 +8252,7 @@ func (c *ClientWithResponses) GrantMemberManagementV1ProjectsProjectIdMembersPut
 // (:func:`project_admins.confer`), since it changes who administers the project.
 //
 // The declaring identity is admitted in place of the rung's own gate (ADR 0235 §8) and may not name itself. A rung it
-// grants that the store lacked is recorded as git's; one somebody already holds is left as their grant at this door.
+// grants is recorded as git's; one somebody already held is recorded as one it did not write, which its revoke leaves.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -8575,6 +8607,11 @@ func (c *ClientWithResponses) RevokeWarehouseAccessManagementV1WarehouseIdAccess
 // warehouse is made marked; one git already declares converges onto the body; one made at its doors is refused 409
 // and left as it stood, unless the create says “adopt“.
 //
+// **A bucket that stands** is admitted only when it carries this warehouse's mark, the tag the catalog writes on a bucket
+// it makes (:func:`catalog.services.warehouses.provision_bucket`); any other is refused 409 before the probe, with no
+// row, grant or catalog row written. “adopt_bucket“ takes over one that carries no mark, and asks
+// “can_adopt_bucket“ on the estate root besides the create's own gate.
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /management/v1/warehouses (the `CreateWarehouseManagementV1WarehousesPost` operationId).
@@ -8601,6 +8638,11 @@ func (c *ClientWithResponses) CreateWarehouseManagementV1WarehousesPostWithBodyW
 // declaration, and grants its caller nothing: the project's admins own the warehouse through the project. A new
 // warehouse is made marked; one git already declares converges onto the body; one made at its doors is refused 409
 // and left as it stood, unless the create says “adopt“.
+//
+// **A bucket that stands** is admitted only when it carries this warehouse's mark, the tag the catalog writes on a bucket
+// it makes (:func:`catalog.services.warehouses.provision_bucket`); any other is refused 409 before the probe, with no
+// row, grant or catalog row written. “adopt_bucket“ takes over one that carries no mark, and asks
+// “can_adopt_bucket“ on the estate root besides the create's own gate.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
