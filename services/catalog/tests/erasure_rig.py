@@ -23,6 +23,7 @@ from catalog.services.owed_control import NoControl
 from lakehouse.problems.ns_errors import install_problem_handlers
 from lakehouse.storage.options import StorageOptions
 from tests.catalog_database_lifespan import catalog_database_lifespan
+from tests.lineage_emitter_double import LineageEmitterDouble
 
 
 __all__ = ["NOW", "PREDICATE", "SUBJECT", "Erase", "erasure_doors", "rows", "verify_heads"]
@@ -66,6 +67,8 @@ def erasure_doors(namespace: LanceNamespace, settings: Settings) -> FastAPI:
     application.include_router(door.table_router)
     application.include_router(door.obligations_router)
     application.state.control_emitter = NoControl()
+    application.state.lineage_emitter = LineageEmitterDouble()
+    application.state.owed_publisher = None
     # Authorization off, as the lifespan wires it for a catalog with FGA off.
     application.state.fga = None
     application.dependency_overrides[request_settings] = lambda: settings

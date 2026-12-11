@@ -41,6 +41,23 @@ def until_waiting_on_a_lock(
     pytest.fail(f"{count} of the {application} sessions never waited on the held lock together")
 
 
+def until_blocked_by(database: PostgresDatabase, among: set[int]) -> int:
+    """Return the one of the backends ``among`` (each a connection the test holds a lock on, by its ``backend_pid``) a
+    session of the catalog's waits on, once one does, or fail after 20 s: which of several held locks a request reached."""
+    deadline = time.monotonic() + 20
+    with psycopg.connect(database.url, autocommit=True) as watcher:
+        while time.monotonic() < deadline:
+            rows = watcher.execute(
+                "SELECT unnest(pg_blocking_pids(pid)) FROM pg_stat_activity WHERE datname = current_database() AND application_name = %s",
+                (DATABASE_APPLICATION_NAME,),
+            ).fetchall()
+            blocking = {pid for (pid,) in rows} & among
+            if len(blocking) == 1:
+                return blocking.pop()
+            time.sleep(0.05)
+    pytest.fail(f"no session of the catalog's waited on one of {sorted(among)}")
+
+
 def end_open_transactions(database: PostgresDatabase) -> int:
     """End every session of the catalog's on ``database`` that holds a transaction open between its statements, as a lost
     connection or the server's idle-in-transaction timeout ends one; how many it ended."""

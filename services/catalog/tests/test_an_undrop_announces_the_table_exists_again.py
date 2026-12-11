@@ -103,9 +103,6 @@ def client(tmp_path: Path, emitted: list[dict[str, Any]], monkeypatch: pytest.Mo
     application.state.lineage_emitter = NoopEmitter()
     application.state.owed_publisher = None
 
-    async def _noop(*_a: Any, **_k: Any) -> None:
-        return None
-
     async def _estate(*_a: Any, **_k: Any) -> LanceNamespace:
         return ns
 
@@ -115,7 +112,6 @@ def client(tmp_path: Path, emitted: list[dict[str, Any]], monkeypatch: pytest.Mo
     async def _record(_emitter: Any, marker: Any) -> None:  # noqa: ANN401 — the emitter, and the LineageMarker the door files
         emitted.append(marker.model_dump())
 
-    monkeypatch.setattr(namespace_doors, "emit_control", _noop)
     # Each undrop sends from the filing it files first ([[LH-576]]).
     monkeypatch.setattr(announcing, "seal_marker", _record)
     with TestClient(application) as test_client:

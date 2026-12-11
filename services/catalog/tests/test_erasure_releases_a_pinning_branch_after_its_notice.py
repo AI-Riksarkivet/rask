@@ -15,6 +15,7 @@ against real pylance on ``tmp_path``: the claim is the whole path a person sees,
 completes.
 """
 
+import json
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -26,6 +27,7 @@ import lance
 import lance_namespace
 import psycopg
 import pytest
+from announcement_filings import age_filings
 from erasure_rig import PREDICATE, SUBJECT, erasure_doors, rows
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -33,7 +35,10 @@ from lance_namespace import CreateNamespaceRequest, LanceNamespace
 from tables_by_name import open_by_name
 
 from catalog.api import erasure_release as release_tick
+from catalog.api import events_relay
+from catalog.api.announcing import Filing
 from catalog.api.dependencies import get_clock, get_control_emitter
+from catalog.api.events_relay import attach_filings_resume
 from catalog.api.security import authenticate
 from catalog.api.ticks import Tick
 from catalog.api.v1.endpoints import erasure as door
@@ -42,6 +47,7 @@ from catalog.services import erasure_release, table_claims
 from catalog.services.request_lease import LEASE
 from catalog.services.tables.creation import create_table
 from lakehouse.database import Database
+from lakehouse.governed.signing_key import SIGNING_STATE
 from lakehouse.records.control_root import ControlRoot
 from lakehouse.records.history_fences import HistoryWork, TableHistory
 from lakehouse.storage.options import StorageOptions
@@ -166,7 +172,16 @@ def _scheduled(
     return table_uuid
 
 
-def test_a_settled_erasure_tells_each_person_then_releases_its_pin_at_the_deadline(tmp_path: Path, erasure_job: Any, catalog_pool: Database) -> None:  # noqa: ANN401 — conftest.ErasureJob
+def test_a_settled_erasure_tells_each_person_then_releases_its_pin_at_the_deadline(  # noqa: PLR0913 — the fixtures
+    tmp_path: Path,
+    erasure_job: Any,  # noqa: ANN401 — conftest.ErasureJob
+    catalog_pool: Database,
+    catalog_database: PostgresDatabase,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The tick at the deadline files each ref it changes before the ref moves (ADR 0205): stopped once its tag is gone,
+    before it sends, it leaves the deletion for the relay of events owed, which judges it from the table's refs once its
+    lease has passed and owes it, once; a later tick ends the release, announcing nothing again."""
     ns = _tagged_over_a_plain_delete(tmp_path / "data", catalog_pool=catalog_pool)
     emitter, clock = ControlEmitterDouble(), _Clock()
 
@@ -190,11 +205,50 @@ def test_a_settled_erasure_tells_each_person_then_releases_its_pin_at_the_deadli
         assert "trained" in open_by_name(ns, StorageOptions(), _TABLE_ID).tags.list(), "nothing is released before the deadline"
 
         clock.now = due + timedelta(seconds=1)
+        with monkeypatch.context() as during:
+            during.setattr(Filing, "send", _stopped)
+            run_release()
+        sent_by_the_tick = [event.action for event in emitter.events if event.action == "table_tag_deleted"]
+        age_filings(catalog_database.url)
+        # The relay on this app judges and owes; with no bus and no signer wired it publishes nothing.
+        application = cast(FastAPI, client.app)
+        attach_filings_resume(application)
+        application.state.bus = None
+        setattr(application.state, SIGNING_STATE, None)
+        assert client.portal is not None
+        relayed = client.portal.call(events_relay.tick, Tick(application, catalog_settings(LANCE_CONTROL_ROOT=str(tmp_path / "control"))))
         run_release()
         again = _verify(client, _record(client))
 
     assert (again["report"]["complete"], again["report"]["residual_versions"], again["report"]["release"]) == (True, [], None), again["report"]["surfaces"]
     assert "trained" not in open_by_name(ns, StorageOptions(), _TABLE_ID).tags.list()
+    assert (
+        sent_by_the_tick,
+        (relayed.judged, relayed.unlanded),
+        _owed(catalog_database, "table_tag_deleted"),
+        seeding.erasure_release(catalog_database.url, obligation),
+    ) == (
+        [],
+        (1, 0),
+        [{"tag": "trained", "release_id": obligation}],
+        None,
+    )
+
+
+class _StoppedError(Exception):
+    """The tick's process ending once its change landed, before it sends."""
+
+
+def _stopped(*_args: object, **_kwargs: object) -> None:
+    raise _StoppedError
+
+
+def _owed(database: PostgresDatabase, action: str) -> list[dict[str, Any]]:
+    """The ``extra`` of each event of ``action`` the catalog owes the bus."""
+    with psycopg.connect(database.url, autocommit=True) as superuser:
+        rows = superuser.execute("SELECT body FROM rask.events_owed WHERE state = 'owed'").fetchall()
+    events = [json.loads(body) if isinstance(body, str) else body for (body,) in rows]
+    return [event["extra"] for event in events if event.get("action") == action]
 
 
 def _dies_once(monkeypatch: pytest.MonkeyPatch, owner: type, name: str, *, after: int) -> None:

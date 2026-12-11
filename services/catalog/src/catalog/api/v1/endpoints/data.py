@@ -32,10 +32,10 @@ from pydantic import BaseModel, StringConstraints
 
 from catalog.api import idempotency as idem
 from catalog.api import lineage_deps, table_create
+from catalog.api.announcing import AnnouncerDep
 from catalog.api.authz import door_gates
 from catalog.api.authz.context import AuthzContextDep
 from catalog.api.dependencies import (
-    ControlEmitterDep,
     DatabaseDep,
     DataNamespaceDep,
     DoorTableDep,
@@ -118,11 +118,11 @@ async def create_table(
     context: AuthzContextDep,
     emitter: LineageEmitterDep,
     uuids: ObjectUuidsDep,
-    control: ControlEmitterDep,
     so: StorageOptionsDep,
     run: RunDep,
     resolver: ResolverDep,
     database: DatabaseDep,
+    announcer: AnnouncerDep,
     data: Annotated[bytes, Body(media_type=ARROW_STREAM_MEDIA_TYPE)],
     mode: str | None = None,
     properties: str | None = None,
@@ -186,7 +186,7 @@ async def create_table(
     # and is unaffected. A caller that sends one gets the first attempt's answer back rather than a
     # second execution of a door that DROPS AND REWRITES the dataset under `mode=Overwrite`.
     converge = await keyed.begin(
-        target=fga_ids.canonical_object_id(parse_identifier(id)), takeover="unknown" if create_mode is CreateMode.OVERWRITE else "rerun"
+        target=fga_ids.canonical_object_id(parse_identifier(id)), takeover="unknown" if create_mode is CreateMode.OVERWRITE else announcer.landed
     )
     if converge.replay is not None:
         return CreateTableResponse.model_validate(converge.replay.body)
@@ -198,7 +198,7 @@ async def create_table(
         root=root,
         emitter=emitter,
         uuids=uuids,
-        control=control,
+        announcer=announcer,
         resolver=resolver,
         database=database,
         so=so,
@@ -207,6 +207,7 @@ async def create_table(
         shape=shape,
         data_base=data_base,
         run=run,
+        converge=converge,
     )
     # AFTER the door succeeded, and only then: a failure raises past this line, and records no outcome the caller
     # never received. A refusal gives the claim back (`idem.keyed_door`); a fault leaves it in flight for its lease.

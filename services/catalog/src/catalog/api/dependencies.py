@@ -415,6 +415,12 @@ class Resolver:
         properties = await self.namespace_properties(segments, ns=ns)
         return None if properties is None else object_uuids.recorded_namespace_uuid(properties, list(segments))
 
+    async def namespace_uuid_now(self, segments: list[str]) -> str | None:
+        """:meth:`namespace_uuid` as the store holds it now, read afresh: for a judgement of a change this request's
+        earlier read of the name may predate."""
+        properties = await run_in_threadpool(object_uuids.namespace_properties, await self._connection(segments), list(segments))
+        return None if properties is None else object_uuids.recorded_namespace_uuid(properties, list(segments))
+
     async def object(self, kind: str, segments: list[str]) -> str | None:
         """The FGA object ``kind`` ``segments`` names (``table:<uuid>``, ``namespace:<uuid>``), or ``None`` when nothing has that name.
 

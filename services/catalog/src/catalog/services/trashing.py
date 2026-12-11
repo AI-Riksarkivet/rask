@@ -18,7 +18,7 @@ from typing import Any, Final
 
 from lance_namespace import LanceNamespaceError
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import BigInteger, Boolean, ColumnElement, Text, Uuid, and_, any_, column, func, literal, or_
+from sqlalchemy import BigInteger, Boolean, ColumnElement, Text, Uuid, and_, any_, case, column, func, literal, or_
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, insert
 from sqlmodel import col, select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -114,11 +114,10 @@ def _among(keys: Collection[str]) -> ColumnElement[bool]:
 
 #: How many objects one mark statement carries: each binds about twenty parameters, of the 65,535 a statement may.
 _MARKED_AT_ONCE: Final = 1000
-#: The columns a mark writes on a row that already stands (one a protection wrote).
+#: The columns a mark writes on a row that already stands (one a protection wrote). Its protection is not among them: a
+#: forced recoverable drop overrides it and keeps it, so an undrop restores the object as protected as it was.
 _MARKED_COLUMNS: Final = frozenset(
     {
-        "protected",
-        "protected_by",
         "dropped_at",
         "deadline",
         "dropped_by",
@@ -147,8 +146,6 @@ def _values(dropped: Dropped, *, drop: str, grace_days: float) -> dict[str, Any]
     return {
         "object_uuid": _key(dropped.uuid),
         "kind": dropped.kind,
-        "protected": False,
-        "protected_by": None,
         "dropped_at": now,
         "deadline": now + timedelta(days=grace_days),
         "dropped_by": dropped.dropped_by,
@@ -175,7 +172,8 @@ async def mark_dropped(session: AsyncSession, objects: Sequence[Dropped], *, dro
 
     One statement judges each object, and its condition is the drop's whole judgement: the object is not in the trash
     already, and is unprotected unless ``force`` overrides its protection. So a protection armed before the statement
-    refuses the drop and one armed after finds the object dropped; the mark ends a protection it overrode. A table's
+    refuses the drop and one armed after finds the object dropped; a protection ``force`` overrode stays armed on a
+    recoverable drop's row, so an undrop restores it, and ends with a residue's. A table's
     row stands from the door that made it, and its mark lands only where the row still holds the name the drop read, owes
     no change of it, and holds the revision the door read where it names one, so a rename landed since refuses the drop.
     A caller that needs all or nothing compares the answer with what it asked and raises inside its transaction. A
@@ -224,8 +222,9 @@ async def _mark_tables(session: AsyncSession, batch: Sequence[Dropped], *, drop:
         update(Row)
         .where(same_table)
         .values(
-            protected=False,
-            protected_by=None,
+            # A residue's drop is no recoverable one, so nothing restores the protection it overrode.
+            protected=and_(col(Row.protected), ~asked.c.residue),
+            protected_by=case((asked.c.residue, None), else_=col(Row.protected_by)),
             dropped_at=now,
             deadline=now + timedelta(days=grace_days),
             dropped_by=asked.c.dropped_by,
@@ -317,7 +316,7 @@ async def claim_undrop(session: AsyncSession, object_uuids: Collection[str], *, 
 
 async def confirm_undrop(session: AsyncSession, object_uuids: Collection[str], *, by: str) -> set[str]:
     """Return the row of each of ``object_uuids`` the undrop ``by`` claimed to a live object's, its object being live
-    again; the uuids it returned. A trashed object is never protected, so the row is left unprotected."""
+    again; the uuids it returned. A protection the drop overrode is still on the row, so the object is live protected."""
     if not object_uuids:
         return set()
     owed = and_(_among(object_uuids), col(Row.owed_step) == "undrop", col(Row.owed_by) == by)

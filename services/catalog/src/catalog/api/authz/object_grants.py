@@ -15,10 +15,10 @@ from catalog.api.authz.context import AuthzContext
 from catalog.api.authz.decisions import Authorization, authorization, wired
 from catalog.api.authz.objects import GovernedObject, namespace_parent, owned_object, parent_object_of, trashed_among
 from catalog.api.authz.rungs import moves_namespace
-from catalog.api.dependencies import Resolver
+from catalog.api.dependencies import Resolver, app_wire
 from catalog.api.security import Caller
 from catalog.core.config import Settings
-from catalog.services import object_endings, object_uuids
+from catalog.services import cascade_fences, object_endings, object_uuids
 from catalog.services.tables import creation, rename
 from lakehouse.database import Database
 from lakehouse.governed import fga_ids, fga_reads, fga_writes
@@ -32,11 +32,13 @@ from lakehouse.problems.ns_errors import PartiallyAppliedError
 __all__ = [
     "GrantsBeforeWrite",
     "ParentChangedError",
+    "complete_namespace_arrival",
     "end_removed_subtree",
     "name_namespace_child",
     "orphaned_children",
     "parent_edge_mover",
     "project_admin_for",
+    "require_no_cascade_above",
     "require_parent_as_authorized",
     "revoke_expired_object",
     "revoke_ghost_object",
@@ -211,13 +213,25 @@ async def name_namespace_child(context: AuthzContext, *, resolver: Resolver, seg
     """
     if context.token is None or (client := wired(context.settings, context.client)) is None:
         return
-    obj = fga_ids.namespace_object(uuid)
     try:
-        await fga_writes.name_child(  # noqa: TID251
-            client, obj=obj, parent=await namespace_parent(resolver, context.settings, segments), actor=context.token.subject, origin="create"
-        )
+        await complete_namespace_arrival(client, context.settings, resolver=resolver, segments=segments, uuid=uuid, actor=context.token.subject)
     except ServiceUnavailableError as exc:
+        obj = fga_ids.namespace_object(uuid)
         log.error("namespace_arrival_not_settled", extra={"object": obj, "name": fga_ids.canonical_object_id(segments), "error": str(exc)})
+
+
+async def complete_namespace_arrival(  # noqa: PLR0913 — the edge's two ends and who writes it
+    client: OpenFgaClient, settings: FgaSettings, *, resolver: Resolver, segments: list[str], uuid: str, actor: str
+) -> None:
+    """Write the ``child`` edge naming the namespace ``uuid``, standing at ``segments``, a child of its parent, as ``actor``;
+    an edge already there is kept. The end of a namespace's create, by its door or, for a door that stopped after its
+    write, by whoever judges the create landed (`catalog.services.announcement_intents.NamespaceCreated`).
+
+    Raises:
+        ServiceUnavailableError: OpenFGA did not answer.
+    """
+    parent = await namespace_parent(resolver, settings, segments)
+    await fga_writes.name_child(client, obj=fga_ids.namespace_object(uuid), parent=parent, actor=actor, origin="create")  # noqa: TID251
 
 
 async def take_back_created(settings: Settings, client: OpenFgaClient | None, *, obj: str, actor: str) -> None:
@@ -333,6 +347,27 @@ async def require_parent_as_authorized(
         )
 
 
+async def require_no_cascade_above(resolver: Resolver, *, resource: str, segments: list[str]) -> None:
+    """Refuse a create recorded under a namespace a cascade is dropping (:mod:`catalog.services.cascade_fences`), asked
+    once the backend has recorded the object, as its parent is: a cascade commits its fence before it lists, so an
+    object this reading finds unfenced was recorded before the cascade listed, and is among what it drops.
+
+    Raises:
+        ConcurrentModificationError: A namespace above the object is being dropped; the caller's door undoes what it
+            recorded.
+        ServiceUnavailableError: The catalog's database did not answer.
+    """
+    above: list[str] = []
+    for depth in range(2, len(segments)):
+        try:
+            uuid = await resolver.namespace_uuid(segments[:depth])
+        except object_uuids.UnidentifiedObjectError:
+            continue
+        if uuid is not None:
+            above.append(uuid)
+    await cascade_fences.require_unfenced(app_wire(resolver.request, "database", Database), above, resource=resource, segments=segments)
+
+
 async def undo_then_take_back(
     context: AuthzContext,
     *,
@@ -388,7 +423,8 @@ class GrantsBeforeWrite:
         self.uuid, self._location = uuid, location
 
     def parent_as_authorized(self, ns: LanceNamespace) -> None:
-        """:func:`require_parent_as_authorized` for the table, from the backend write's worker thread."""
+        """:func:`require_parent_as_authorized` and :func:`require_no_cascade_above` for the table, from the backend
+        write's worker thread."""
         anyio.from_thread.run(
             partial(
                 require_parent_as_authorized,
@@ -400,6 +436,7 @@ class GrantsBeforeWrite:
                 segments=self._segments,
             )
         )
+        anyio.from_thread.run(partial(require_no_cascade_above, self._resolver, resource="table", segments=self._segments))
 
     async def take_back(self, *, reason: str) -> None:
         """Take back the grants written, the door having undone the table they were written for."""

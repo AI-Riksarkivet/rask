@@ -6,25 +6,38 @@ late-is-free. It runs on the catalog's own timer (`catalog.api.timers`), once a 
 a tick takes each release over on the database's clock before it acts besides.
 
 The catalog hosts it because the release is ref-plane work on a table the catalog serves, and the events it
-emits are the catalog's own ref-plane verbs (`table_tag_deleted`, `table_branch_deleted`,
-`table_branch_created`), untargeted as their doors emit them: the person was told by the scheduled notice.
+announces are the catalog's own ref-plane verbs (`table_tag_deleted`, `table_branch_deleted`,
+`table_branch_created`), untargeted as their doors announce them: the person was told by the scheduled notice.
+
+FILED BEFORE THE REFS MOVE (ADR 0205), as a door files its change: once the release's plan is recorded, each ref it is
+about to change is filed on evidence the relay reads from the table's own refs (``RefAt``): a deleted tag or branch by
+the incarnation it removes, a recreated branch as one created since the release fell due. A tick that stops after a
+ref moved is announced by the relay of events owed, and a tick that resumes the release files the same changes under the
+same ids, so each change is told once.
 """
 
 import logging
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from datetime import datetime
 from functools import partial
+from uuid import uuid4
 
 import lance
 from fastapi.concurrency import run_in_threadpool
 from lance_namespace import LanceNamespaceError
 from pydantic import BaseModel
 
-from catalog.api.dependencies import app_wire
+from catalog.api.announcing import Announcer, get_announcer
+from catalog.api.dependencies import Resolver, app_wire, get_fga_client
 from catalog.api.ticks import Tick
 from catalog.services import erasure_release, table_claims
+from catalog.services.announcement_intents import Announcement, ControlMessage, RefAt
 from lakehouse.database import Database
-from lakehouse.events.control_emit import emit_control
+from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.governed import fga_ids
 from lakehouse.lancekit.lance_session import fresh_session, open_dataset
+from lakehouse.records.history_fences import HistoryFencedError, HistoryWork, TableHistory
 from lakehouse.storage.options import StorageOptions
 
 
@@ -42,37 +55,99 @@ def _open(location: str, storage_options: StorageOptions) -> lance.LanceDataset:
 
 
 async def tick(ctx: Tick) -> ErasureReleaseTick:
-    """Release every due release, then announce each ref it changed."""
+    """Release every due release, each ref it changes filed before it moves and sent once it has.
+
+    One release failing records its error, hands its claim back and leaves the others to run. One a reclaim of its table
+    holds off ([[LH-308]]) is left unclaimed for a later tick, and one another tick took first is left to it.
+
+    Raises:
+        ServiceUnavailableError: The catalog's database did not answer the read of what is due.
+    """
     settings = ctx.settings
     database = app_wire(ctx.request, "database", Database)
-    changes = await run_in_threadpool(
-        erasure_release.release_due,
-        database,
-        settings.registry_root,
-        settings.storage_options(),
-        now=ctx.clock(),
-        open_location=partial(_open, storage_options=ctx.storage_options),
+    # A door's announcer, for a change no caller asked for: the tick's scope carries no originator and no bearer.
+    announcer = await get_announcer(
+        ctx.request,
+        settings=settings,
+        client=await get_fga_client(ctx.request),
+        database=database,
+        resolver=Resolver(ctx.request, settings),
+        control=ctx.control,
     )
-    for change in changes:
-        table = await run_in_threadpool(_named_now, database, change)
-        await emit_control(
-            ctx.control,
-            action=change.action,
-            object_type="table",
-            object_id=fga_ids.table_object(change.table_uuid),
-            object_name=table,
-            actor=None,
-            extra=change.extra,
+    async with database.reading() as session:
+        records = await erasure_release.due(session, now=ctx.clock())
+    changed = 0
+    for record in records:
+        token = uuid4().hex
+        try:
+            changed += await _release(ctx, record, database=database, announcer=announcer, token=token)
+        except erasure_release.ReleaseLostError:
+            log.info("erasure_release_claimed_elsewhere", extra={"release": record.release_id})
+        except HistoryFencedError as exc:
+            log.info("erasure_release_waits_for_a_reclaim", extra={"release": record.release_id, "table": record.table, "reason": str(exc)})
+        except Exception as exc:  # noqa: BLE001 — one release's failure must not hold up the others
+            log.warning("erasure_release_failed", extra={"release": record.release_id, "table": record.table, "error": str(exc)})
+            await run_in_threadpool(erasure_release.hand_back, database, record.release_id, token=token, error=str(exc))
+    log.info("erasure_release_tick", extra={"changed": changed})
+    return ErasureReleaseTick(changed=changed)
+
+
+async def _release(ctx: Tick, record: erasure_release.ReleaseRecord, *, database: Database, announcer: Announcer, token: str) -> int:
+    """Release ``record`` for the tick ``token``: claimed and planned, each coming change filed, the refs moved and each
+    change sent, then the release ended; how many refs it changed."""
+    history = TableHistory(control_root=ctx.settings.registry_root, storage_options=ctx.settings.storage_options(), table_uuid=record.table_uuid)
+    async with _held(history):
+        prepared = await run_in_threadpool(
+            erasure_release.prepare, database, record, token=token, open_location=partial(_open, storage_options=ctx.storage_options)
         )
-    log.info("erasure_release_tick", extra={"changed": len(changes)})
-    return ErasureReleaseTick(changed=len(changes))
+        coming = await run_in_threadpool(erasure_release.coming, prepared)
+        name = await run_in_threadpool(_named_now, database, prepared.claimed)
+        filed = {(change.action, change.ref): _announcement(change, name=name, due_at=prepared.claimed.due_at) for change in coming}
+        async with announcer.announcing(
+            door="release_erasure_pins", target=fga_ids.table_object(record.table_uuid), announcements=list(filed.values())
+        ) as filing:
+            changes = await run_in_threadpool(erasure_release.perform, database, prepared)
+            for announced in [filed[key] for change in changes if (key := (change.action, change.ref)) in filed]:
+                await filing.send(announced)
+    await run_in_threadpool(erasure_release.finish, database, prepared)
+    return len(changes)
 
 
-def _named_now(database: Database, change: erasure_release.RefChange) -> str:
-    """The changed table as it is named now, which a rename during the grace period changed, else the name the release
-    kept: the refs have changed already, so a row that cannot be read costs the event its new name, never the event."""
+@asynccontextmanager
+async def _held(history: TableHistory) -> AsyncGenerator[None]:
+    """The table's history held for a branch create while the block runs ([[LH-308]], [[LH-413]]), its take and its
+    release run off the event loop."""
+    hold = history.held(HistoryWork.BRANCH)
+    await run_in_threadpool(hold.__enter__)
     try:
-        return table_claims.current_name(database, change.location, change.table_uuid) or change.table
+        yield
+    finally:
+        await run_in_threadpool(hold.__exit__, None, None, None)
+
+
+def _announcement(change: erasure_release.RefChange, *, name: str, due_at: datetime) -> Announcement:
+    """``change``'s untargeted event as the tick files it, landed as its ``RefAt`` reads: a deleted ref once no ref of
+    its incarnation stands, a recreated branch once one of its name was created since the release fell due."""
+    created = change.action == "table_branch_created"
+    evidence = RefAt(
+        location=change.location,
+        ref="tag" if change.action == "table_tag_deleted" else "branch",
+        name=change.ref,
+        gone=not created,
+        identifier=None if created else change.incarnation,
+        since=due_at if created else None,
+    )
+    event = CatalogControlEvent(
+        action=change.action, object_type="table", object_id=fga_ids.table_object(change.table_uuid), object_name=name, actor=None, extra=change.extra
+    )
+    return Announcement(evidence=evidence, message=ControlMessage(event=event))
+
+
+def _named_now(database: Database, record: erasure_release.ReleaseRecord) -> str:
+    """The release's table as it is named now, which a rename during the grace period changed, else the name the release
+    kept: a row that cannot be read costs the event its new name, never the event."""
+    try:
+        return table_claims.current_name(database, record.location, record.table_uuid) or record.table
     except LanceNamespaceError as exc:
-        log.warning("erasure_release_table_unread", extra={"table": change.table, "error": str(exc)[:300]})
-        return change.table
+        log.warning("erasure_release_table_unread", extra={"table": record.table, "error": str(exc)[:300]})
+        return record.table

@@ -24,11 +24,12 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
+import lance
 import psycopg
 import pyarrow as pa
 import pytest
 import pytest_asyncio
-from lance_namespace import LanceNamespace
+from lance_namespace import LanceNamespace, RegisterTableRequest, connect
 
 from catalog.core.config import DATABASE_APPLICATION_NAME
 from catalog.services import idempotency_records
@@ -198,6 +199,10 @@ def _keyed(catalog: Any, who: str, key: str | None, door: str, query: dict[str, 
     headers = {**catalog.bearer(who), **({"Idempotency-Key": key} if key else {})}
     if door == "create":
         return catalog.client.post(f"{table}/create", params=query, content=_rows(1), headers={**headers, "Content-Type": ARROW_STREAM_MEDIA_TYPE})
+    if door == "namespace-create":
+        return catalog.client.post(f"{table}/create", params=query, json=body, headers=headers)
+    if door == "undrop":
+        return catalog.client.post(f"/management{table}/undrop", params=query, headers=headers)
     return catalog.client.post(f"{table}/{door}", params=query, json=body, headers=headers)
 
 
@@ -221,11 +226,19 @@ def _seen(answer: Any) -> tuple[int, dict[str, Any]]:  # noqa: ANN401 — an htt
         pytest.param("retired-by-another", "drop", {}, None, id="9-another-request-dropped-it-first"),
         pytest.param("died-before-the-change", "create", {}, None, id="10-a-create-lost-before-it-changed-anything"),
         pytest.param("lost", "restore", {}, {"version": 1}, id="11-a-restore-whose-answer-was-lost"),
+        pytest.param("lost", "namespace-create", {}, {}, id="12-a-namespace-create-whose-answer-was-lost"),
         pytest.param("died-before-the-detach", "drop", {}, None, id="13-a-drop-lost-after-its-mark-before-its-detach"),
         pytest.param("refused-first", "drop", {}, None, id="14-a-drop-refused-then-dropped-by-another"),
         pytest.param("another-door", "drop", {}, None, id="15-the-key-on-another-door"),
         pytest.param("another-request", "drop", {}, None, id="16-the-key-with-another-request"),
         pytest.param("another-name", "drop", {}, None, id="17-the-key-on-another-name"),
+        pytest.param("lost", "rename", {}, _RENAME, id="18-a-rename-whose-answer-was-lost"),
+        pytest.param("lost", "undrop", {}, None, id="19-a-table-undrop-whose-answer-was-lost"),
+        pytest.param("lost", "namespace-undrop", {}, None, id="20-a-namespace-undrop-whose-answer-was-lost"),
+        pytest.param("lost", "register", {}, {}, id="21-a-register-whose-answer-was-lost"),
+        pytest.param("died-before-the-revoke", "deregister", {}, {}, id="22-a-deregister-lost-after-its-detach"),
+        pytest.param("lost", "create", {}, None, id="23-a-create-whose-answer-was-lost"),
+        pytest.param("lost", "unidentified-deregister", {}, {}, id="24-a-deregister-of-a-table-no-uuid-identifies-whose-answer-was-lost"),
     ],
 )
 def test_a_keyed_resend_is_answered_as_its_door_declares_its_takeover(
@@ -244,8 +257,13 @@ def test_a_keyed_resend_is_answered_as_its_door_declares_its_takeover(
     takeover the evidence does not prove runs again against the state it finds (a drop another request landed first
     refuses 404; a create lost before it changed anything creates), and is refused as of unknown outcome where a second run would
     apply again (a restore). A drop lost after its mark and before its detach is answered as done: the mark is the drop,
-    which the catalog completes."""
+    which the catalog completes; so is each judged door whose answer was lost after its change, by what its change left:
+    a namespace create by its name naming the namespace it made, a rename by the new name naming the table, a table or
+    namespace undrop by its name naming what it restored, a register by its name naming the table it registered, a
+    deregister by the table being registered under no name (one no uuid identifies, by its name leading to its location
+    no more), and a create by its name naming the table, written."""
     from catalog.api import idempotency as keyed_doors
+    from catalog.api.authz import object_grants
     from catalog.api.dependencies import request_settings
     from catalog.core import native
     from catalog.core.config import get_settings
@@ -263,7 +281,32 @@ def test_a_keyed_resend_is_answered_as_its_door_declares_its_takeover(
     assert catalog.client.post(f"{TABLE}/create", content=_rows(1), headers=arrow).status_code == 200
     assert catalog.client.post(f"{TABLE}/insert", params={"mode": "append"}, content=_rows(2), headers=arrow).status_code == 200
     uuid = catalog.client.post(f"{TABLE}/describe", json={}, headers=alice).json()["properties"][UUID_PROPERTY]
-    table = "/v1/table/lance_catalog$db$fresh" if door == "create" else TABLE
+    table = {
+        "create": "/v1/table/lance_catalog$db$fresh",
+        "namespace-create": "/v1/namespace/lance_catalog$db$sub",
+        "namespace-undrop": "/v1/namespace/lance_catalog$db$sub",
+    }.get(door, TABLE)
+    location = catalog.client.post(f"{TABLE}/describe", json={}, headers=alice).json()["location"]
+    made: dict[str, str] = {}
+    if door == "undrop":
+        assert catalog.client.post(f"{TABLE}/drop", headers=alice).status_code == 200
+    if door == "namespace-undrop":
+        assert catalog.client.post(f"{table}/create", json={}, headers=alice).status_code == 200
+        made.update(catalog.client.post(f"{table}/describe", json={}, headers=alice).json()["properties"])
+        assert catalog.client.post(f"{table}/drop", json={"behavior": "Cascade"}, headers=alice).status_code == 200
+        door = "undrop"
+    if door == "unidentified-deregister":
+        # A `__manifest` row at a location no table's row holds, the estate admin's to deregister ([[LH-534]]).
+        connect("dir", {"root": get_settings().root}).register_table(RegisterTableRequest(id=["lance_catalog", "db", "lost"], location="held"))
+        catalog.store.write((catalog.person("alice"), "owner", "estate:rask"))
+        # The backend's deregister answers the location as a URL, which the catalog answers as it is.
+        table, door, location = "/v1/table/lance_catalog$db$lost", "deregister", Path(get_settings().root, "held").as_uri()
+    if door == "register":
+        # A dataset written beside the catalog's own tables, since the uuid directories under the root are the catalog's.
+        lance.write_dataset(
+            pa.table({"id": [1]}), f"{location.removeprefix('file://').rsplit('/', 1)[0]}/held", data_storage_version="2.2", enable_stable_row_ids=True
+        )
+        table, body = "/v1/table/lance_catalog$db$held", {"location": "held"}
 
     async def lost(*_args: object, **_kwargs: object) -> None:
         raise RuntimeError("the pod ended before the answer was recorded")
@@ -290,6 +333,8 @@ def test_a_keyed_resend_is_answered_as_its_door_declares_its_takeover(
             during.setattr(creation, "create_table", faults)
         if case == "died-before-the-detach":
             during.setattr(native, "call", detach_faults)
+        if case == "died-before-the-revoke":
+            during.setattr(object_grants, "revoke_ownership", lost)
         try:
             first = _keyed(catalog, "alice", FIRST_KEY, door, query, body, table=table)
         except RuntimeError:
@@ -314,6 +359,9 @@ def test_a_keyed_resend_is_answered_as_its_door_declares_its_takeover(
     if case == "died-before-the-detach":
         assert first is None, "the first drop must have died at its detach"
         assert _seen(again) == (200, {"transaction_id": f"lance_catalog$db$t${uuid}"}), f"a marked drop is the drop: {again.text}"
+    elif door == "namespace-create":
+        made = catalog.client.post(f"{table}/describe", json={}, headers=alice).json()["properties"]
+        assert (again.status_code, again.json()) == (200, {"properties": made}), f"a namespace the first create made is the create: {again.text}"
     elif case == "answered" or (case == "lost" and door == "drop"):
         answered = {"transaction_id": f"lance_catalog$db$t${uuid}"} if first is None else first.json()
         assert _seen(again) == (200, answered), again.text
@@ -323,6 +371,20 @@ def test_a_keyed_resend_is_answered_as_its_door_declares_its_takeover(
         assert first is None, "the first create must have died"
         assert again.status_code == 200, again.text
         assert catalog.client.post(f"{table}/describe", json={}, headers=alice).status_code == 200, "the resend must have created the table"
+    elif case in ("lost", "died-before-the-revoke") and door != "restore":
+        assert first is None, f"the first attempt must have ended unanswered: {first.text if first is not None else None}"
+        answered = {
+            "rename": lambda: {},
+            "undrop": lambda: {"properties": made} if table.startswith("/v1/namespace") else {"location": uuid},
+            "register": lambda: {"location": "held"},
+            "deregister": lambda: {"id": table.rsplit("/", 1)[-1].split("$"), "location": location},
+            # The create answers its location under the root as the catalog is configured with it; describe answers a URL.
+            "create": lambda: {
+                "location": catalog.client.post(f"{table}/describe", json={}, headers=alice).json()["location"].removeprefix("file://"),
+                "version": 1,
+            },
+        }[door]
+        assert (again.status_code, again.json()) == (200, answered()), f"what the first attempt's change left is its answer: {again.text}"
     elif case == "lost":
         assert (again.status_code, again.json().get("code")) == (409, 14), again.text
         twice = _keyed(catalog, who, key, door, query, body, table=table)

@@ -35,6 +35,7 @@ from fastapi import APIRouter, Depends, Query
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
+from catalog.api.announcing import AnnouncerDep
 from catalog.api.authz import decisions, visible_pages
 from catalog.api.authz.context import AuthzContext, AuthzContextDep
 from catalog.api.dependencies import ClockDep, ControlEmitterDep, DatabaseDep, DoorTableDep, FgaClientDep, SettingsDep, StorageOptionsDep
@@ -44,13 +45,13 @@ from catalog.core.identifiers import parse_identifier
 from catalog.core.namespace import disarm_every_ref
 from catalog.schemas import ErasureRequest, ErasureVerifyRequest
 from catalog.services import erasure, erasure_derived, erasure_obligations, erasure_release, table_claims
+from catalog.services.announcement_intents import Announcement, ControlMessage, RefAt
 from catalog.services.erasure import ErasureReport, PinRelease, SurfaceResult
 from catalog.services.erasure_obligations import ErasureObligation, ErasureObligations, ErasureObligationView, ErasureVerification, ListingKey
 from catalog.services.erasure_release import ReleaseRecord
 from catalog.services.owed_control import CatalogControl
 from catalog.services.tables import hidden_branches, versions
 from lakehouse.database import Database
-from lakehouse.events.control_emit import emit_control
 from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.governed import fga_ids, fga_reads
 from lakehouse.governed.audit import AuditAction, AuditOutcome, audit
@@ -205,6 +206,7 @@ async def verify_erasure(
     context: AuthzContextDep,
     so: StorageOptionsDep,
     control: ControlEmitterDep,
+    announcer: AnnouncerDep,
     owners: TableOwnersDep,
     database: DatabaseDep,
     clock: ClockDep,
@@ -248,32 +250,32 @@ async def verify_erasure(
     # Only for a verification admitted above: one hidden since the record raced the record's own purge.
     telling = await hidden_branches.telling(control, table_uuid=table_uuid, table_name=fga_ids.canonical_object_id(segments), actor=actor_of(context.token))
     await _purge_hidden_branches(context.settings, database, so, table_uuid=table_uuid, subject=caller_subject(context.token), telling=telling)
-    report = await run_in_threadpool(
-        erasure.verify,
-        dataset,
-        reopen=partial(_open_cold, dataset.uri, so),
-        storage_options=so,
-        table=canonical,
-        predicate=body.predicate,
-        retention=timedelta(days=obligation.retain_days),
-        trusted=obligation.refs,
-        history=TableHistory(control_root=control_root, storage_options=control_options, table_uuid=table_uuid),
-        derived=partial(erasure_derived.judge, context.settings, database, so, obligation=obligation),
+    # Each tag the verification may drop is announced as the tag door announces a deletion ([[LH-332]]): untargeted,
+    # naming the tag and the ref it pinned, beside the obligation whose verification dropped it. FILED BEFORE THE DROPS
+    # (ADR 0205), one per tag standing, landed once that tag is gone from the table's refs (`RefAt`); the door sends those
+    # the report names, a tag it kept is never announced gone, a verification refused before it touched anything (a
+    # predicate Lance refuses) withdraws them, and one that stops part-way leaves its filings for the catalog's relay to
+    # judge against the refs.
+    untagging = await _untag_filings(
+        dataset, so, segments, untagging=_Untagging(table_uuid=table_uuid, canonical=canonical, actor=actor_of(context.token), obligation_id=obligation_id)
     )
-    # Each tag the verification dropped is announced as the tag door announces a deletion ([[LH-332]]): untargeted, naming
-    # the tag and the ref it pinned, beside the obligation whose verification dropped it. AFTER the drops, so a tag still
-    # standing is never announced gone.
-    for dropped in report.untagged:
-        pinned = await run_in_threadpool(versions.tag_event_ref, table.location, so, segments, branch=dropped.branch)
-        await emit_control(
-            control,
-            action="table_tag_deleted",
-            object_type="table",
-            object_id=fga_ids.table_object(table_uuid),
-            object_name=canonical,
-            actor=actor_of(context.token),
-            extra={"tag": dropped.tag, **pinned, "obligation_id": obligation_id},
-        )
+    async with announcer.announcing(door="verify_erasure", target=fga_ids.table_object(table_uuid), announcements=list(untagging.values())) as filing:
+        async with filing.changing():
+            report = await run_in_threadpool(
+                erasure.verify,
+                dataset,
+                reopen=partial(_open_cold, dataset.uri, so),
+                storage_options=so,
+                table=canonical,
+                predicate=body.predicate,
+                retention=timedelta(days=obligation.retain_days),
+                trusted=obligation.refs,
+                history=TableHistory(control_root=control_root, storage_options=control_options, table_uuid=table_uuid),
+                derived=partial(erasure_derived.judge, context.settings, database, so, obligation=obligation),
+            )
+        for dropped in report.untagged:
+            if (announcement := untagging.get(dropped.tag)) is not None:
+                await filing.send(announcement)
     # The events name the table as it is named now, which a rename since the request changed; its owners are found on
     # its uuid, which no rename changes.
     current = obligation.model_copy(update={"table": canonical})
@@ -290,6 +292,42 @@ async def verify_erasure(
     hidden = await _hidden_derived([*report.surfaces, *standing.open_surfaces], context=context, late=standing.late_derived)
     shown = report.model_copy(update={"surfaces": erasure.shown(report.surfaces, hidden=hidden)})
     return ErasureVerification(obligation=standing.view(clock(), table=canonical, hidden=hidden), report=shown)
+
+
+class _Untagging(BaseModel):
+    """What a verification's tag deletions are announced as: the table's uuid and name, who asked, under which obligation."""
+
+    table_uuid: str
+    canonical: str
+    actor: str | None
+    obligation_id: str
+
+
+async def _untag_filings(dataset: lance.LanceDataset, so: StorageOptions, segments: list[str], *, untagging: _Untagging) -> dict[str, Announcement]:
+    """Each tag standing on ``dataset``, by name, as its deletion is announced: a ``table_tag_deleted`` naming the tag and
+    the ref it pins (as the tag door's delete names it), landed once no tag of that name and incarnation stands at the table's location."""
+    return await run_in_threadpool(_untag_announcements, dataset, so, segments, untagging=untagging)
+
+
+def _untag_announcements(dataset: lance.LanceDataset, so: StorageOptions, segments: list[str], *, untagging: _Untagging) -> dict[str, Announcement]:
+    location = str(dataset.uri)
+    pinned: dict[str | None, dict[str, str]] = {}
+    announcements: dict[str, Announcement] = {}
+    for name, entry in dataset.tags.list().items():
+        branch = entry.get("branch") if isinstance(entry, dict) else None
+        if branch not in pinned:
+            pinned[branch] = versions.tag_event_ref(location, so, segments, branch=branch)
+        event = CatalogControlEvent(
+            action="table_tag_deleted",
+            object_type="table",
+            object_id=fga_ids.table_object(untagging.table_uuid),
+            object_name=untagging.canonical,
+            actor=untagging.actor,
+            extra={"tag": name, **pinned[branch], "obligation_id": untagging.obligation_id},
+        )
+        gone = RefAt(location=location, ref="tag", name=name, gone=True, identifier=versions.tag_incarnation(entry))
+        announcements[name] = Announcement(evidence=gone, message=ControlMessage(event=event))
+    return announcements
 
 
 @obligations_router.get("")

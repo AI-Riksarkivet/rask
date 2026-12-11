@@ -63,6 +63,12 @@ IDEMPOTENCY_ANSWER_PROPERTY: Final = "rask.idempotency_answer"
 #: joins the request's trace. The catalog's own; a stock client's commit through ``version/create`` carries none, and
 #: its announcement is made in that request's trace.
 TRACEPARENT_PROPERTY: Final = "rask.traceparent"
+#: The attempt a create door made a table's first version in: what the relay of events owed judges that create's
+#: ``table_created`` by, since another request's write of the same declared table resolves the name to the same uuid.
+#: The catalog's own; no stock commit may carry it.
+CREATE_ATTEMPT_PROPERTY: Final = "rask.create_attempt"
+#: What a catalog door stamps on its commit beside the run's own properties: a reader of the run sets them aside.
+DOOR_PROPERTIES: Final = frozenset({OPERATION_PROPERTY, TRACEPARENT_PROPERTY, CREATE_ATTEMPT_PROPERTY})
 
 #: Every ``rask.*`` transaction property a stock client's commit may carry.
 PROPERTIES: Final = frozenset({RUN_ID_PROPERTY, JOB_NAMESPACE_PROPERTY, JOB_PROPERTY, INPUTS_PROPERTY, AUTHOR_PROPERTY})

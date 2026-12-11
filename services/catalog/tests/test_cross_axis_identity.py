@@ -8,17 +8,21 @@ file names another and provenance splits. The real ``create_table`` handler deri
 """
 
 import asyncio
+from collections.abc import AsyncGenerator, Sequence
+from contextlib import asynccontextmanager
 from typing import Any, cast
+from uuid import uuid4
 
 import pyarrow as pa
 import pytest
 from lance_namespace import CreateTableResponse
 
+from catalog.api.announcing import Filing
 from catalog.api.authz.context import AuthzContext
 from catalog.core.config import Settings
+from catalog.services.announcement_intents import Announcement, Evidence
 from catalog.services.tables.creation import CreatedTable
 from lakehouse.arrow_ipc import encode_arrow_stream
-from lakehouse.events.control_emit import NoopControlEmitter
 from tests.callers import person
 from tests.catalog_database_lifespan import opened_catalog_database
 from tests.catalog_settings import catalog_settings
@@ -39,6 +43,18 @@ def _settings() -> Settings:
         bus={"RASK_BUS_URL": "nats://bus.test:4222", "RASK_BUS_USER": "catalog", "RASK_BUS_TOKEN_FILE": "/var/run/unread"},
         lineage_dataset_namespace=_DATASETS,
     )
+
+
+class _NothingFiled:
+    """The announcer of a keyless create whose name holds a table already: it files nothing and judges nothing."""
+
+    async def landed(self, evidence: Evidence) -> bool:
+        raise AssertionError(f"a keyless create judged {evidence}")
+
+    @asynccontextmanager
+    async def announcing(self, *, door: str, target: str, announcements: Sequence[Announcement]) -> AsyncGenerator[Filing]:
+        assert not announcements, f"{door} filed {announcements} on {target}"
+        yield Filing(cast(Any, self), uuid4(), reused={}, filed={}, ended=frozenset())
 
 
 def test_create_handler_keeps_both_name_axes_identical(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -84,10 +100,10 @@ def test_create_handler_keeps_both_name_axes_identical(monkeypatch: pytest.Monke
                 ),
                 id="alpha$bronze$images",
                 keyed=KeyedDoor(scope="anonymous", key=None),
+                announcer=cast(Any, _NothingFiled()),
                 ns=cast(Any, object()),
                 root="s3://root",
                 emitter=cast(Any, emitter),
-                control=cast(Any, NoopControlEmitter()),
                 so=cast(Any, {}),  # unused on the native (non-blob) path this test drives
                 data=encode_arrow_stream(pa.table({"id": [1]})),
                 mode=None,

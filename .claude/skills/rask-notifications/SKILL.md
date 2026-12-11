@@ -121,21 +121,33 @@ async with database.writing() as session:  # lakehouse.database
 ## Lane 2 — control (`catalog.control.v1`)
 
 ```python
-await emit_control(  # best-effort; never raises into a committed mutation
-    emitter,
-    action="grant_revoked",  # a ControlAction member
-    object_type="grant",
-    object_id=f"project:{project_id}",
-    actor=actor_of(token),  # the VERIFIED caller that made the change, as its OpenFGA user (`catalog.api.security`)
-    extra={"relation": relation, "subject": fga_ids.user_object(principal)},  # WHO this is about, as the OpenFGA user it is
+announced = Announcement(  # catalog.api.announcing
+    message=ControlMessage(
+        event=CatalogControlEvent(
+            action="grant_revoked",  # a ControlAction member
+            object_type="grant",
+            object_id=f"project:{project_id}",
+            actor=actor_of(token),  # the VERIFIED caller that made the change, as its OpenFGA user (`catalog.api.security`)
+            extra={"relation": relation, "subject": fga_ids.user_object(principal)},  # WHO this is about, as the OpenFGA user it is
+        )
+    ),
+    landed=TupleGone(...),  # catalog.services.announcement_intents: what the relay reads to judge the change landed
 )
+async with announcer.announcing(door=..., target=..., announcements=[announced]) as filing:
+    async with filing.changing():  # a refusal before the change withdraws the filing
+        ...  # the change
+    await filing.send(announced)
 ```
 
-Send it **after** the backend mutation and its audit succeed, so a change that did not happen is never announced, and
-in the catalog **file it before the mutation** (`catalog.api.announcing.Announcer.announcing`, ADR 0205): the event is
-written `intended` in `rask.events_owed` before the change and marked owed when the door sends it, so a door that fails
-between its change and its send has the event sent by the catalog's relay of events owed, under the `event_id` it built,
-once the lease has passed and the store shows the change landed.
+In the catalog every door **files its event before the change** (`catalog.api.announcing.Announcer.announcing`, ADR
+0205) and sends it **after** the change and its audit succeed, so a change that did not happen is never announced: the
+event is written `intended` in `rask.events_owed` before the change and marked owed when the door sends it, so a door
+that fails between its change and its send has the event sent by the catalog's relay of events owed, under the
+`event_id` it built, once the lease has passed and the store shows the change landed. A change on a table's refs (a tag,
+a branch) is judged by `RefAt`, the ref read fresh from the table's Lance refs at its location: a create by the ref's
+creation time, a tag's move by its update time, a delete by the incarnation it removed; a table gone from the store
+lands a delete and tells no create or move, and a create whose first version was cleaned up is told by nobody. With the control lane
+off the filing is still recorded and judged, and only its publish is skipped.
 
 **In the catalog every control event is a row it owes the bus** (`rask.events_owed`, ADR 0230 §7,
 `catalog.services.owed_control`). A door whose change is itself a row of the catalog's database (a principal's
@@ -144,9 +156,10 @@ transaction and sends it once the transaction committed: `owed = await control.o
 `owe_control(control, session, ...)`, or `filing.owe(session, announcement)` for a filed one) inside the
 `database.writing()` block, then `await control.send(owed)` after it, so the change and its event commit together or not
 at all. An event naming a table or namespace by name is `await control.named(event)` BEFORE the block opens, since naming
-reads the store. Every other door keeps `emit_control`, which owes the row in a transaction of its own right after the
-change and publishes it; never call `emit` inside an open transaction (it is refused as a second connection, and the
-event falls back to one unowed publish). A publish the bus did not take leaves the row owed for the catalog's relay
+reads the store. Every other producer files its event before its change as above, the erasure release's timer tick
+(`catalog.api.erasure_release`) included, which files the events of the refs it moves once it recorded its plan; nothing
+in the catalog emits after its change. Never call `emit` inside an open transaction (it is refused as a second
+connection, and the event falls back to one unowed publish). A publish the bus did not take leaves the row owed for the catalog's relay
 (`catalog.api.events_relay`). A
 table's or namespace's `object_id` is its uuid object (`table:<uuid>`, the object its grants are held by, [[LH-524]])
 with its name in `object_name`, and the typed `object_uuid` and `namespace_uuid` name it (or the one a grant or policy
@@ -169,8 +182,8 @@ publishes, `OwedControlEmitter`), or `None` when it holds no signing identity, w
 on. The relay verifies each control row's signer by the role its action names (`control_signer_role`): a catalog action
 only by the catalog, a purge only by an identity of `RASK_CONTROL_SIGNER_ROLES["maintenance"]`. A signer whose key is
 unresolved writes nothing unsigned and reports itself not ready. In the catalog an event owed with its change (`control.owe`) it cannot sign fails that change's transaction
-with a 503 code 17 (`ControlEventUnsignedError`), so the change is not made; one emitted after its change (`emit_control`)
-is withheld and counted under `reason="unsigned"`. The catalog also refuses every write it would announce while its key
+with a 503 code 17 (`ControlEventUnsignedError`), so the change is not made, and one a door or the release tick files
+before its change refuses its filing the same way, so nothing is changed. The catalog also refuses every write it would announce while its key
 is unresolved, 503 code 17 before the commit (`catalog/api/signing_gate.py`, [[XC-095]]); a producer with no such gate
 loses what it emits while its key is unresolved. No relay signs: the catalog's relay of events owed publishes a row's
 own body (`publish_owed`) only when it verifies as signed by the catalog's own identity, and marks anything else

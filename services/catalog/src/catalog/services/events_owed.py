@@ -59,6 +59,7 @@ __all__ = [
     "owed_batch",
     "prune_sent",
     "refused_page",
+    "withdraw",
 ]
 
 #: The most of a refusal's reason a row keeps: its words are the bus's or a verifier's, and a row stays small.
@@ -207,6 +208,15 @@ async def mark_refused(session: AsyncSession, event_id: str, *, reason: str) -> 
         .returning(col(EventOwedRow.event_id))
     )
     return refused.first() is not None
+
+
+async def withdraw(session: AsyncSession, event_id: str) -> bool:
+    """Delete the event ``event_id`` while it is still owed, the change it announces having been taken back before the
+    relay's grace let anyone publish it; whether it was. ``False`` where it was published already, or never owed."""
+    withdrawn = await session.exec(
+        delete(EventOwedRow).where(col(EventOwedRow.event_id) == event_id, col(EventOwedRow.state) == "owed").returning(col(EventOwedRow.event_id))
+    )
+    return withdrawn.first() is not None
 
 
 async def owed_batch(session: AsyncSession, *, older_than_seconds: float, limit: int) -> list[OwedEvent]:

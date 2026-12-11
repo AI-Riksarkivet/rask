@@ -32,6 +32,7 @@ __all__ = [
     "listed_object",
     "namespace_parent",
     "owned_object",
+    "parent_now",
     "parent_object_of",
     "resolve_rung",
     "rung_label",
@@ -201,6 +202,14 @@ async def parent_object_of(resolver: Resolver, settings: FgaSettings, resource: 
             raise NamespaceNotFoundError(f"namespace not found: {segments[:-1]}")
         return parent
     return settings.fga_default_warehouse_object if resource == "namespace" else None
+
+
+async def parent_now(resolver: Resolver, settings: FgaSettings, segments: list[str]) -> str | None:
+    """The object the parent of the namespace ``segments`` names is governed as, as its name resolves now (the estate's
+    warehouse object for a namespace of one segment); ``None`` where no namespace has the parent's name."""
+    if len(segments) > 1:
+        return await resolver.object("namespace", segments[:-1])
+    return settings.fga_default_warehouse_object
 
 
 async def namespace_parent(resolver: Resolver, settings: FgaSettings, segments: list[str]) -> str:

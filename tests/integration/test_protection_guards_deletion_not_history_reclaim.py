@@ -4,8 +4,8 @@ A protection is an opt-in flag on the object's own row in the catalog's database
 unprotected. A table's drop, deregister and rename (which retires the name every reader addresses it by), a namespace's
 drop and an Overwrite create of it, and a cascade over a protected descendant each refuse 409, naming the protected
 object (code 19 for a table, 3 for a namespace), and leave it as it stood. ``force=true`` turns that lock and nothing
-else, and the ending deletes the object's row. A recoverable drop takes the protection with it, so its undrop restores
-the object unprotected.
+else, and the ending deletes the object's row. A recoverable drop keeps the protection it overrode on the row, so its
+undrop restores the object protected as it was.
 
 Lance keeps a version while a tag names it and a branch's files while the branch stands, so deleting the tag or the
 branch is what makes them reclaimable (`lance_docs/lance/guide/tags_and_branches.md:100-106`, `:258-260`), and Lance's
@@ -152,15 +152,16 @@ def test_force_ends_a_protected_object_and_the_ending_deletes_its_row(
         pytest.param(("table", TABLE), ("namespace", NAMESPACE), {"behavior": "Cascade"}, id="a-cascade-over-the-table"),
     ],
 )
-def test_a_recoverable_drop_takes_the_protection_with_it_so_its_undrop_restores_the_object_unprotected(
+def test_an_undrop_after_a_forced_recoverable_drop_restores_the_protection_it_overrode(
     estate: TestClient, monkeypatch: pytest.MonkeyPatch, armed: tuple[str, str], dropped: tuple[str, str], body: dict[str, Any]
 ) -> None:
-    """The drop the protection guarded has happened, so its object comes back as a new decision of its owner's to
-    protect; under a cascade, a descendant's protection goes too, which only ``force=true`` lets the cascade past."""
+    """``force=true`` turns the protection's lock for the drop and nothing else, so the object, or the descendant a cascade
+    took past it, comes back from the trash protected, by whoever armed it."""
     monkeypatch.setenv("LANCE_TRASH_GRACE_DAYS", "1")
     get_settings.cache_clear()
     kind, name = armed
     _arm(estate, kind, name)
+    armed_by = estate.get(f"/management/v1/{kind}/{name}/protection").json().get("set_by")
     dropped_kind, dropped_name = dropped
     gone = estate.post(f"/v1/{dropped_kind}/{dropped_name}/drop", params={"force": "true"}, json=body)
     assert gone.status_code == 200, gone.text
@@ -169,7 +170,7 @@ def test_a_recoverable_drop_takes_the_protection_with_it_so_its_undrop_restores_
 
     assert undropped.status_code == 200, undropped.text
     read = estate.get(f"/management/v1/{kind}/{name}/protection")
-    assert (read.status_code, read.json()["protected"], read.json().get("set_by")) == (200, False, None), read.text
+    assert (read.status_code, read.json()["protected"], read.json().get("set_by")) == (200, True, armed_by), read.text
 
 
 def _history(client: TestClient) -> tuple[list[str], list[str], list[int]]:

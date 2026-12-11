@@ -38,6 +38,7 @@ from catalog.api.dependencies import ControlEmitterDep, NamespaceDep, SettingsDe
 from catalog.api.security import CurrentToken
 from catalog.api.v1.endpoints import branches as branch_door
 from catalog.core.identifiers import with_minted_uuid
+from catalog.services.events_owed import OwedEvent
 from catalog.services.tables.creation import create_table
 from lakehouse.database import Database
 from lakehouse.problems.ns_errors import install_problem_handlers
@@ -46,7 +47,9 @@ from lakehouse.storage.options import StorageOptions
 from tests.callers import person
 from tests.catalog_database_lifespan import catalog_database_lifespan
 from tests.catalog_settings import catalog_settings
+from tests.control_emitter_double import ControlEmitterDouble
 from tests.door_tables import judged
+from tests.lineage_emitter_double import LineageEmitterDouble
 
 
 lance = pytest.importorskip("lance")
@@ -104,13 +107,25 @@ def app(ns, emitted: list[dict[str, Any]], tmp_path: Path, monkeypatch: pytest.M
     application.dependency_overrides[NamespaceDep.__metadata__[0].dependency] = lambda: ns
     application.dependency_overrides[StorageOptionsDep.__metadata__[0].dependency] = lambda: StorageOptions()
     application.dependency_overrides[CurrentToken.__metadata__[0].dependency] = lambda: _CALLER
-    application.dependency_overrides[ControlEmitterDep.__metadata__[0].dependency] = lambda: None
-
-    async def _record(_emitter: Any, **kwargs: Any) -> None:
-        emitted.append(kwargs)
-
-    monkeypatch.setattr(branch_door, "emit_control", _record, raising=False)
+    control = _RecordingControl(emitted)
+    application.dependency_overrides[ControlEmitterDep.__metadata__[0].dependency] = lambda: control
+    application.state.lineage_emitter = LineageEmitterDouble()
+    application.state.fga = None
+    application.state.owed_publisher = None
     yield application
+
+
+class _RecordingControl(ControlEmitterDouble):
+    """The control lane, recording each event a door sends, as the event's fields."""
+
+    def __init__(self, emitted: list[dict[str, Any]]) -> None:
+        super().__init__()
+        self._emitted = emitted
+
+    async def send(self, *owed: OwedEvent | None) -> None:
+        kept = len(self.events)
+        await super().send(*owed)
+        self._emitted.extend(event.model_dump() for event in self.events[kept:])
 
 
 def _create(client: TestClient, name: str, **source: Any) -> Any:  # noqa: ANN401 — httpx.Response

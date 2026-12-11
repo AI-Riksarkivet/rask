@@ -5,7 +5,7 @@ ending deletes it. EVERY TABLE HAS ONE from the door that brings it into being u
 table's location claim: the path it is the one table at, the name ``__manifest`` holds it under, and the step a request
 owes while a change of that name is under way (``rask.data_directories`` rows are the claims on its data directories,
 deleted with it). A NAMESPACE'S ROW IS WRITTEN by the first change that needs one (an arm of the protection, a drop, a
-label's attach), and a namespace with no row is live and unprotected (ADR 0230 §13). An undrop returns the row to a live object's rather
+label's attach, a cascade's fence), and a namespace with no row is live and unprotected (ADR 0230 §13). An undrop returns the row to a live object's rather
 than deleting it. ``dropped_as`` is the name a trashed object held when it was dropped, which an undrop addressed by name
 finds it by. The catalog writes the row and maintenance reads it.
 """
@@ -41,7 +41,7 @@ type OwedStep = Literal["create", "register", "rename", "deregister", "drop", "u
 
 
 class GovernedObjectRow(SQLModel, table=True):
-    """One governed table or namespace, shaped as revisions 0011, 0012 and 0015 create it; its CHECKs hold each group of
+    """One governed table or namespace, shaped as revisions 0011, 0012, 0015 and 0029 create it; its CHECKs hold each group of
     columns together (an armed protection names who armed it, a dropped object has a deadline and a name, a table's row
     holds its claim and a namespace's none)."""
 
@@ -96,6 +96,10 @@ class GovernedObjectRow(SQLModel, table=True):
     revision: int = Field(default=1, sa_column=Column(BigInteger, nullable=False, server_default="1"))
     #: What a step owed on the row needs to be finished with no request left: a rename's destination and parent edges.
     owed_detail: dict[str, Any] | None = Field(default=None, sa_column=Column(JSONB(none_as_null=True), nullable=True))
+    #: The request whose cascade is dropping the namespace, raised before the cascade lists what it holds, and since when:
+    #: a create under it is refused while it holds, for a request's lease.
+    cascade_fence: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    cascade_fenced_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
 
 
 def standing(object_uuid: uuid.UUID) -> ColumnElement[bool]:

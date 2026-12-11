@@ -26,6 +26,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from botocore.exceptions import EndpointConnectionError
+from fastapi import Request
 from fastapi.testclient import TestClient
 from lance_namespace import DeclareTableResponse, DescribeNamespaceResponse
 from pydantic import SecretStr
@@ -55,7 +56,11 @@ def vendor(client: TestClient, fake_ns: MagicMock, claim_described: Callable[[st
     app_of(client).dependency_overrides[request_settings] = lambda: governed_settings()
     claim_described("lance_catalog$db$t")
     held = table_claims.resolve(fake_ns, app_of(client).state.database, ["lance_catalog", "db", "t"])
-    app_of(client).dependency_overrides[get_resolver] = lambda: NamedResolver(tables=lambda segments: held.model_copy(update={"segments": segments}))
+
+    def _resolver(request: Request) -> NamedResolver:
+        return NamedResolver(tables=lambda segments: held.model_copy(update={"segments": segments}), request=request)
+
+    app_of(client).dependency_overrides[get_resolver] = _resolver
     verifier = MagicMock()
     verifier.verify.return_value = person()
     app_of(client).state.oidc = verifier

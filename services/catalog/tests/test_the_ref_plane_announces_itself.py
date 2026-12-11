@@ -32,7 +32,6 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from lance_namespace import CreateNamespaceRequest, connect
-from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.api.dependencies import ControlEmitterDep, NamespaceDep, SettingsDep, StorageOptionsDep
 from catalog.api.security import CurrentToken
@@ -49,7 +48,9 @@ from lakehouse.storage.options import StorageOptions
 from tests.callers import person
 from tests.catalog_database_lifespan import catalog_database_lifespan
 from tests.catalog_settings import catalog_settings
+from tests.control_emitter_double import ControlEmitterDouble
 from tests.door_tables import judged
+from tests.lineage_emitter_double import LineageEmitterDouble
 
 
 lance = pytest.importorskip("lance")
@@ -92,28 +93,20 @@ def emitted() -> list[dict[str, Any]]:
     return []
 
 
-class _RecordingControl:
-    """The control lane, recording each event a door emits or owes with its change, as the event's fields."""
+class _RecordingControl(ControlEmitterDouble):
+    """The control lane, recording each event a door sends, as the event's fields."""
 
     def __init__(self, emitted: list[dict[str, Any]]) -> None:
+        super().__init__()
         self._emitted = emitted
 
     async def emit(self, event: CatalogControlEvent) -> None:
         self._emitted.append(event.model_dump())
 
-    async def named(self, event: CatalogControlEvent) -> CatalogControlEvent:
-        return event
-
-    async def owe(self, session: AsyncSession, event: CatalogControlEvent) -> OwedEvent | None:
-        del session
-        self._emitted.append(event.model_dump())
-        return None
-
     async def send(self, *owed: OwedEvent | None) -> None:
-        del owed
-
-    def seal(self, event: CatalogControlEvent) -> OwedEvent | None:
-        del event
+        kept = len(self.events)
+        await super().send(*owed)
+        self._emitted.extend(event.model_dump() for event in self.events[kept:])
 
 
 @pytest.fixture
@@ -132,6 +125,8 @@ def app(ns, emitted: list[dict[str, Any]], tmp_path: Path, monkeypatch: pytest.M
     application.dependency_overrides[CurrentToken.__metadata__[0].dependency] = lambda: _CALLER
     control = _RecordingControl(emitted)
     application.dependency_overrides[ControlEmitterDep.__metadata__[0].dependency] = lambda: control
+    application.state.lineage_emitter = LineageEmitterDouble()
+    application.state.owed_publisher = None
     # Authorization off, as the lifespan wires it where the settings name no store: the branch delete reads the context.
     application.state.fga = None
     yield application

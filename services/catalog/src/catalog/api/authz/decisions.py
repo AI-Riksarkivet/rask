@@ -26,6 +26,7 @@ from catalog.api.authz.rungs import READ_RELATIONS, UUID_KEYED
 from catalog.api.dependencies import Resolver
 from catalog.api.security import Caller
 from catalog.core import write_judge
+from catalog.services import object_uuids
 from lakehouse.governed import fga_ids, fga_reads
 from lakehouse.governed.audit import AuditAction, AuditOutcome, audit
 from lakehouse.governed.settings import FgaSettings
@@ -106,7 +107,11 @@ async def require_rung(client: OpenFgaClient, resolver: Resolver, *, user: str, 
     an object that is there. One exception, a keyed resend: a name its caller's ``Idempotency-Key`` was first claimed on
     for this door and this request is asked the same rung on the object the claim captured
     (``idempotency.captured_object``), so the replay of a drop, a deregister or a rename reaches its door, and a caller
-    the rung refuses there meets the same refusal.
+    the rung refuses there meets the same refusal. A claim that captured the name itself (the deregister of a table no
+    uuid identified) is raised as that table's, so its resend is asked the estate admin's verb its first attempt was.
+
+    Raises:
+        UnidentifiedObjectError: A keyed resend's claim captured the name of a table no uuid identified.
     """
     label = rung_label(rung)
     if not isinstance(rung.on, str) and rung.on.in_trash:
@@ -117,7 +122,12 @@ async def require_rung(client: OpenFgaClient, resolver: Resolver, *, user: str, 
         resolver.admit_trashed(rung.on.kind, segments, [])
     obj = await resolve_rung(resolver, rung)
     if obj is None and not isinstance(rung.on, str):
-        obj = await idempotency.captured_object(resolver.request, subject=user, name=fga_ids.canonical_object_id(list(rung.on.segments)))
+        segments = list(rung.on.segments)
+        obj = await idempotency.captured_object(resolver.request, subject=user, name=fga_ids.canonical_object_id(segments))
+        if obj is not None and obj == fga_ids.addressed_object(rung.on.kind, segments):
+            # The claim captured the name itself: the first attempt acted on a table no uuid identified, whose door asks
+            # the estate admin's verb for it, so the resend is asked that verb too.
+            raise object_uuids.UnidentifiedObjectError("table", segments)
     if obj is None:
         raise refusal_of_absent(user=user, relation=rung.relation, label=label)
     await require_audited(client, user=user, relation=rung.relation, obj=obj, label=label)

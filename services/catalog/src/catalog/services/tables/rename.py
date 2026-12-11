@@ -9,6 +9,7 @@ from lance_namespace import (
     DeregisterTableRequest,
     InvalidInputError,
     LanceNamespace,
+    LanceNamespaceError,
     RegisterTableRequest,
     TableAlreadyExistsError,
     TableNotFoundError,
@@ -64,6 +65,7 @@ def rename_table(
     database: Database,
     root: str,
     reparent: Reparent | None = None,
+    admitted: Callable[[], None] | None = None,
 ) -> tuple[list[str], str]:
     """Rename a table by moving its POINTER. No data byte is read, written or deleted.
 
@@ -120,6 +122,11 @@ def rename_table(
     rename is withdrawn. Whenever the rename is undone the move is put back first, and only then is the step cleared. It
     arrives once the destination is registered, before the step is cleared, so nothing else acts on the table until its
     edges are whole.
+
+    ``admitted`` is asked once the destination is registered, before the table arrives: one that raises refuses the
+    name there, and the rename is undone (the destination deregistered, the source registered again, the move put back)
+    before what it raised is raised. A cascade dropping the destination's namespace refuses so: it fenced the namespace
+    before it listed, so a name registered beneath it after the listing is one it never drops.
     """
     segments = source.segments
     if not new_table_name.strip():
@@ -142,7 +149,17 @@ def rename_table(
     # timer needs to settle a rename this request leaves rides the mark.
     detail = RenameDetail(destination=new_segments, location=location, left=reparent.left if reparent else None, entered=reparent.entered if reparent else None)
     marked = table_claims.mark(database, source, step="rename", verb="rename", detail=detail.model_dump())
-    move = _Move(ns=ns, database=database, marked=marked, segments=segments, new_segments=new_segments, location=location, source_id=source_id, dest_id=dest_id)
+    move = _Move(
+        ns=ns,
+        database=database,
+        marked=marked,
+        detail=detail,
+        segments=segments,
+        new_segments=new_segments,
+        location=location,
+        source_id=source_id,
+        dest_id=dest_id,
+    )
     put_back = _move_inheritance_to_the_destination(move, reparent)
     try:
         ns.deregister_table(DeregisterTableRequest(id=segments))
@@ -150,12 +167,7 @@ def rename_table(
         _withdraw(move, put_back)
         raise
     _register_destination(move, put_back)
-    if reparent is not None:
-        try:
-            reparent.arrive()
-        except Exception as exc:
-            # The rename has happened, so nothing is raised over it: what the arrival left unwritten is logged.
-            log.error("rename_arrival_not_settled", extra={"source": source_id, "destination": dest_id, "error": str(exc)[:300]}, exc_info=True)
+    _arrive(move, put_back, reparent=reparent, admitted=admitted)
     if not table_claims.settle(database, marked, name=dest_id):
         # The step outlived the lease a request is given, and the catalog settled it on what ``__manifest`` shows: this
         # request undoes nothing.
@@ -176,6 +188,9 @@ class RenameDetail(BaseModel):
     #: The object it inherits from before the move, and the one after, for a rename into another namespace.
     left: str | None = None
     entered: str | None = None
+    #: Its request is undoing it, the destination having refused the name: the catalog's timer withdraws it, never
+    #: finishing it under the destination.
+    undoing: bool = False
 
 
 class _Move(BaseModel):
@@ -188,6 +203,7 @@ class _Move(BaseModel):
     ns: SkipValidation[LanceNamespace]
     database: SkipValidation[Database]
     marked: table_claims.Marked
+    detail: RenameDetail
     segments: list[str]
     new_segments: list[str]
     location: str
@@ -241,6 +257,48 @@ def _withdraw(move: _Move, put_back: Callable[[], None] | None) -> None:
         except Exception as exc:
             log.error("rename_parent_not_put_back", extra={"source": move.source_id, "destination": move.dest_id, "error": str(exc)[:300]}, exc_info=True)
     table_claims.put_back(move.ns, move.database, move.marked)
+
+
+def _arrive(move: _Move, put_back: Callable[[], None] | None, *, reparent: Reparent | None, admitted: Callable[[], None] | None) -> None:
+    """The table's arrival under its registered destination: ``admitted`` asked first, the rename undone where it raises,
+    then where it inherits from named there (:class:`Reparent`)."""
+    if admitted is not None:
+        try:
+            admitted()
+        except Exception:
+            _undo_arrival(move, put_back)
+            raise
+    if reparent is not None:
+        try:
+            reparent.arrive()
+        except Exception as exc:
+            # The rename has happened, so nothing is raised over it: what the arrival left unwritten is logged.
+            log.error("rename_arrival_not_settled", extra={"source": move.source_id, "destination": move.dest_id, "error": str(exc)[:300]}, exc_info=True)
+
+
+def _undo_arrival(move: _Move, put_back: Callable[[], None] | None) -> None:
+    """Undo a rename whose destination is registered and refused: recorded as undoing on the table's row first, then the
+    destination deregistered, the source registered again and the rename withdrawn. A backend call that fails leaves the
+    rename owed for the catalog's timer, which undoes it as the record says and never finishes it under the name that
+    refused it. Where the step is no longer this request's, the timer took it over and settles it on what ``__manifest``
+    shows, so nothing is undone here. Logged, never raised over the refusal."""
+    try:
+        owed = table_claims.record(move.database, move.marked, move.detail.model_copy(update={"undoing": True}).model_dump())
+    except LanceNamespaceError as exc:
+        # The database did not answer: the undo goes on, a backend failure as well leaving the step to the timer unrecorded.
+        log.error("rename_undoing_not_recorded", extra={"source": move.source_id, "destination": move.dest_id, "error": str(exc)[:300]})
+    else:
+        if not owed:
+            log.warning("rename_settled_by_the_catalog", extra={"source": move.source_id, "destination": move.dest_id})
+            return
+    try:
+        move.ns.deregister_table(DeregisterTableRequest(id=move.new_segments))
+        move.ns.register_table(RegisterTableRequest(id=move.segments, location=move.location))
+    except Exception as exc:
+        log.error("rename_refused_arrival_not_undone", extra={"source": move.source_id, "destination": move.dest_id, "error": str(exc)[:300]}, exc_info=True)
+        table_claims.leave_to_the_catalog(move.database, move.marked)
+        return
+    _withdraw(move, put_back)
 
 
 def _register_destination(move: _Move, put_back: Callable[[], None] | None) -> None:

@@ -423,7 +423,7 @@ def _commit_at(handle: lance.LanceDataset, version: int, *, branch: str | None, 
     operation = properties.get(run_context.OPERATION_PROPERTY) or _operation_of(name, version=version, branch=branch)
     if operation is None:
         raise UnidentifiedCommitError(f"version {version} commits a {name}, which no door commits")
-    stock = {key: value for key, value in properties.items() if key not in {run_context.OPERATION_PROPERTY, run_context.TRACEPARENT_PROPERTY}}
+    stock = {key: value for key, value in properties.items() if key not in run_context.DOOR_PROPERTIES}
     try:
         run = run_context.from_properties(stock)
     except InvalidInputError:

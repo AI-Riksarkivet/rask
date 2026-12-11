@@ -1,6 +1,6 @@
 """A table's branches and tags: list, create, update and delete, and the rules a ref's name is held to."""
 
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from datetime import datetime
 from functools import partial
 from typing import Any, Final
@@ -56,6 +56,7 @@ __all__ = [
     "get_tag_version",
     "list_branches",
     "list_tags",
+    "listed_tag",
     "refuse_a_branch_name_that_nests_with_another",
     "refuse_a_branch_name_that_shadows_the_layout",
     "refuse_a_branch_name_the_backend_cannot_use",
@@ -161,6 +162,12 @@ def refuse_a_branch_name_that_nests_with_another(name: str, branches: Iterable[s
             f"branch {name!r} cannot be created: its directory would nest with branch {clash[0]!r}'s, and a branch's directory holds only its own "
             "files. Choose a name that is not a '/'-prefix of an existing branch and has none"
         )
+
+
+def listed_tag(table: table_claims.DoorTable, so: StorageOptions, name: str) -> dict[str, object] | None:
+    """The tag ``name`` as the table's refs list it now (its version, branch and stamps), or ``None`` where none stands."""
+    entry = table.open_unchecked(so).tags.list().get(name)
+    return dict(entry) if entry is not None else None
 
 
 def list_tags(table: table_claims.DoorTable, so: StorageOptions, req: ListTableTagsRequest) -> ListTableTagsResponse:
@@ -419,8 +426,23 @@ class BranchRestoreStoppedError(ServiceUnavailableError):
     bringing back. What it restored before it stopped stands, and was announced with its row."""
 
 
+def branches_a_delete_removes(table: table_claims.DoorTable, so: StorageOptions, name: str) -> dict[str, str | None]:
+    """The branches a delete of ``name`` removes as the table stands now, the innermost first, each with the incarnation
+    it is: what a door files before the delete, which :func:`delete_branch` then holds it to (``expected``). Nothing
+    where the table has no branch ``name``, which the delete refuses."""
+    listed = table.open_unchecked(so).branches.list()
+    if name not in listed:
+        return {}
+    return {each: identifier_of(listed[each]) for each in [*branch_layout.branches_inside(name, list(listed)), name]}
+
+
 def delete_branch(
-    table: table_claims.DoorTable, so: StorageOptions, req: DeleteTableBranchRequest, *, hiding: Callable[[], hidden_branches.Hiding | None] | None = None
+    table: table_claims.DoorTable,
+    so: StorageOptions,
+    req: DeleteTableBranchRequest,
+    *,
+    hiding: Callable[[], hidden_branches.Hiding | None] | None = None,
+    expected: Mapping[str, str | None] | None = None,
 ) -> list[RemovedBranch]:
     """Delete a branch from the table, and every branch whose directory lies inside its own ([[LH-203]]); every branch
     it removed, the nested ones first, each with its identifier (so the door announces each, [[LH-413]]).
@@ -440,20 +462,27 @@ def delete_branch(
     identifies has no hold and hides nothing, and its delete runs unheld. WITH ``hiding``, where the table's warehouse
     may keep what is dropped for a while ([[LH-429]]), ``hiding`` is asked inside the hold. Where it answers a deadline
     nothing is destroyed: each of those branches is hidden under the same refusals (:func:`hidden_branches.hide`) and
-    :func:`restore_branch` brings them back whole. Where it answers ``None`` (an erasure of the table is in flight) they
-    are destroyed.
+    :func:`restore_branch` brings them back whole. Where it answers ``None`` they are destroyed. WITH ``expected``, the
+    branches its door filed the delete of (:func:`branches_a_delete_removes`), it destroys only those: where the branches
+    it would remove are not those, each the incarnation filed, it is refused and nothing is removed.
 
     Raises:
-        ConcurrentModificationError: Other work holds the table's history.
+        ConcurrentModificationError: Other work holds the table's history, or the branches it would remove are not the
+            ones ``expected`` names.
     """
     if table.resolved.uuid is None:
-        return _delete_branch(table, so, req, hiding=None)
+        return _delete_branch(table, so, req, hiding=None, expected=expected)
     with table.history_held(HistoryWork.BRANCH):
-        return _delete_branch(table, so, req, hiding=None if hiding is None else hiding())
+        return _delete_branch(table, so, req, hiding=None if hiding is None else hiding(), expected=expected)
 
 
 def _delete_branch(
-    table: table_claims.DoorTable, so: StorageOptions, req: DeleteTableBranchRequest, *, hiding: hidden_branches.Hiding | None
+    table: table_claims.DoorTable,
+    so: StorageOptions,
+    req: DeleteTableBranchRequest,
+    *,
+    hiding: hidden_branches.Hiding | None,
+    expected: Mapping[str, str | None] | None,
 ) -> list[RemovedBranch]:
     dataset = table.open_unchecked(so)
     listed = dataset.branches.list()
@@ -468,6 +497,8 @@ def _delete_branch(
             f"Delete {holders[0]!r}, which deletes {req.name!r} with it. Nothing was deleted"
         )
     doomed = [*branch_layout.branches_inside(req.name, branches), req.name]
+    if expected is not None and {name: identifier_of(listed[name]) for name in doomed} != dict(expected):
+        raise ConcurrentModificationError(f"the branches a delete of {req.name!r} removes changed while it was being served; nothing was deleted, retry")
     # A BRANCH CUT FROM ONE OF THEM pins it: pylance refuses to delete a branch another is forked from
     # ("Ref conflict error: Branch a is referenced by [("c", 1)]", measured on 12.0.0). Asked before the
     # first delete, so the cascade never removes `a/b` and then stops at `a`.

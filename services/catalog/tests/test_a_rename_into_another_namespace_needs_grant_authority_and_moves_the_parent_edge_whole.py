@@ -33,12 +33,15 @@ inheriting from both namespaces, and one inheriting from none.
 
 import asyncio
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
 from typing import Any, NamedTuple, cast
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 import lance
+import psycopg
 import pyarrow as pa
 import pytest
 from fastapi import Request
@@ -49,6 +52,7 @@ from openfga_sdk import OpenFgaClient
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 from tests import seeding
 from tests.app_state import app_of
+from tests.catalog_sessions import until_blocked_by, until_waiting_on_a_lock
 from tests.governed_catalog import ROWS
 from tests.postgres_server import PostgresDatabase
 
@@ -627,8 +631,6 @@ class _Rival(NamedTuple):
     act: Callable[[Any, str], tuple[int, int | None]]
     #: The namespace a table it acted on is named in afterwards.
     leaves_it_in: str
-    #: Whether the table then standing there is the one the cascade listed, or one made since under its name.
-    the_listed_table: bool
 
 
 def _rename_into_managed(estate: Any, name: str) -> tuple[int, int | None]:
@@ -636,14 +638,7 @@ def _rename_into_managed(estate: Any, name: str) -> tuple[int, int | None]:
     return answered.status_code, answered.json().get("code")
 
 
-def _drop_and_make_again(estate: Any, name: str) -> tuple[int, int | None]:
-    dropped = _post(estate, f"/v1/table/lance_catalog$open${name}/drop", "alice", json={})
-    answered = _post(estate, f"/v1/table/lance_catalog$open${name}/create", "alice", **_ARROW) if dropped.status_code == 200 else dropped
-    return answered.status_code, answered.json().get("code")
-
-
-_RENAMED_OUT = _Rival(_rename_into_managed, "lance_catalog$managed", the_listed_table=True)
-_MADE_AGAIN = _Rival(_drop_and_make_again, "lance_catalog$open", the_listed_table=False)
+_RENAMED_OUT = _Rival(_rename_into_managed, "lance_catalog$managed")
 _DONE = (200, None)
 _REFUSED = (409, ErrorCode.CONCURRENT_MODIFICATION.value)
 
@@ -651,8 +646,8 @@ _REFUSED = (409, ErrorCode.CONCURRENT_MODIFICATION.value)
 #: A cascade lists its tables once, and while it runs another request acts on both of its tables. A destroying cascade
 #: removes them one at a time: as its first row is about to go, the table being removed is held by the cascade and
 #: refuses, and the other, whose turn has not come, does not. Renamed into ``managed``, it has left: the cascade
-#: resolves each name as its turn comes, so it finds the name gone and finishes. Dropped and made again, its name holds
-#: a table the cascade never listed, and so held to no protection check, and the cascade refuses. A recoverable cascade
+#: resolves each name as its turn comes, so it finds the name gone and finishes. No other table can take a name there
+#: while it runs: its fence refuses a create, a register and a rename into it. A recoverable cascade
 #: fences every table and marks them all dropped in one transaction before its first row goes, so by then both refuse
 #: the other request and the cascade finishes. Renamed out before a recoverable cascade resolves its names, both tables
 #: have left and it detaches neither.
@@ -664,10 +659,9 @@ _REFUSED = (409, ErrorCode.CONCURRENT_MODIFICATION.value)
         pytest.param(
             "7", _once_it_has_listed_its_tables, _RENAMED_OUT, [_DONE, _DONE], _DONE, id="a-recoverable-cascade-whose-tables-left-before-it-resolved-them"
         ),
-        pytest.param("0", _as_its_first_row_goes, _MADE_AGAIN, [_DONE, _REFUSED], _REFUSED, id="a-destroying-cascade-one-of-whose-names-another-table-took"),
     ],
 )
-def test_a_cascade_removes_each_listed_table_under_its_fence_and_none_that_left_or_was_made_since(
+def test_a_cascade_removes_each_listed_table_under_its_fence_and_none_that_left(
     estate: Any,
     monkeypatch: pytest.MonkeyPatch,
     trash_grace_days: str,
@@ -706,10 +700,9 @@ def test_a_cascade_removes_each_listed_table_under_its_fence_and_none_that_left_
     # A table the cascade was removing went with it, into the trash with its grants, which its release revokes: kept for
     # an undrop when the cascade is recoverable, and for the purge to delete when it destroys, where a finished cascade
     # took the namespace's own edge to it with the namespace. No request deletes a table's bytes, so every location still
-    # holds its objects. Its deletion is tracked either way. One the other request reached first stands where that
-    # request left it, linked to that namespace and to no other and owned by alice, with no trash record against it:
-    # the table the cascade listed when it was renamed out, and another, which the cascade removes nothing of, when it
-    # was made again, the listed one then tracked as the other request's own drop left it.
+    # holds its objects. Its deletion is tracked either way. One the other request renamed out first is the table the
+    # cascade listed, standing where that request left it, linked to that namespace and to no other and owned by alice,
+    # with no trash record against it.
     entered = _object(estate, "namespace", rival.leaves_it_in)
     now = {name: str(standing.get(f"{rival.leaves_it_in}${name}")) for name in left}
     cascade_finished_destroying = cascade_answer == _DONE and not recoverable
@@ -726,10 +719,233 @@ def test_a_cascade_removes_each_listed_table_under_its_fence_and_none_that_left_
         cascade_answer,
         [f"{rival.leaves_it_in}${name}" for name in left],
         {name: {*_edges(obj, entered), ("user:dex~alice", "owner", obj)} for name, obj in now.items()},
-        dict.fromkeys(left, rival.the_listed_table),
+        dict.fromkeys(left, True),
         {name: {edge for edge in held[name] if not (cascade_finished_destroying and edge[1] == "child")} for name in taken},
         dict.fromkeys(listed, True),
-        [name for name in listed if name in taken or not rival.the_listed_table],
+        taken,
         # A recoverable cascade that finished names each table it trashed, to track its deletion by.
         [f"lance_catalog$open${name}${listed[name].removeprefix('table:')}" for name in taken] if recoverable and cascade_answer == _DONE and taken else None,
     ), dropped.text
+
+
+@pytest.fixture
+def two_connections(catalog_database: PostgresDatabase, monkeypatch: pytest.MonkeyPatch) -> PostgresDatabase:
+    """The catalog's pool at two connections, for a cascade held on the database and a create served beside it."""
+    monkeypatch.setenv("RASK_DATABASE_POOL_SIZE", "2")
+    monkeypatch.setenv("LANCE_TRASH_GRACE_DAYS", "7")
+    return catalog_database
+
+
+class _UnansweredOnce:
+    """The real namespace, whose first call of ``method`` naming ``name`` goes unanswered."""
+
+    def __init__(self, ns: LanceNamespace, method: str, name: list[str]) -> None:
+        self._ns, self._method, self._name, self._pending = ns, method, name, True
+
+    def __getattr__(self, name: str) -> Any:
+        real = getattr(self._ns, name)
+        if name != self._method:
+            return real
+
+        def _call(request: Any) -> object:
+            if self._pending and request.id == self._name:
+                self._pending = False
+                raise ServiceUnavailableError("the store did not answer")
+            return real(request)
+
+        return _call
+
+
+def _unanswered_once(method: str, name: str) -> None:
+    """Have the request's namespace leave its first ``method`` call naming ``name`` unanswered."""
+    from catalog.api.dependencies import get_namespace
+    from catalog.core.config import get_settings
+    from catalog.main import app
+
+    unanswering: list[_UnansweredOnce] = []
+
+    async def _unanswering(request: Request) -> LanceNamespace:
+        if not unanswering:
+            unanswering.append(_UnansweredOnce(await get_namespace(request, get_settings()), method, name.split("$")))
+        return cast("LanceNamespace", unanswering[0])
+
+    app.dependency_overrides[get_namespace] = _unanswering
+
+
+@pytest.mark.parametrize(
+    "undo_unanswered",
+    [
+        pytest.param(None, id="undone-by-its-request"),
+        pytest.param(("deregister_table", "lance_catalog$open$m"), id="its-destination-not-detached"),
+        pytest.param(("register_table", "lance_catalog$managed$m"), id="its-source-not-registered-again"),
+    ],
+)
+def test_a_cascade_fences_its_namespace_before_it_lists_and_a_refused_cascade_lowers_its_fence(
+    two_connections: PostgresDatabase, estate: Any, undo_unanswered: tuple[str, str] | None
+) -> None:
+    """A cascade drops what it listed, so it fences its namespace before it lists: while it runs, a table or a namespace
+    created under it, a table renamed into it, or a table or a namespace undropped under it, is undone and refused as an
+    object changing under the request (409, code 14), where unfenced it would stand on in a namespace marked dropped,
+    each undropped one back in the trash; the renamed table is back under its own
+    name, and is so too where the backend does not answer the rename's undo (the destination not detached, or the source
+    not registered again): the request records the rename as undoing, and the catalog's timer withdraws it, never
+    finishing it under the name the fence refused. A cascade refused before its mark (here a protection armed on the
+    table it listed, while its mark waited on that table's row) lowers the fence, and each is served again."""
+    from catalog.api import owed_steps
+    from catalog.api.ticks import Tick
+    from catalog.core.config import get_settings
+
+    get_settings.cache_clear()
+    _create_table(estate, "lance_catalog$open$t")
+    _create_table(estate, "lance_catalog$managed$m")
+    _create_table(estate, "lance_catalog$open$gone")
+    estate.ok("/v1/table/lance_catalog$open$gone/drop", "alice")
+    estate.ok("/v1/namespace/lance_catalog$open$was/create", "alice", json={})
+    estate.ok("/v1/namespace/lance_catalog$open$was/drop", "alice", json={"behavior": "Cascade"})
+    if undo_unanswered is not None:
+        _unanswered_once(*undo_unanswered)
+    listed = _object(estate, "table", "lance_catalog$open$t").removeprefix("table:")
+    late = {
+        "table": lambda: _post(estate, "/v1/table/lance_catalog$open$late/create", "alice", content=ROWS, headers={"Content-Type": ARROW_STREAM_MEDIA_TYPE}),
+        "namespace": lambda: _post(estate, "/v1/namespace/lance_catalog$open$sub/create", "alice", json={}),
+        "rename": lambda: _move(estate, "lance_catalog$managed$m", "lance_catalog$open"),
+        "table undrop": lambda: _post(estate, "/management/v1/table/lance_catalog$open$gone/undrop", "alice"),
+        "namespace undrop": lambda: _post(estate, "/management/v1/namespace/lance_catalog$open$was/undrop", "alice"),
+    }
+    with psycopg.connect(two_connections.url) as holder, ThreadPoolExecutor(max_workers=1) as pool:
+        # Held on the listed table's row, so the cascade stops at its mark, past its fence and its listing.
+        holder.execute("SELECT 1 FROM rask.governed_objects WHERE object_uuid = %s FOR UPDATE", (listed,))
+        dropping = pool.submit(_post, estate, "/v1/namespace/lance_catalog$open/drop", "alice", json={"behavior": "Cascade"})
+        until_waiting_on_a_lock(two_connections, 1)
+        fenced = {kind: (answer.status_code, answer.json().get("code")) for kind, create in late.items() for answer in [create()]}
+        holder.execute("UPDATE rask.governed_objects SET protected = true, protected_by = 'user:dex~alice' WHERE object_uuid = %s", (listed,))
+        holder.commit()
+        dropped = dropping.result()
+    client = estate.client
+    assert client.portal is not None
+    settled = client.portal.call(owed_steps.tick, Tick(app_of(client), get_settings())).settled
+    standing = {
+        name: _post(estate, f"/v1/{kind}/{name}/describe", "alice", json={}).status_code
+        for kind, name in (
+            ("table", "lance_catalog$open$late"),
+            ("namespace", "lance_catalog$open$sub"),
+            ("table", "lance_catalog$open$m"),
+            ("table", "lance_catalog$managed$m"),
+            ("table", "lance_catalog$open$gone"),
+            ("namespace", "lance_catalog$open$was"),
+        )
+    }
+    served = {kind: create().status_code for kind, create in late.items()}
+
+    assert (fenced, dropped.status_code, settled, standing, served) == (
+        dict.fromkeys(late, (409, ErrorCode.CONCURRENT_MODIFICATION.value)),
+        409,
+        int(undo_unanswered is not None),
+        {
+            "lance_catalog$open$late": 404,
+            "lance_catalog$open$sub": 404,
+            "lance_catalog$open$m": 404,
+            "lance_catalog$managed$m": 200,
+            "lance_catalog$open$gone": 404,
+            "lance_catalog$open$was": 404,
+        },
+        dict.fromkeys(late, 200),
+    ), dropped.text
+
+
+def test_a_destroying_cascade_renews_its_fence_as_each_table_goes(two_connections: PostgresDatabase, estate: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A destroying cascade marks nothing dropped before its namespace's own drop, so its fence is what refuses a create
+    under the namespace while it works, and it renews the fence as each table goes: a fence older than a request's lease
+    when the cascade's first table went is renewed with that table, and a create beneath it is still refused (409, code
+    14) while the cascade waits on its second."""
+    from catalog.core.config import get_settings
+
+    monkeypatch.setenv("LANCE_TRASH_GRACE_DAYS", "0")
+    get_settings.cache_clear()
+    rows = {}
+    for name in ("a", "t"):
+        _create_table(estate, f"lance_catalog$open${name}")
+        rows[name] = _object(estate, "table", f"lance_catalog$open${name}").removeprefix("table:")
+    with (
+        psycopg.connect(two_connections.url) as first,
+        psycopg.connect(two_connections.url) as second,
+        psycopg.connect(two_connections.url, autocommit=True) as superuser,
+        ThreadPoolExecutor(max_workers=1) as pool,
+    ):
+        # Each table's row held on a connection of its own, so the cascade stops at the step of whichever goes first.
+        holders = {}
+        for holder, name in ((first, "a"), (second, "t")):
+            holder.execute("SELECT 1 FROM rask.governed_objects WHERE object_uuid = %s FOR UPDATE", (rows[name],))
+            holders[holder.info.backend_pid] = holder
+        dropping = pool.submit(_post, estate, "/v1/namespace/lance_catalog$open/drop", "alice", json={"behavior": "Cascade"})
+        reached = until_blocked_by(two_connections, set(holders))
+        superuser.execute("UPDATE rask.governed_objects SET cascade_fenced_at = cascade_fenced_at - interval '1 hour' WHERE cascade_fence IS NOT NULL")
+        holders.pop(reached).commit()
+        # Its first table gone, the cascade waits on the second one's row.
+        until_blocked_by(two_connections, set(holders))
+        late = _post(estate, "/v1/table/lance_catalog$open$late/create", "alice", content=ROWS, headers={"Content-Type": ARROW_STREAM_MEDIA_TYPE})
+        for holder in holders.values():
+            holder.commit()
+        dropped = dropping.result()
+
+    assert ((late.status_code, late.json().get("code")), dropped.status_code) == ((409, ErrorCode.CONCURRENT_MODIFICATION.value), 200), late.text
+
+
+@pytest.mark.parametrize("detach_unanswered", [False, True], ids=["undone", "table-left-standing"])
+def test_a_namespace_undrop_is_refused_by_a_fence_raised_above_it_while_it_registers_its_tables(
+    two_connections: PostgresDatabase, estate: Any, monkeypatch: pytest.MonkeyPatch, detach_unanswered: bool
+) -> None:
+    """A namespace's undrop asks after the cascade fence once its whole subtree is recorded, its tables included: a
+    cascade above that fences and lists while the undrop registers its tables lists every one of them, and the undrop is
+    refused (409, code 14), each table and namespace back in the trash. An undo whose detach the backend does not answer
+    leaves the subtree standing, restored, and says so; a resend under the caller's key is answered from what the first
+    attempt left rather than run afresh against a subtree no longer in the trash. Either way, once the fence is lowered,
+    the resend under the key is served and the table stands."""
+    from catalog.core.config import get_settings
+    from catalog.services import cascade_fences
+    from catalog.services.tables import registering
+
+    get_settings.cache_clear()
+    estate.ok("/v1/namespace/lance_catalog$open$was/create", "alice", json={})
+    _create_table(estate, "lance_catalog$open$was$t")
+    estate.ok("/v1/namespace/lance_catalog$open$was/drop", "alice", json={"behavior": "Cascade"})
+    above = _object(estate, "namespace", "lance_catalog$open").removeprefix("namespace:")
+    take_back, pending = registering.take_the_location_back, [True]
+
+    async def _fenced_first(database: Any, **kwargs: Any) -> object:
+        # A cascade on `open` fences it as the undrop takes its first table's location back, past the rebuilt namespace.
+        if pending:
+            pending.clear()
+            await cascade_fences.raise_fence(database, above, segments=["lance_catalog", "open"], by="a-cascade-above")
+        return await take_back(database, **kwargs)
+
+    monkeypatch.setattr(registering, "take_the_location_back", _fenced_first)
+    if detach_unanswered:
+        _unanswered_once("deregister_table", "lance_catalog$open$was$t")
+    keyed = {"Idempotency-Key": str(uuid4())}
+    refused = _post(estate, "/management/v1/namespace/lance_catalog$open$was/undrop", "alice", headers=keyed)
+    standing = {
+        name: _post(estate, f"/v1/{kind}/{name}/describe", "alice", json={}).status_code
+        for kind, name in (("namespace", "lance_catalog$open$was"), ("table", "lance_catalog$open$was$t"))
+    }
+    with psycopg.connect(two_connections.url, autocommit=True) as superuser:
+        superuser.execute("UPDATE rask.governed_objects SET cascade_fence = NULL, cascade_fenced_at = NULL WHERE cascade_fence IS NOT NULL")
+    served = _post(estate, "/management/v1/namespace/lance_catalog$open$was/undrop", "alice", headers=keyed).status_code
+    restored = _post(estate, "/v1/table/lance_catalog$open$was$t/describe", "alice", json={}).status_code
+
+    detail = refused.json().get("detail", "")
+    assert (
+        (refused.status_code, refused.json().get("code")),
+        "the undrop was refused" in detail,
+        "stands restored" in detail,
+        standing,
+        served,
+        restored,
+    ) == (
+        (409, ErrorCode.CONCURRENT_MODIFICATION.value),
+        True,
+        detach_unanswered,
+        dict.fromkeys(("lance_catalog$open$was", "lance_catalog$open$was$t"), 200 if detach_unanswered else 404),
+        200,
+        200,
+    ), refused.text

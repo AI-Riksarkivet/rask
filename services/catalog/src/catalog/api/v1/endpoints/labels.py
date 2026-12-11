@@ -6,7 +6,8 @@ every route.
 - **On a table or namespace**, addressed by name as every governed door is and keyed by the object's uuid:
   ``…/labels/describe`` is a metadata read, and the router asks ``can_get_metadata``; ``…/labels/set`` and
   ``…/labels/remove`` change how the object is classified, and the router asks ``can_label``, the owner's act, as
-  arming protection is (`catalog.api.authz`). Each change is announced as an untargeted control event.
+  arming protection is (`catalog.api.authz`). Each change is announced as an untargeted control event, owed in the
+  change's own transaction (ADR 0230 §7), as a definition's is.
 - **On a project**, which the router does not guard, so each door gates itself as the project's other doors do: the
   definitions and the labelled objects are read by a member of the project or the estate admin, and anyone else is
   answered the missing project's 404; a definition is made, evolved and deleted by the project's admin
@@ -18,6 +19,7 @@ A label authorizes nothing: no door reads one to decide whether to answer.
 import logging
 from collections.abc import Sequence
 from typing import Annotated, Final
+from uuid import uuid7
 
 from fastapi import APIRouter, Query
 from lance_namespace import InvalidInputError, LanceNamespace, NamespaceNotFoundError, PermissionDeniedError, TableNotFoundError
@@ -36,11 +38,11 @@ from catalog.schemas import (
     RemoveLabelRequest,
     SetLabelRequest,
 )
-from catalog.services import object_labels
+from catalog.services import events_owed, object_labels
 from catalog.services import projects as project_registry
+from catalog.services.owed_control import CatalogControl, owe_control
 from lakehouse.database import Database
-from lakehouse.events.control_emit import ControlEmitter, emit_control
-from lakehouse.events.control_events import ControlAction
+from lakehouse.events.control_events import CatalogControlEvent, ControlAction
 from lakehouse.governed import fga_ids
 from lakehouse.naming import CONTROL_ID_RE
 
@@ -105,7 +107,7 @@ async def _uuid_now(ns: LanceNamespace, resolver: Resolver, kind: LabelScope, *,
 async def _set(
     ns: LanceNamespace,
     database: Database,
-    control: ControlEmitter,
+    control: CatalogControl,
     *,
     resolver: Resolver,
     token: Caller | None,
@@ -114,15 +116,22 @@ async def _set(
     segments: Sequence[str],
     uuid: str,
 ) -> ObjectLabelsResponse:
-    """Attach ``body``'s label to the object, judged against the definition its project holds, and announce it.
+    """Attach ``body``'s label to the object, judged against the definition its project holds, and announce it in the
+    attach's transaction, so the label and its announcement commit together or not at all.
 
     The object's end deletes its labels with its row. A table's row is held for the write, and a rename or a drop to the
     trash keeps it, so a table's label is never one nothing ends. A namespace's attach may write its row after its end
     deleted it, so the name is resolved again after the write, and where it no longer holds this namespace the label is
-    taken back and the caller answered as for any namespace that is gone.
+    taken back with its announcement, which no one has published yet: the door publishes it only after that read, and the
+    relay only past its grace. Where the relay published it all the same, the take-back is announced too.
     """
     project = await _project_of(resolver, segments)
     canonical = fga_ids.canonical_object_id(list(segments))
+    labelled, unlabelled = _LABELLED[kind]
+    # Named before the transaction opens, since naming reads the store; the value the definition judges is set inside it.
+    announced = await control.named(
+        CatalogControlEvent(action=labelled, object_type=kind, object_id=_object(kind, uuid), object_name=canonical, actor=actor_of(token))
+    )
     async with database.writing() as session:
         defined, value = await object_labels.set_label(
             session,
@@ -134,25 +143,22 @@ async def _set(
             value=body.value,
             actor=actor_of(token),
         )
+        owed = await control.owe(session, announced.model_copy(update={"extra": {"label": defined.name, **({"value": value} if value is not None else {})}}))
     if kind == "namespace" and await _uuid_now(ns, resolver, kind, segments=segments) != uuid:
+        taken_back = announced.model_copy(update={"action": unlabelled, "event_id": uuid7().hex, "extra": {"label": defined.name}})
         async with database.writing() as session:
             await object_labels.take_back(session, object_uuid=uuid, definition_uuid=defined.uuid)
+            published = owed is not None and not await events_owed.withdraw(session, owed.event_id)
+            undone = await control.owe(session, taken_back) if published else None
+        await control.send(undone)
         raise TableNotFoundError(f"namespace not found: {canonical}")
-    await emit_control(
-        control,
-        action=_LABELLED[kind][0],
-        object_type=kind,
-        object_id=_object(kind, uuid),
-        object_name=canonical,
-        actor=actor_of(token),
-        extra={"label": defined.name, **({"value": value} if value is not None else {})},
-    )
+    await control.send(owed)
     return await _describe(database, resolver, kind=kind, segments=segments, uuid=uuid)
 
 
 async def _remove(
     database: Database,
-    control: ControlEmitter,
+    control: CatalogControl,
     *,
     resolver: Resolver,
     token: Caller | None,
@@ -161,21 +167,19 @@ async def _remove(
     segments: Sequence[str],
     uuid: str,
 ) -> ObjectLabelsResponse:
-    """Remove ``body``'s label from the object (idempotent), and announce a removal that took a label off."""
+    """Remove ``body``'s label from the object (idempotent), announcing a removal that took a label off in its own
+    transaction."""
     canonical = fga_ids.canonical_object_id(list(segments))
     project = await _project_of(resolver, segments)
+    announced = await control.named(
+        CatalogControlEvent(
+            action=_LABELLED[kind][1], object_type=kind, object_id=_object(kind, uuid), object_name=canonical, actor=actor_of(token), extra={"label": body.name}
+        )
+    )
     async with database.writing() as session:
         removed = await object_labels.detach(session, project=project, object_uuid=uuid, name=body.name)
-    if removed:
-        await emit_control(
-            control,
-            action=_LABELLED[kind][1],
-            object_type=kind,
-            object_id=_object(kind, uuid),
-            object_name=canonical,
-            actor=actor_of(token),
-            extra={"label": body.name},
-        )
+        owed = await control.owe(session, announced) if removed else None
+    await control.send(owed)
     return await _describe(database, resolver, kind=kind, segments=segments, uuid=uuid)
 
 
@@ -319,16 +323,20 @@ async def define_label(
     )
     async with database.writing() as session:
         defined, changed = await object_labels.define(session, asked)
-    if not changed:
-        return defined
-    await emit_control(
-        control,
-        action="label_defined",
-        object_type="label",
-        object_id=object_labels.label_object(defined.uuid),
-        actor=actor_of(context.token),
-        extra={"project": project, "name": defined.name},
-    )
+        owed = (
+            await owe_control(
+                control,
+                session,
+                action="label_defined",
+                object_type="label",
+                object_id=object_labels.label_object(defined.uuid),
+                actor=actor_of(context.token),
+                extra={"project": project, "name": defined.name},
+            )
+            if changed
+            else None
+        )
+    await control.send(owed)
     return defined
 
 
@@ -349,14 +357,16 @@ async def delete_label_definition(
     ended = [key for key, held_as in carrying if await resolver.namespace_uuid(parse_identifier(held_as)) != key]
     async with database.writing() as session:
         deleted = await object_labels.delete_definition(session, project, name=label, ended=ended)
-    await emit_control(
-        control,
-        action="label_deleted",
-        object_type="label",
-        object_id=object_labels.label_object(deleted.uuid),
-        actor=actor_of(context.token),
-        extra={"project": project, "name": deleted.name},
-    )
+        owed = await owe_control(
+            control,
+            session,
+            action="label_deleted",
+            object_type="label",
+            object_id=object_labels.label_object(deleted.uuid),
+            actor=actor_of(context.token),
+            extra={"project": project, "name": deleted.name},
+        )
+    await control.send(owed)
     return deleted
 
 

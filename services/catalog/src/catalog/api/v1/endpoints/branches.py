@@ -7,13 +7,14 @@ operations.
 
 import logging
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any
 
 from fastapi import APIRouter
 from fastapi.concurrency import run_in_threadpool
 from lance_namespace import (
+    ConcurrentModificationError,
     CreateTableBranchRequest,
     CreateTableBranchResponse,
     DeleteTableBranchRequest,
@@ -24,6 +25,7 @@ from lance_namespace import (
 )
 from pydantic import BaseModel, ConfigDict
 
+from catalog.api.announcing import AnnouncerDep
 from catalog.api.authz import door_gates
 from catalog.api.authz.context import AuthzContextDep
 from catalog.api.authz.rungs import SKIP_RECOVERY_WINDOW_RELATION
@@ -34,11 +36,12 @@ from catalog.api.security import Caller, CurrentToken, actor_of, record_actor_of
 from catalog.core.config import Settings
 from catalog.core.identifiers import parse_identifier, reconcile_body_id
 from catalog.services import erasure_release, trash_doors, warehouses
+from catalog.services.announcement_intents import Announcement, ControlMessage, RefAt
 from catalog.services.owed_control import CatalogControl
 from catalog.services.table_claims import DoorTable
 from catalog.services.tables import hidden_branches, refs, versions
 from lakehouse.database import Database
-from lakehouse.events.control_emit import ControlEmitter, emit_control
+from lakehouse.events.control_events import CatalogControlEvent, ControlAction
 from lakehouse.governed import fga_ids
 from lakehouse.process.supervision import is_fault
 from lakehouse.storage.options import StorageOptions
@@ -71,7 +74,7 @@ async def create_table_branch(
     body: CreateTableBranchRequest,
     table: DoorTableDep,
     so: StorageOptionsDep,
-    control: ControlEmitterDep,
+    announcer: AnnouncerDep,
     token: CurrentToken = None,
 ) -> CreateTableBranchResponse:
     """Create a branch from main (or a source branch/version) — wraps pylance ``create_branch``.
@@ -84,22 +87,19 @@ async def create_table_branch(
     """
     segments = parse_identifier(id)
     body.id = reconcile_body_id(segments, body.id)
-    response = await run_in_threadpool(refs.create_branch, table, so, body)
-    # AFTER the data-plane call, never before — the rule `namespaces.py` states: a change that did not
-    # happen is never announced, so a refused create emits nothing.
-    await emit_control(
-        control,
-        action="table_branch_created",
-        object_type="table",
-        object_id=fga_ids.table_object(table.resolved.require_uuid()),
-        object_name=fga_ids.canonical_object_id(segments),
-        actor=actor_of(token),
-        # `name`, not `branch` — that is the field `CreateTableBranchRequest` declares. "Branched from
-        # what" is the question a consumer asks next, and it is answered from the DATASET rather than
-        # from the request: a branch taken from main sends no `from_version` and records main's current
-        # version, so announcing the request answered `null` for the case that happens most.
-        extra={"branch": body.name, **await run_in_threadpool(_recorded_parent, table, so, body)},
-    )
+    # FILED BEFORE THE CHANGE (ADR 0205), landed once the branch stands, written since (`RefAt`). The filed event names
+    # the branch alone; the door sends it with the parent the dataset recorded, under the same id.
+    written = RefAt(location=table.location, ref="branch", name=body.name, since=datetime.now(UTC))
+    created = _branch_event(table, written, segments=segments, token=token, action="table_branch_created", extra={"branch": body.name})
+    async with announcer.announcing(door="create_table_branch", target=fga_ids.table_object(table.resolved.require_uuid()), announcements=[created]) as filing:
+        async with filing.changing():
+            response = await run_in_threadpool(refs.create_branch, table, so, body)
+        # `name`, not `branch` — that is the field `CreateTableBranchRequest` declares. "Branched from what" is the
+        # question a consumer asks next, and it is answered from the DATASET rather than from the request: a branch
+        # taken from main sends no `from_version` and records main's current version, so announcing the request
+        # answered `null` for the case that happens most.
+        recorded = await run_in_threadpool(_recorded_parent, table, so, body)
+        await filing.send(_with_extra(created, {"branch": body.name, **recorded}))
     return response
 
 
@@ -147,6 +147,7 @@ async def delete_table_branch(
     table: DoorTableDep,
     so: StorageOptionsDep,
     control: ControlEmitterDep,
+    announcer: AnnouncerDep,
     settings: SettingsDep,
     database: DatabaseDep,
     clock: ClockDep,
@@ -188,12 +189,32 @@ async def delete_table_branch(
             label=fga_ids.canonical_object_id(segments),
         )
     hiding = None if purge else await _hiding(settings, database, control, table=table, segments=segments, token=token, now=clock())
-    try:
-        removed = await run_in_threadpool(partial(refs.delete_branch, table, so, body, hiding=hiding))
-    except (refs.BranchDeleteStoppedError, refs.BranchHideStoppedError, refs.BranchHideRefusedError) as stopped:
-        await _announce_removed(control, table, segments, token=token, removed=stopped.removed)
-        raise
-    await _announce_removed(control, table, segments, token=token, removed=removed)
+    # A DESTROYING DELETE FILES each branch it removes before removing it (ADR 0205), landed once that incarnation is
+    # gone (`RefAt`), and is refused, nothing removed, where the branches it would remove are no longer those filed. A
+    # hiding delete files nothing: each branch it hides is announced with the step that hid it, in that step's own
+    # transaction.
+    doomed = await run_in_threadpool(refs.branches_a_delete_removes, table, so, body.name) if hiding is None else {}
+    removing = {
+        name: _branch_event(
+            table,
+            RefAt(location=table.location, ref="branch", name=name, gone=True, identifier=identifier),
+            segments=segments,
+            token=token,
+            action="table_branch_deleted",
+            extra={"branch": name, **({versions.BRANCH_IDENTIFIER_KEY: identifier} if identifier is not None else {})},
+        )
+        for name, identifier in doomed.items()
+    }
+    target = fga_ids.table_object(table.resolved.require_uuid())
+    async with announcer.announcing(door="delete_table_branch", target=target, announcements=list(removing.values())) as filing, filing.changing():
+        try:
+            removed = await run_in_threadpool(partial(refs.delete_branch, table, so, body, hiding=hiding, expected=doomed if hiding is None else None))
+        except (refs.BranchDeleteStoppedError, refs.BranchHideStoppedError, refs.BranchHideRefusedError) as stopped:
+            for branch in (each for each in stopped.removed if not each.announced):
+                await filing.send(removing[branch.name])
+            raise
+        for branch in (each for each in removed if not each.announced):
+            await filing.send(removing[branch.name])
     return DeleteTableBranchResponse()
 
 
@@ -205,12 +226,15 @@ async def _telling(control: CatalogControl, segments: list[str], *, table_uuid: 
 async def _hiding(
     settings: Settings, database: Database, control: CatalogControl, *, table: DoorTable, segments: list[str], token: Caller | None, now: datetime
 ) -> Callable[[], hidden_branches.Hiding | None] | None:
-    """How a recoverable delete of the table's branches decides, or ``None`` where every delete destroys: the table's
-    warehouse keeps nothing, hiding is switched off (``LANCE_BRANCH_TRASH_ENABLED``), or no uuid identifies the table.
-    The decision is asked inside the delete's hold: a deadline to hide until, or ``None`` while an erasure of the table
-    is in flight, whose job and verification judge only the refs that stand."""
+    """How a recoverable delete of the table's branches decides, or ``None`` where the delete destroys: the table's
+    warehouse keeps nothing, hiding is switched off (``LANCE_BRANCH_TRASH_ENABLED``), no uuid identifies the table, or an
+    erasure of the table is in flight, whose job and verification judge only the refs that stand. The decision is asked
+    again inside the delete's hold, and refuses the delete where an erasure began since: the door filed nothing for a
+    branch it means to hide, so it must not destroy one."""
     table_uuid = table.resolved.uuid
     if table_uuid is None or not settings.branch_trash_enabled:
+        return None
+    if await run_in_threadpool(erasure_release.erasure_in_flight, database, table_uuid):
         return None
     async with database.reading() as session:
         days = await warehouses.grace_days_under(session, segments, estate=settings.trash_grace_days)
@@ -221,26 +245,34 @@ async def _hiding(
 
     def decide() -> hidden_branches.Hiding | None:
         if erasure_release.erasure_in_flight(database, table_uuid):
-            return None
+            raise ConcurrentModificationError("an erasure of the table began while its branch was being deleted; nothing was deleted, retry")
         return hidden_branches.Hiding(dropped_by=by, dropped_at=now, expires_at=now + timedelta(days=days), telling=telling)
 
     return decide
 
 
-async def _announce_removed(control: ControlEmitter, table: DoorTable, segments: list[str], *, token: Caller | None, removed: list[refs.RemovedBranch]) -> None:
-    """One ``table_branch_deleted`` per branch destroyed, AFTER its delete: each names the incarnation it was, which the
-    name alone does not, since it also names whatever branch is created under it next. A branch hidden was announced
-    with its hide."""
-    for branch in (each for each in removed if not each.announced):
-        await emit_control(
-            control,
-            action="table_branch_deleted",
-            object_type="table",
-            object_id=fga_ids.table_object(table.resolved.require_uuid()),
-            object_name=fga_ids.canonical_object_id(segments),
-            actor=actor_of(token),
-            extra={"branch": branch.name, **({versions.BRANCH_IDENTIFIER_KEY: branch.identifier} if branch.identifier is not None else {})},
-        )
+def _branch_event(
+    table: DoorTable, evidence: RefAt, *, segments: list[str], token: Caller | None, action: ControlAction, extra: dict[str, Any]
+) -> Announcement:
+    """A branch's control event as its door files it, before the change: untargeted, naming the table and the branch
+    (with the incarnation it is, where the name alone names whatever branch is created under it next, [[LH-413]])."""
+    event = CatalogControlEvent(
+        action=action,
+        object_type="table",
+        object_id=fga_ids.table_object(table.resolved.require_uuid()),
+        object_name=fga_ids.canonical_object_id(segments),
+        actor=actor_of(token),
+        extra=extra,
+    )
+    return Announcement(evidence=evidence, message=ControlMessage(event=event))
+
+
+def _with_extra(announcement: Announcement, extra: dict[str, Any]) -> Announcement:
+    """``announcement`` with its event's ``extra`` as the door learned it making the change, under the id it filed."""
+    message = announcement.message
+    if not isinstance(message, ControlMessage):
+        return announcement
+    return announcement.model_copy(update={"message": ControlMessage(event=message.event.model_copy(update={"extra": extra}))})
 
 
 class RestoreTableBranchRequest(BaseModel):

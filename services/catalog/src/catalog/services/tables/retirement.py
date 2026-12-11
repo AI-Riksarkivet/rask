@@ -49,10 +49,12 @@ STEP_MARGIN: Final = timedelta(minutes=1)
 STEP_HELD: Final = request_lease.LEASE - STEP_MARGIN
 
 
-def past_its_lease(name: str) -> ConcurrentModificationError:
+def past_its_lease(name: str) -> request_lease.LeftToTheCatalogError:
     """What a drop answers once it has run its step's lease out before its detach: the mark stands, so the drop
     happened, and the catalog detaches the object."""
-    return ConcurrentModificationError(f"the drop of {name} is marked and this request ran past its lease before detaching it; the catalog completes the drop")
+    return request_lease.LeftToTheCatalogError(
+        f"the drop of {name} is marked and this request ran past its lease before detaching it; the catalog completes the drop"
+    )
 
 
 def _lost_turn(holder: str) -> ConcurrentModificationError:

@@ -28,13 +28,14 @@ from collections.abc import Callable, Iterator
 from typing import Any
 
 import lance
+import psycopg
 import pyarrow as pa
 import pytest
 from fastapi.concurrency import run_in_threadpool
 from fastapi.testclient import TestClient
 from lance_namespace import ErrorCode, ServiceUnavailableError
 
-from catalog.api import name_steps, owed_steps
+from catalog.api import events_relay, name_steps, owed_steps
 from catalog.api.ticks import Tick
 from catalog.core import native
 from catalog.core.config import get_settings
@@ -519,9 +520,12 @@ def test_a_namespace_create_killed_between_its_two_writes_leaves_no_namespace_wi
     assert len(estate.store.naming([standing]).get(standing, set())) == 3, estate.store.naming([standing])
 
 
-def test_a_namespace_whose_create_answer_was_lost_keeps_its_grants(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_namespace_whose_create_answer_was_lost_is_ended_by_the_catalog(estate: _Estate, catalog_database: PostgresDatabase) -> None:
     """The backend records the namespace and its answer never arrives: the door fails, and the namespace it cannot
-    disown keeps its owner and its ``parent`` edge, so its creator and its project's admin reach it."""
+    disown keeps its owner and its ``parent`` edge, so its creator and its project's admin reach it. Once the request's
+    lease has passed, the catalog's relay of events owed finds the namespace standing under the uuid the door minted and
+    names it its parent's child, the edge the door never reached. This estate announces no control event, so the filing
+    the relay judges is one the lane's switch does not decide, and it is deleted once judged, published by nobody."""
     namespace = f"{estate.namespace}$cleaned"
     call = native.call
 
@@ -535,9 +539,16 @@ def test_a_namespace_whose_create_answer_was_lost_keeps_its_grants(estate: _Esta
         losing.setattr(native, "call", _answer_lost)
         failed = estate.catalog.post(f"/v1/namespace/{namespace}/create", json={})
     assert failed.status_code == 503, failed.text
-
     described = estate.catalog.post(f"/v1/namespace/{namespace}/describe", json={})
-
     assert described.status_code == 200, described.text
     standing = f"namespace:{described.json()['properties'][UUID_PROPERTY]}"
-    assert {held[1] for held in estate.store.naming([standing]).get(standing, set())} == {"owner", "parent"}
+    left = {held[1] for held in estate.store.naming([standing]).get(standing, set())}
+
+    with psycopg.connect(catalog_database.url, autocommit=True) as superuser:
+        superuser.execute("UPDATE rask.events_owed SET owed_at = owed_at - %s WHERE state = 'intended'", (2 * LEASE,))
+        assert estate.catalog.portal is not None
+        estate.catalog.portal.call(events_relay.tick, Tick(app_of(estate.catalog), get_settings()))
+        rows = superuser.execute("SELECT count(*) FROM rask.events_owed").fetchone()
+
+    ended = {held[1] for held in estate.store.naming([standing]).get(standing, set())}
+    assert (left, ended, rows) == ({"owner", "parent"}, {"owner", "parent", "child"}, (0,))

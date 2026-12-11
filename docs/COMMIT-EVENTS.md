@@ -343,27 +343,54 @@ Context or the `rask.*` transaction properties of its commit is the announcement
   the estate's operator (LH-550). A table registered over a dataset written elsewhere is
   looked at from its register on (LH-550): the versions it held then were committed past the catalog, so none is
   announced, whatever author it names, and the register's own `register_table` event is the one the feed carries.
-- A table's lifecycle markers (a declare, a register, a rename, a drop, a deregister, an undrop) and the control
-  events the doors that change grants, roles, projects and principals send are filed before their change, as rows of
-  the events the catalog owes written `intended` in a transaction that commits before the change
+- A table's lifecycle markers (a declare, a register, a rename, a drop, a deregister, an undrop), a namespace's create,
+  drop and undrop, a table's create (`table_created`), a tag's create, move and delete, a branch's create and a delete
+  that destroys it, each tag an erasure's verification drops, each ref an erasure release's tick deletes or recreates, a
+  deregister of a table no uuid identifies, and the control
+  events the doors that change grants, roles, projects and principals send are filed before their change, as rows of the
+  events the catalog owes written `intended` in a transaction that commits before the change
   ([ADR 0205](adr/0205-a-changes-announcements-are-filed-before-it-and-a-failed-doors-are-finished.md), ADR 0230 §7).
   The door marks each owed and publishes it once its change is made; a door whose change is itself a row (an
-  offboarding, a role's end, a project's create or delete, a warehouse's delete) marks it owed in that change's own
-  transaction. A door that fails after its change has them sent by the catalog's relay of events owed within about
+  offboarding, a role's end, a project's create or delete, a warehouse's delete, a protection, a data contract, a
+  maintenance policy, a label's definition, attachment or removal) owes it in that change's own transaction. A
+  namespace create that stopped once its namespace stood is ended by the relay before it is told: the namespace is
+  named its parent's child, the edge the door had not written. A table's create is judged landed once its name resolves
+  to the uuid the create declared it under and the table's first version carries the create's own attempt
+  (`rask.create_attempt`), so a create that stopped before it wrote a table someone else then wrote is told by nobody;
+  a tag's or a branch's change once the table's own refs at its location show it (`_refs/tags`, `_refs/branches`,
+  [branch_tag.md](../lance_docs/lance/format/table/branch_tag.md)): a create once a ref of that name was created since
+  the door filed (a tag's `createdAt`, a branch's `createAt`), a tag's move once it names the version asked for and was
+  updated since (`updatedAt`), a delete once no ref of that name and incarnation stands (a tag's `createdAt`, a
+  branch's identifier), so another request moving the tag, or creating the name again, inside the lease leaves the
+  door's change landed; a table no uuid identifies once its name leads to its location no more and no row holds it. A
+  table gone from the store is a definite answer: a ref's delete there landed, and a ref's create or move is told by
+  nobody; a create whose table's first version cleanup has removed is told by nobody too, since whose attempt wrote it
+  can no longer be shown and a create told twice is worse than one told never. A store that does not answer leaves the
+  filing for the next judgement (a door judging an earlier filing answers 503). A door refused before its change
+  withdraws its filing. With the control lane off (`LANCE_CONTROL_EMIT_ENABLED=false`) the
+  doors file the same rows and the relay judges them all the same, so what it ends (a namespace's `child` edge) never
+  waits on the lane's switch; it publishes none of them. A door that fails after its change has them sent by the catalog's relay of events owed within about
   15 minutes, once the store shows the change landed: a filing is judged only once its lease has passed (15 minutes,
   `announcement_intents.LEASE`, the catalog's request lease `request_lease.LEASE`), on the relay's next tick, as the events the door built:
   a marker's run id and a control event's `event_id` are the ones the door would have sent, so a copy that did go out
   lands one row; the namespace and warehouse cascades file theirs the same way. A filing whose change did not land is
-  deleted unsent. A drop's or a deregister's announcement is sent once the table is registered under no name, and the store
+  deleted unsent. A filing whose table's location the store does not answer at (its bucket deleted, a scope revoked)
+  stands, judged again on each tick, and the relay judges the filings after it. A drop's or a deregister's announcement is sent once the table is registered under no name, and the store
   cannot tell who retired it: when such a door died and another request then deregistered or destroyed the same table,
-  both announcements go out, under different ids, and the dead door's names its own verb. A follower that must not miss
+  both announcements go out, under different ids, and the dead door's names its own verb. A ref's delete is the same: a
+  dead door's tag or branch delete is announced when another request deleted that ref since. A follower that must not miss
   a table coming or going still reads `ListTables` and `DescribeTable` as the truth, and the marker as its cue.
 - Every control event on `catalog.control.v1` the catalog sends, every lifecycle marker a door files and every write's
   announcement is a row it owes the bus
   ([ADR 0230](adr/0230-the-catalogs-governance-records-live-in-postgres.md) §7): written in the transaction of the
   change it announces where that change is a row of the catalog's database (a principal's offboarding, a role, a data
-  contract, a maintenance policy, a project, a warehouse), right after the change otherwise, and published by its door
-  once that transaction commits. A change that rolled back announces nothing. The catalog's relay
+  contract, a maintenance policy, a protection, a label, a project, a warehouse, an erasure release's schedule, a branch
+  a delete hides), or filed before the change as above. No producer in the catalog writes one after its change: an
+  erasure release's tick, once it recorded the release's plan, files the event of each ref it is about to delete or
+  recreate, under the door `release_erasure_pins`, and a tick that stops after a ref moved has it told by the relay
+  (the release itself is recorded step by step and finished by the next tick, which files the same changes under the
+  same ids). Each is published by its writer once its
+  transaction commits. A change that rolled back announces nothing. The catalog's relay
   (`catalog.eventsRelay.periodSeconds`, 10 s by default) publishes what the bus did not take, in the order the rows were
   written, under each event's `event_id` as the message id, so a copy sent twice inside the stream's two-minute duplicate
   window is stored once, and a reader keys on `event_id` beyond it. A row the bus can never take (past its size, or not

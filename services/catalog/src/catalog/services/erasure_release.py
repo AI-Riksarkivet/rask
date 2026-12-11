@@ -44,7 +44,7 @@ from datetime import datetime
 from functools import partial
 from typing import Any, Final, Literal, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SkipValidation
 from sqlalchemy import ColumnElement, delete, exists, func, literal, or_, update
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -54,9 +54,8 @@ from catalog.core.rows import ErasureReleaseRow as Row
 from catalog.core.version_retention import recorded_branch
 from catalog.services.erasure import Pin
 from catalog.services.request_lease import LEASE
+from catalog.services.tables.versions import identifier_of, tag_incarnation
 from lakehouse.database import Database
-from lakehouse.records.history_fences import HistoryFencedError, HistoryWork, TableHistory
-from lakehouse.storage.options import StorageOptions
 
 
 log = logging.getLogger(__name__)
@@ -107,20 +106,9 @@ class ReleaseRecord(BaseModel):
     claimed_by: str | None = None
     claimed_since: datetime | None = None
 
-    def change(self, action: RefAction, extra: dict[str, Any]) -> RefChange:
-        """The event-to-be of one ref this release changed on its table."""
-        return RefChange(action=action, table=self.table, table_uuid=self.table_uuid, location=self.location, extra=extra)
-
-
-class RefChange(BaseModel):
-    """One ref the release changed, for the untargeted ref-plane event the matching door would emit."""
-
-    action: RefAction
-    #: The release's table, as it was named when the release was scheduled; the tick names it as it is named now.
-    table: str
-    table_uuid: str
-    location: str
-    extra: dict[str, Any]
+    def change(self, action: RefAction, extra: dict[str, Any], *, incarnation: str | None = None) -> RefChange:
+        """The event-to-be of one ref this release changes on its table."""
+        return RefChange(action=action, table=self.table, table_uuid=self.table_uuid, location=self.location, extra=extra, incarnation=incarnation)
 
 
 class _Dataset(Protocol):
@@ -133,6 +121,35 @@ class _Dataset(Protocol):
     @property
     def tags(self) -> Any: ...
     def create_branch(self, branch: str, reference: Any = None, storage_options: Any = None, **kwargs: Any) -> Any: ...
+
+
+class RefChange(BaseModel):
+    """One ref the release changes, for the untargeted ref-plane event the matching door would emit."""
+
+    action: RefAction
+    #: The release's table, as it was named when the release was scheduled; the tick names it as it is named now.
+    table: str
+    table_uuid: str
+    location: str
+    extra: dict[str, Any]
+    #: The incarnation a deleted ref was (a tag's ``created_at``, a branch's ``branch_identifier``): what its deletion's
+    #: announcement is judged by, so a ref created again under the name since leaves the deletion landed.
+    incarnation: str | None = None
+
+    @property
+    def ref(self) -> str:
+        """The tag or branch it changes."""
+        return str(self.extra["tag"] if self.action == "table_tag_deleted" else self.extra["branch"])
+
+
+class Prepared(BaseModel):
+    """A release a tick holds, its plan recorded and its table open: what it is about to change."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    claimed: ReleaseRecord
+    dataset: SkipValidation[_Dataset]
+    token: str
 
 
 def new_release(
@@ -243,74 +260,89 @@ async def due(session: AsyncSession, *, now: datetime, limit: int = BATCH) -> li
     return [_record(row) for row in found.all()]
 
 
-def release_due(
-    database: Database, control_root: str, storage_options: StorageOptions, *, now: datetime, open_location: Callable[[str], _Dataset]
-) -> list[RefChange]:
-    """Release every release :func:`due` answers; the refs it changed. BLOCKING IO.
-
-    One release failing records its error, hands its claim back and leaves the others to run. One a reclaim of its table
-    holds off ([[LH-308]]) is left unclaimed for a later tick, and one another tick took first is left to it.
-
-    Raises:
-        ServiceUnavailableError: The catalog's database did not answer the read of what is due.
-    """
-    changes: list[RefChange] = []
-    for record in database.read_blocking(partial(due, now=now)):
-        token = uuid.uuid4().hex
-        try:
-            changes += _release(database, record, control_root=control_root, storage_options=storage_options, token=token, open_location=open_location)
-        except _Lost:
-            log.info("erasure_release_claimed_elsewhere", extra={"release": record.release_id})
-        except HistoryFencedError as exc:
-            log.info("erasure_release_waits_for_a_reclaim", extra={"release": record.release_id, "table": record.table, "reason": str(exc)})
-        except Exception as exc:  # noqa: BLE001 — one release's failure must not hold up the others
-            log.warning("erasure_release_failed", extra={"release": record.release_id, "table": record.table, "error": str(exc)})
-            _hand_back(database, record.release_id, token=token, error=str(exc))
-    return changes
-
-
-class _Lost(Exception):
+class ReleaseLostError(Exception):
     """Another tick holds the release, or finished it."""
 
 
-def _release(
-    database: Database,
-    record: ReleaseRecord,
-    *,
-    control_root: str,
-    storage_options: StorageOptions,
-    token: str,
-    open_location: Callable[[str], _Dataset],
-) -> list[RefChange]:
-    # [[LH-308]] Held before the release is claimed, so a tick a reclaim holds off leaves it as it was: a branch is
-    # recreated at the version the release recorded, which a reclaim reading the refs before it would delete. Held as a
-    # branch create ([[LH-413]]), so no create through the door lands a name nesting with one this recreates.
-    history = TableHistory(control_root=control_root, storage_options=storage_options, table_uuid=record.table_uuid)
-    with history.held(HistoryWork.BRANCH):
-        # Planned from the row the claim returns, not the one the due read found: another tick may have extended the plan
-        # and handed the release back since, and a plan from the earlier read would leave what it added deleted.
-        held = database.write_blocking(partial(_take_over, release_id=record.release_id, token=token))
-        if held is None:
-            raise _Lost
-        dataset = open_location(held.location)
-        tags, plan = _plan(dataset, held) if held.phase != "recreating" else (held.tags, held.plan)
-        claimed = _claimed(held, tags=tags, plan=plan)
-        if not database.write_blocking(partial(_record_plan, claimed=claimed, token=token)):
-            raise _Lost
-        changes: list[RefChange] = []
-        if claimed.phase == "deleting":
-            changes += _delete(dataset, claimed)
-            claimed = claimed.model_copy(update={"phase": "recreating"})
-            if not database.write_blocking(partial(_advance, release_id=record.release_id, phase="recreating", token=token)):
-                raise _Lost
-        changes += _recreate(dataset, claimed)
-    if not database.write_blocking(partial(_finish, release_id=record.release_id, token=token)):
-        raise _Lost
+def prepare(database: Database, record: ReleaseRecord, *, token: str, open_location: Callable[[str], _Dataset]) -> Prepared:
+    """Take the release ``record`` over for the tick ``token`` and record its plan, before any ref changes. BLOCKING IO.
+
+    Planned from the row the claim returns, not the one the due read found: another tick may have extended the plan and
+    handed the release back since, and a plan from the earlier read would leave what it added deleted. Run while the
+    table's history is held for a branch create ([[LH-308]], [[LH-413]]): a branch is recreated at the version the
+    release recorded, which a reclaim reading the refs before it would delete.
+
+    Raises:
+        ReleaseLostError: Another tick holds the release, or finished it.
+        ServiceUnavailableError: The catalog's database did not answer.
+    """
+    held = database.write_blocking(partial(_take_over, release_id=record.release_id, token=token))
+    if held is None:
+        raise ReleaseLostError
+    dataset = open_location(held.location)
+    tags, plan = _plan(dataset, held) if held.phase != "recreating" else (held.tags, held.plan)
+    claimed = _claimed(held, tags=tags, plan=plan)
+    if not database.write_blocking(partial(_record_plan, claimed=claimed, token=token)):
+        raise ReleaseLostError
+    return Prepared(claimed=claimed, dataset=dataset, token=token)
+
+
+def coming(prepared: Prepared) -> list[RefChange]:
+    """Each ref :func:`perform` changes as the table stands now, each deletion with the incarnation it removes: what the
+    tick files before the refs move. BLOCKING IO."""
+    record, dataset = prepared.claimed, prepared.dataset
+    changes: list[RefChange] = []
+    present = dict(dataset.branches.list() or {})
+    if record.phase == "deleting":
+        listed = dataset.tags.list() or {}
+        changes += [
+            record.change("table_tag_deleted", {"tag": tag, "release_id": record.release_id}, incarnation=tag_incarnation(listed[tag]))
+            for tag in record.tags
+            if tag in listed
+        ]
+        changes += [
+            record.change("table_branch_deleted", {"branch": step.branch, "release_id": record.release_id}, incarnation=identifier_of(present[step.branch]))
+            for step in reversed(record.plan)
+            if step.branch in present
+        ]
+        present = {}
+    changes += [_recreated(record, step) for step in record.plan if step.branch not in present]
+    return changes
+
+
+def perform(database: Database, prepared: Prepared) -> list[RefChange]:
+    """Delete and recreate what ``prepared`` planned, the release moved to its recreates between; the refs it changed.
+    BLOCKING IO.
+
+    Raises:
+        ReleaseLostError: Another tick took the release over since.
+        ServiceUnavailableError: The catalog's database did not answer.
+    """
+    claimed, dataset = prepared.claimed, prepared.dataset
+    changes: list[RefChange] = []
+    if claimed.phase == "deleting":
+        changes += _delete(dataset, claimed)
+        claimed = claimed.model_copy(update={"phase": "recreating"})
+        if not database.write_blocking(partial(_advance, release_id=claimed.release_id, phase="recreating", token=prepared.token)):
+            raise ReleaseLostError
+    changes += _recreate(dataset, claimed)
+    return changes
+
+
+def finish(database: Database, prepared: Prepared) -> None:
+    """End the release ``prepared`` names, its refs released. BLOCKING IO.
+
+    Raises:
+        ReleaseLostError: Another tick took the release over since.
+        ServiceUnavailableError: The catalog's database did not answer.
+    """
+    claimed = prepared.claimed
+    if not database.write_blocking(partial(_finish, release_id=claimed.release_id, token=prepared.token)):
+        raise ReleaseLostError
     log.info(
         "erasure_release_done",
-        extra={"release": record.release_id, "table": record.table, "tags": claimed.tags, "branches": [step.branch for step in claimed.plan]},
+        extra={"release": claimed.release_id, "table": claimed.table, "tags": claimed.tags, "branches": [step.branch for step in claimed.plan]},
     )
-    return changes
 
 
 def _plan(dataset: _Dataset, record: ReleaseRecord) -> tuple[list[str], list[Recreate]]:
@@ -408,7 +440,7 @@ async def _handed_back(session: AsyncSession, *, release_id: str, token: str, er
     )
 
 
-def _hand_back(database: Database, release_id: str, *, token: str, error: str) -> None:
+def hand_back(database: Database, release_id: str, *, token: str, error: str) -> None:
     """Record why a tick failed and end its claim, so the next tick resumes rather than waiting the lease out; a release
     another tick holds is left to it."""
     try:
@@ -424,12 +456,16 @@ def _delete(dataset: _Dataset, record: ReleaseRecord) -> list[RefChange]:
     for tag in record.tags:
         if tag in listed:
             dataset.tags.delete(tag)
-            changes.append(record.change("table_tag_deleted", {"tag": tag, "release_id": record.release_id}))
+            changes.append(record.change("table_tag_deleted", {"tag": tag, "release_id": record.release_id}, incarnation=tag_incarnation(listed[tag])))
     branches = dataset.branches.list() or {}
     for step in reversed(record.plan):
         if step.branch in branches:
             dataset.branches.delete(step.branch)
-            changes.append(record.change("table_branch_deleted", {"branch": step.branch, "release_id": record.release_id}))
+            changes.append(
+                record.change(
+                    "table_branch_deleted", {"branch": step.branch, "release_id": record.release_id}, incarnation=identifier_of(branches[step.branch])
+                )
+            )
     return changes
 
 
@@ -442,6 +478,10 @@ def _recreate(dataset: _Dataset, record: ReleaseRecord) -> list[RefChange]:
             continue
         dataset.create_branch(step.branch, reference=(step.parent, step.version))
         present.add(step.branch)
-        extra = {"branch": step.branch, "parent_branch": step.parent, "parent_version": step.version, "release_id": record.release_id}
-        changes.append(record.change("table_branch_created", extra))
+        changes.append(_recreated(record, step))
     return changes
+
+
+def _recreated(record: ReleaseRecord, step: Recreate) -> RefChange:
+    extra = {"branch": step.branch, "parent_branch": step.parent, "parent_version": step.version, "release_id": record.release_id}
+    return record.change("table_branch_created", extra)

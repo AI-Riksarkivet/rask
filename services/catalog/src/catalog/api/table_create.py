@@ -38,7 +38,7 @@ import json
 import logging
 from collections.abc import Callable, Mapping
 from functools import partial
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import anyio
 import pyarrow as pa
@@ -54,12 +54,14 @@ from lance_namespace import (
 )
 from pydantic import BaseModel, ConfigDict, SkipValidation
 
+from catalog.api import idempotency as idem
 from catalog.api import lineage_deps
+from catalog.api.announcing import Announcer
 from catalog.api.authz import door_gates, hierarchy, object_grants, write_doors
 from catalog.api.authz.context import AuthzContext
 from catalog.api.dependencies import Resolver, declared_base_judge, door_commit_filer, governed_storage
-from catalog.api.security import Caller, actor_of
-from catalog.core import encoding, native, provenance_guard, run_context
+from catalog.api.security import actor_of
+from catalog.core import encoding, native, provenance_guard, run_context, table_objects
 from catalog.core.base_judge import BaseJudge
 from catalog.core.config import Settings
 from catalog.core.formats import reject_unsupported_properties
@@ -69,9 +71,10 @@ from catalog.core.lineage_metadata import build_lineage_metadata, stamp_lineage_
 from catalog.core.modes import CreateMode
 from catalog.core.run_context import RunContext, RunInput
 from catalog.services import provenance, table_bases, table_claims
+from catalog.services.announcement_intents import Announcement, ControlMessage, NameResolves
 from catalog.services.tables import creation, versions
 from lakehouse.database import Database
-from lakehouse.events.control_emit import ControlEmitter, emit_control
+from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.governed import fga_ids
 from lakehouse.storage.options import StorageOptions
 
@@ -162,7 +165,7 @@ async def create_governed_table(
     context: AuthzContext,
     emitter: LineageEmitter,
     uuids: UuidReader,
-    control: ControlEmitter,
+    announcer: Announcer,
     resolver: Resolver,
     database: Database,
     so: StorageOptions,
@@ -171,6 +174,7 @@ async def create_governed_table(
     shape: CreateShape,
     data_base: list[str],
     run: RunContext | None,
+    converge: idem.Converge | None = None,
 ) -> CreateTableResponse:
     """Create a Lance table from an Arrow-IPC stream, governed end to end.
 
@@ -181,7 +185,15 @@ async def create_governed_table(
     before its idempotency claim (``CreateMode.parse``, :func:`parse_create_shape`,
     ``tables.writes.read_arrow_body``); four decisions below turn on
     the mode: the pre-existence guards, the schema read-back and the announcements. ``run`` is the run the request's Context names, which the write judge already judged: it is stamped
-    into the commit and its inputs become the event's inputs.
+    into the commit and its inputs become the event's inputs. ``converge`` is the request's keyed claim, where it sent a
+    key: a ``Create`` records on it, before the write, what its landing leaves and the answer it then gives, so a resend
+    after a lost answer is answered that.
+
+    A table this request may bring into being (every create but an Overwrite of a standing table) is FILED BEFORE IT IS
+    WRITTEN (ADR 0205): its ``table_created`` control event, landed once the name resolves, written, to the uuid the
+    create declares (one it mints, or the one an earlier request declared under the name), and sent once this request
+    committed that table. A create that stops after its write is announced by the catalog's relay, and one refused
+    before it wrote withdraws the filing.
     """
     # THE ROUND TRIPS COME AFTER THE FREE CHECKS (catalog-api-19). These two both dial out — a
     # describe against the namespace backend and a trash-registry read on the object store — and they
@@ -237,6 +249,7 @@ async def create_governed_table(
             database=database,
         )
     operation = OVERWRITE_TABLE if overwrote_existing else CREATE_TABLE
+    planned = None if overwrote_existing else await _planned(resolver, segments, root=root, so=so, converge=converge if mode is CreateMode.CREATE else None)
     # The grants of a table this request brings into being are written before the backend records it ([[LH-588]]).
     grants = object_grants.GrantsBeforeWrite(context, resolver=resolver, segments=segments)
     # The inputs the run declares, by the uuid the write judge authorized each as: declared before the commit, and named by
@@ -262,7 +275,7 @@ async def create_governed_table(
         control=table_claims.control_root(context.settings),
         claims=table_claims.claims_of(context.settings, database),
         holder=table_id,
-        transaction_properties=run_context.commit_properties(run, author=created_by, operation=operation),
+        transaction_properties=_attempted(run_context.commit_properties(run, author=created_by, operation=operation), planned),
         # The author the reconciler signs a lost announcement of this write for (ADR 0187).
         recorded_author=created_by,
         overwriting=overwriting,
@@ -271,9 +284,56 @@ async def create_governed_table(
         before_register=grants,
         after_register=partial(grants.parent_as_authorized, ns),
         before_writing_declared=_writer_of_declared(context, segments=segments, database=database),
+        table_uuid=planned.minted if planned is not None else None,
     )
-    written = await _write_the_table(create, kept=partial(creation.kept_table, ns, so, segments), ns=ns, mode=mode, grants=grants)
-    response = written.response
+    announced = [] if planned is None else [_created_announcement(planned, mode=mode, table_id=table_id, namespace=namespace, actor=actor_of(context.token))]
+    target = fga_ids.table_object(planned.uuid) if planned is not None else table_id
+    async with announcer.announcing(door="create_table", target=target, announcements=announced) as filing:
+        async with filing.changing():
+            written = await _write_the_table(create, kept=partial(creation.kept_table, ns, so, segments), ns=ns, mode=mode, grants=grants)
+        response = await _govern_the_written(
+            written,
+            _Created(
+                response=written.response,
+                table=table,
+                segments=segments,
+                table_id=table_id,
+                namespace=namespace,
+                created_by=created_by,
+                mode=mode,
+                run=run,
+                declared=declared,
+                overwrote_existing=overwrote_existing,
+                committed=written.committed,
+            ),
+            context=context,
+            grants=grants,
+            database=database,
+            lineage=(emitter, uuids, so),
+        )
+        # Only a table this request brought into being is announced on the control lane. An ExistOk request that KEPT a
+        # pre-existing table created nothing, and an Overwrite of an existing table kept its uuid, grants and protection:
+        # it committed a new version of the same dataset (lance_docs transaction.md § Overwrite), so its announcement is
+        # the `overwrite_table` lineage event, as `insert?mode=overwrite` and a staged Overwrite at `version/create`
+        # announce theirs (ADR 0099, [[LH-415]]).
+        if announced and written.committed:
+            await filing.send(_with_landing(announced[0], response))
+    return response
+
+
+async def _govern_the_written(
+    written: creation.CreatedTable,
+    created: _Created,
+    *,
+    context: AuthzContext,
+    grants: object_grants.GrantsBeforeWrite,
+    database: Database,
+    lineage: tuple[LineageEmitter, UuidReader, StorageOptions],
+) -> CreateTableResponse:
+    """What a create does once its write answered: the grants of a uuid it did not keep taken back, a kept table's sight
+    asked, and the create announced on lineage; its answer."""
+    response, segments = written.response, created.segments
+    emitter, uuids, so = lineage
 
     # The table's grants are held by the uuid its location's claim records: the one this create minted, or the kept
     # table's own under ExistOk or an Overwrite (ADR 0173 §2, [[LH-524]]). Only a table this request brought into being
@@ -299,22 +359,83 @@ async def create_governed_table(
     # response.version = the existing version), and an Overwrite of an existing table wrote the table's
     # provenance fields and metadata over the payload's. The read-back is made for every create, for the
     # commit's own time, the event's `eventTime` ([[LH-497]]). Best-effort either way (failure → []).
-    created = _Created(
-        response=response,
-        table=table,
-        segments=segments,
-        table_id=table_id,
-        namespace=namespace,
-        created_by=created_by,
-        mode=mode,
-        run=run,
-        declared=declared,
-        overwrote_existing=overwrote_existing,
-        committed=written.committed,
-    )
     await _announce_the_create_on_lineage(created, emitter=emitter, uuids=uuids, so=so, judge=declared_base_judge(context.settings, database))
-    await _announce_the_create_on_the_control_lane(created, control=control, token=context.token, table_uuid=table_uuid)
     return response
+
+
+class _Planned(BaseModel):
+    """The table a create may bring into being: the uuid it is declared under, and where."""
+
+    model_config = ConfigDict(frozen=True)
+
+    uuid: str
+    #: The uuid this request minted, ``None`` where it writes a table an earlier request declared under the name.
+    minted: str | None
+    location: str
+    landed: NameResolves
+
+
+async def _planned(resolver: Resolver, segments: list[str], *, root: str, so: StorageOptions, converge: idem.Converge | None) -> _Planned | None:
+    """The table a create of ``segments`` brings into being where it writes one: under a uuid it mints where the name holds
+    nothing, or the declared table's own where an earlier request only declared one (its location holds no committed
+    version, as the store keeps it: ``table_objects.holds_a_version``; the backend's describe answers no
+    ``is_only_declared`` unless asked to check, measured on pylance 15.0.0); ``None`` where the name holds a written
+    table, which a ``Create`` is refused and an ExistOk keeps. Read afresh, after the create's free refusals. Recorded on
+    ``converge``, a keyed ``Create``'s claim, with the answer its landing gives.
+
+    Raises:
+        ConcurrentModificationError: Another attempt took the key over since; nothing was changed.
+    """
+    standing = await resolver.table_now(segments)
+    if standing.location is None:
+        minted = str(uuid4())
+        planned = _Planned(
+            uuid=minted,
+            minted=minted,
+            location=f"{root.rstrip('/')}/{minted}",
+            landed=NameResolves(segments=segments, uuid=minted, written=True, attempt=uuid4().hex),
+        )
+    elif standing.uuid is not None and not await run_in_threadpool(table_objects.holds_a_version, standing.location, so):
+        planned = _Planned(
+            uuid=standing.uuid,
+            minted=None,
+            location=standing.location,
+            landed=NameResolves(segments=segments, uuid=standing.uuid, written=True, attempt=uuid4().hex),
+        )
+    else:
+        return None
+    if converge is not None:
+        await converge.intend([planned.landed], CreateTableResponse(location=planned.location, version=1))
+    return planned
+
+
+def _attempted(properties: dict[str, str], planned: _Planned | None) -> dict[str, str]:
+    """``properties`` with the create's attempt, which its ``table_created`` is judged by (``NameResolves.attempt``)."""
+    attempt = planned.landed.attempt if planned is not None else None
+    return properties if attempt is None else {**properties, run_context.CREATE_ATTEMPT_PROPERTY: attempt}
+
+
+def _created_announcement(planned: _Planned, *, mode: CreateMode, table_id: str, namespace: str, actor: str | None) -> Announcement:
+    """The ``table_created`` control event a create files before it writes, as the relay would send it: at the location the
+    table is declared at, version 1."""
+    event = CatalogControlEvent(
+        action="table_created",
+        object_type="table",
+        object_id=fga_ids.table_object(planned.uuid),
+        object_name=table_id,
+        actor=actor,
+        extra={"namespace": namespace, "version": 1, "mode": mode, "location": planned.location},
+    )
+    return Announcement(evidence=planned.landed, message=ControlMessage(event=event))
+
+
+def _with_landing(announcement: Announcement, response: CreateTableResponse) -> Announcement:
+    """``announcement`` with the version and location the write answered, under the id it was filed with."""
+    message = announcement.message
+    if not isinstance(message, ControlMessage):
+        return announcement
+    extra = {**message.event.extra, "version": response.version or 1, "location": response.location}
+    return announcement.model_copy(update={"message": ControlMessage(event=message.event.model_copy(update={"extra": extra}))})
 
 
 async def _declaring_inputs(*, database: Database, resolver: Resolver, declared: Mapping[str, RunInput], table_id: str) -> Callable[[str, str], None] | None:
@@ -445,30 +566,4 @@ async def _announce_the_create_on_lineage(created: _Created, *, emitter: Lineage
                 event_time=readback.committed_at,
                 committed=committed,
             ),
-        )
-
-
-async def _announce_the_create_on_the_control_lane(created: _Created, *, control: ControlEmitter, token: Caller | None, table_uuid: str) -> None:
-    """Announce on the control lane a table the create brought into being."""
-    response, mode, table_id, namespace = created.response, created.mode, created.table_id, created.namespace
-    committed, overwrote_existing = created.committed, created.overwrote_existing
-    # Only a table this request brought into being is announced on the control lane. An ExistOk request that
-    # KEPT a pre-existing table created nothing, and an Overwrite of an existing table kept its uuid, grants and
-    # protection: it committed a new version of the same dataset (lance_docs transaction.md § Overwrite), so its
-    # announcement is the `overwrite_table` lineage event above, as `insert?mode=overwrite` and a staged Overwrite
-    # at `version/create` announce theirs (ADR 0099, [[LH-415]]).
-    if committed and not overwrote_existing:
-        await emit_control(
-            control,
-            action="table_created",
-            object_type="table",
-            object_id=fga_ids.table_object(table_uuid),
-            object_name=table_id,
-            actor=actor_of(token),
-            extra={
-                "namespace": namespace,
-                "version": response.version or 1,
-                "mode": mode,
-                "location": response.location,
-            },
         )

@@ -18,7 +18,9 @@ shows, by the row's uuid and path, as the request would have:
   taken back and the row ended as a create's is;
 - a **rename** is finished where the destination resolves to the location, its child edge written; withdrawn where the
   source does, the edges it moved put back; and where neither does, the destination is registered at the location (or,
-  taken by another table since, the source again) and settled as one of the two;
+  taken by another table since, the source again) and settled as one of the two. One its request recorded as undoing
+  (the destination refused the name) is withdrawn whatever resolves: the destination detached, the source registered
+  again;
 - a **deregister** detaches the name where it still resolves to the location, releases the tags the table held as a
   clone, revokes the table's grants, and ends the row with what the catalog keeps under its uuid.
 
@@ -227,6 +229,8 @@ async def _settle_a_rename(settling: _Settling, owed: table_claims.Marked) -> bo
     """
     row = owed.row
     detail = RenameDetail.model_validate(await _detail_of(settling.database, owed))
+    if detail.undoing:
+        return await _undo(settling, owed, detail)
     destination = detail.destination
     if await _resolves_here(settling, destination, row):
         return await _finish(settling, owed, detail)
@@ -243,6 +247,31 @@ async def _settle_a_rename(settling: _Settling, owed: table_claims.Marked) -> bo
             raise
         return await _withdraw(settling, owed, detail)
     return await _finish(settling, owed, detail)
+
+
+async def _undo(settling: _Settling, owed: table_claims.Marked, detail: RenameDetail) -> bool:
+    """Withdraw a rename its request was undoing, the destination having refused the name: the destination detached
+    where it still resolves to the location, the source registered there again where it does not, and the edges put
+    back. Never finished: the name it was refused under is not one it may keep.
+
+    Raises:
+        TableAlreadyExistsError: Another table took the source since; the step stays owed until an operator frees it.
+    """
+    row = owed.row
+    if await _resolves_here(settling, detail.destination, row):
+        ns = await namespace_for_table(settling.request, settling.settings, detail.destination)
+        with suppress(TableNotFoundError):
+            await run_in_threadpool(native.call, ns, "deregister_table", DeregisterTableRequest(id=detail.destination))
+    if not await _resolves_here(settling, row.segments, row):
+        ns = await namespace_for_table(settling.request, settling.settings, row.segments)
+        try:
+            await run_in_threadpool(_register, ns, row.segments, detail.location)
+        except TableAlreadyExistsError:
+            log.error(
+                "name_step_rename_without_a_name", extra={"uuid": row.uuid, "source": row.name, "destination": CATALOG_DELIMITER.join(detail.destination)}
+            )
+            raise
+    return await _withdraw(settling, owed, detail)
 
 
 def _register(ns: LanceNamespace, segments: list[str], location: str) -> None:

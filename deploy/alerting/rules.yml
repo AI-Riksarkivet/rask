@@ -56,10 +56,13 @@ groups:
           summary: "A door's filed announcement has stood unjudged for over 30 minutes"
           description: >-
             An event a door filed before its change has stood intended for more than 1800s, past the lease after which
-            the relay judges every filing whose door stopped. Two causes keep one standing, read off the
+            the relay judges every filing whose door stopped. Two reasons keep one standing, read off the
             `catalog_events_owed_filings_left_total` counter's reason: `failed`, a judgement that keeps raising on a trash
-            record or a location claim it cannot read (the catalog's `event_owed_filing_unjudged` log names the filing,
-            door, target and error), and `at_work`, a drop whose table a door keeps acting on; with neither rising, read
+            record or a location claim it cannot read, or on a table's location the store does not answer at (its bucket
+            deleted, the catalog's scope on it revoked: `LocationUnreadError`), each pass, its filing standing until the
+            store answers there again, so restore the bucket or the catalog's grant on it (the catalog's
+            `event_owed_filing_unjudged` log names the filing, door, target and error); and `at_work`, a drop whose table
+            a door keeps acting on; with neither rising, read
             `LakehouseTimerStopped` for the relay's timer. While it stands, the change it announces (a table's drop among
             them) is told to nobody, and a trashed object it names is not released. A filing the relay deleted unread is
             counted in `catalog_events_owed_filings_unreadable_total` and logged as `event_owed_filing_unreadable`.

@@ -442,6 +442,7 @@ def create_table(
     before_register: Callable[[str, str], None] | None = None,
     after_register: Callable[[], None] | None = None,
     before_writing_declared: Callable[[str], None] | None = None,
+    table_uuid: str | None = None,
 ) -> CreatedTable:
     """Create a table at file format 2.2 with stable row ids — the ONLY create path (audit 2026-07-14).
 
@@ -479,8 +480,8 @@ def create_table(
     foreign bases the table may declare, written BEFORE the manifest and removed again when the write fails. Required
     and never defaulted — the governed door passes it; ``None`` is an explicit choice for a caller outside governance (a
     test building a fixture), which leaves the table with no record at all. The table's row, which carries its uuid ([[LH-519]], ADR 0173 §6), is
-    read from ``claims``: a table this call declares is given the uuid its location is named after, and one an earlier
-    request declared keeps the uuid its row records. The create stays owed on the row through the first write and is
+    read from ``claims``: a table this call declares is given the uuid its location is named after (``table_uuid``, where
+    the caller minted it to record before the write), and one an earlier request declared keeps the uuid its row records. The create stays owed on the row through the first write and is
     settled once it lands; a failed first write ends the row with the name it drops. ``holder`` is the table's canonical
     id, required whenever ``control`` is given.
 
@@ -578,6 +579,7 @@ def create_table(
         root=root,
         claims=claims,
         holder=holder,
+        table_uuid=table_uuid,
         before_register=before_register,
         after_register=after_register,
     )

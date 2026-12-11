@@ -17,6 +17,7 @@ stand-in (`tests.bus_double`) and the relay ticked on the app's own loop, as its
 
 import contextlib
 import logging
+import shutil
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -28,17 +29,18 @@ import psycopg
 import pyarrow as pa
 import pytest
 from announcement_filings import age_filings
-from lance_namespace import NamespaceNotEmptyError
+from lance_namespace import NamespaceNotEmptyError, RegisterTableRequest, connect
 from pydantic import BaseModel
 from sqlalchemy import exc as sa_exc
 
-from catalog.api import announcing, events_relay, owed_steps
+from catalog.api import announcing, events_relay, owed_steps, table_create
 from catalog.api.announcing import Filing
 from catalog.core.config import get_settings
 from catalog.services import announcement_intents
 from catalog.services.owed_control import OwedControlEmitter
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 from lakehouse.events.control_events import CONTROL_TOPIC
+from lakehouse.governed import fga_ids, fga_writes
 from lakehouse.naming import UUID_PROPERTY
 from tests import seeding
 from tests.bus_double import BusDouble, session_holding
@@ -318,6 +320,10 @@ def _declared(catalog: GovernedCatalog) -> None:
     del catalog
 
 
+def _nothing(catalog: GovernedCatalog) -> None:
+    del catalog
+
+
 def _created(catalog: GovernedCatalog) -> None:
     made = catalog.client.post("/v1/table/lance_catalog$db$t/create", content=ROWS, headers={**catalog.bearer(ADMIN), "Content-Type": ARROW_STREAM_MEDIA_TYPE})
     assert made.status_code == 200, made.text
@@ -349,38 +355,116 @@ def _in_a_warehouse(catalog: GovernedCatalog) -> None:
     assert made.status_code == 200, made.text
 
 
+def _labelled(catalog: GovernedCatalog) -> None:
+    """acme's warehouse ``wh-a`` holding ``wh-a$db$t``, and acme's marker label ``pii`` for tables."""
+    _in_a_warehouse(catalog)
+    body = {"name": "pii", "scope": ["table"], "kind": "marker"}
+    made = catalog.client.post("/management/v1/projects/acme/labels/define", json=body, headers=catalog.bearer(ADMIN))
+    assert made.status_code == 200, made.text
+
+
+def _row_door_reads(catalog: GovernedCatalog, door: str) -> object:
+    """What the row a row-backed ``door`` changes holds now, read through the catalog's own doors."""
+    match door:
+        case "table-protection" | "namespace-protection":
+            kind, name = ("table", "lance_catalog$db$t") if door == "table-protection" else ("namespace", "lance_catalog$db")
+            return catalog.client.get(f"/management/v1/{kind}/{name}/protection", headers=catalog.bearer(ADMIN)).json()["protected"]
+        case "label-set":
+            return catalog.client.post("/management/v1/table/wh-a$db$t/labels/describe", headers=catalog.bearer(ADMIN)).json()["labels"]
+        case _:
+            return [d["name"] for d in catalog.client.get("/management/v1/projects/acme/labels", headers=catalog.bearer(ADMIN)).json()]
+
+
 @pytest.mark.parametrize(
-    ("arranged", "kind", "name", "action"),
+    ("arranged", "door", "request_line", "body", "object_id", "action", "after"),
     [
-        pytest.param(_created, "table", "lance_catalog$db$t", "table_protected", id="a-table"),
-        pytest.param(_declared, "namespace", "lance_catalog$db", "namespace_protected", id="a-namespace"),
+        pytest.param(
+            _created,
+            "table-protection",
+            "POST /management/v1/table/lance_catalog$db$t/protection",
+            {"protected": True},
+            ("table", "lance_catalog$db$t"),
+            "table_protected",
+            True,
+            id="a-table-protection",
+        ),
+        pytest.param(
+            _declared,
+            "namespace-protection",
+            "POST /management/v1/namespace/lance_catalog$db/protection",
+            {"protected": True},
+            ("namespace", "lance_catalog$db"),
+            "namespace_protected",
+            True,
+            id="a-namespace-protection",
+        ),
+        pytest.param(
+            _labelled,
+            "label-set",
+            "POST /management/v1/table/wh-a$db$t/labels/set",
+            {"name": "pii"},
+            ("table", "wh-a$db$t"),
+            "table_labelled",
+            {"pii": None},
+            id="a-label-attached",
+        ),
+        pytest.param(
+            _labelled,
+            "label-define",
+            "POST /management/v1/projects/acme/labels/define",
+            {"name": "gold", "scope": ["table"], "kind": "marker"},
+            None,
+            "label_defined",
+            ["gold", "pii"],
+            id="a-label-defined",
+        ),
+        pytest.param(
+            _labelled,
+            "label-delete",
+            "POST /management/v1/projects/acme/labels/pii/delete",
+            {},
+            None,
+            "label_deleted",
+            [],
+            id="a-label-deleted",
+        ),
     ],
 )
-def test_a_protection_whose_door_stopped_after_it_landed_is_announced_by_the_relay(  # noqa: PLR0913 — the fixtures and the case
-    estate: _Estate, monkeypatch: pytest.MonkeyPatch, arranged: Callable[[GovernedCatalog], None], kind: str, name: str, action: str
+def test_a_door_whose_change_is_a_row_stopped_after_it_landed_is_announced_by_the_relay(  # noqa: PLR0913 — the fixtures and the case
+    estate: _Estate,
+    monkeypatch: pytest.MonkeyPatch,
+    arranged: Callable[[GovernedCatalog], None],
+    door: str,
+    request_line: str,
+    body: dict[str, Any],
+    object_id: tuple[str, str] | None,
+    action: str,
+    after: object,
 ) -> None:
-    """A table's or a namespace's protection is a row of the catalog's database, so its event is owed in the transaction
-    that arms it (ADR 0230 §7): a door stopped once that transaction committed has armed it, and the relay sends its
-    event once, under the id the door owed it with, naming the object as the door named it."""
+    """A protection, a label's attachment and a label's definition are rows of the catalog's database, so each one's event
+    is owed in the transaction that writes it (ADR 0230 §7): a door stopped once that transaction committed has made its
+    change, and the relay sends its event once, under the id the door owed it with, naming the object as the door named it."""
     catalog = estate.catalog
     arranged(catalog)
-    uuid = catalog.uuid(kind, name, ADMIN)
+    named = None if object_id is None else (f"{object_id[0]}:{catalog.uuid(object_id[0], object_id[1], ADMIN)}", object_id[1])
     with psycopg.connect(estate.database.url, autocommit=True) as superuser:
         before = {event_id for (event_id,) in superuser.execute("SELECT event_id FROM rask.events_owed").fetchall()}
     estate.bus.sent.clear()
+    method, path = request_line.split(" ", 1)
     with monkeypatch.context() as during:
         during.setattr(OwedControlEmitter, "send", _ended)
-        status = catalog.client.post(f"/management/v1/{kind}/{name}/protection", json={"protected": True}, headers=catalog.bearer(ADMIN)).status_code
+        status = catalog.client.request(method, path, json=body, headers=catalog.bearer(ADMIN)).status_code
     with psycopg.connect(estate.database.url, autocommit=True) as superuser:
         owed = {event_id for (event_id,) in superuser.execute("SELECT event_id FROM rask.events_owed").fetchall()} - before
 
     report = estate.relay()
 
-    assert (status, len(owed), report.sent) == (500, 1, 1), "the arming's event was owed by no row, so the relay had nothing to send"
-    told = [(told_action, event_id, event["object_id"], event["object_name"]) for told_action, event_id, event in estate.told()]
-    assert told == [(action, *owed, f"{kind}:{uuid}", name)]
-    armed = catalog.client.get(f"/management/v1/{kind}/{name}/protection", headers=catalog.bearer(ADMIN))
-    assert (armed.status_code, armed.json()["protected"], estate.relay().sent) == (200, True, 0)
+    assert (status, len(owed), report.sent) == (500, 1, 1), "the change's event was owed by no row, so the relay had nothing to send"
+    ((told_action, event_id, event),) = estate.told()
+    assert (told_action, event_id) == (action, *owed)
+    if named is not None:
+        assert (event["object_id"], event["object_name"]) == named
+    assert (_row_door_reads(catalog, door), estate.relay().sent) == (after, 0)
 
 
 _CASCADE = {"behavior": "Cascade"}
@@ -477,6 +561,334 @@ def test_a_tables_lifecycle_door_that_stopped_after_its_change_is_announced_by_t
     assert len(tables) == (1 if told is not None else 0) and all(row[:2] == (told, named) for row in tables)
     assert {event_id for _, event_id, _ in estate.told()} <= set(filed), "the relay sent a control event under an id its door never filed"
     assert estate.filed() == []
+
+
+def _stopped_at_the_child_edge(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The door stops once its namespace stands, before it names the namespace its parent's child."""
+    monkeypatch.setattr(fga_writes, "name_child", _ended)
+
+
+def _stopped_at_its_send(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The door stops once its change landed, where it would mark its event owed."""
+    monkeypatch.setattr(Filing, "send", _ended)
+
+
+def _stopped_before_its_write(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The door stops once it filed its event, before it writes the table."""
+    monkeypatch.setattr(table_create, "_write_the_table", _ended)
+
+
+def _only_declared(catalog: GovernedCatalog) -> None:
+    """``lance_catalog$db$t`` declared, holding no version."""
+    made = catalog.client.post("/v1/table/lance_catalog$db$t/declare", json={}, headers=catalog.bearer(ADMIN))
+    assert made.status_code == 200, made.text
+
+
+def _written_by_another(catalog: GovernedCatalog) -> list[str]:
+    """Another request's create writes the declared ``lance_catalog$db$t``, inside the stopped door's lease; what it
+    announces itself."""
+    _created(catalog)
+    return ["table_created"]
+
+
+def _tagged(catalog: GovernedCatalog) -> None:
+    """``lance_catalog$db$t`` with its tag ``ready`` on version 1."""
+    _created(catalog)
+    made = catalog.client.post("/v1/table/lance_catalog$db$t/tags/create", json={"tag": "ready", "version": 1}, headers=catalog.bearer(ADMIN))
+    assert made.status_code == 200, made.text
+
+
+def _written_twice(catalog: GovernedCatalog) -> None:
+    """``lance_catalog$db$t`` at version 2."""
+    _created(catalog)
+    inserted = catalog.client.post(
+        "/v1/table/lance_catalog$db$t/insert", content=ROWS, headers={**catalog.bearer(ADMIN), "Content-Type": ARROW_STREAM_MEDIA_TYPE}
+    )
+    assert inserted.status_code == 200, inserted.text
+
+
+def _nothing_more(catalog: GovernedCatalog) -> list[str]:
+    del catalog
+    return []
+
+
+def _tag_made_again(catalog: GovernedCatalog) -> list[str]:
+    """Another request creates the tag ``ready`` again, inside the stopped door's lease; what it announces itself."""
+    made = catalog.client.post("/v1/table/lance_catalog$db$t/tags/create", json={"tag": "ready", "version": 1}, headers=catalog.bearer(ADMIN))
+    assert made.status_code == 200, made.text
+    return ["table_tag_created"]
+
+
+def _tag_moved(catalog: GovernedCatalog) -> list[str]:
+    """Another request moves the tag ``ready`` to version 2, inside the stopped door's lease; what it announces itself."""
+    moved = catalog.client.post("/v1/table/lance_catalog$db$t/tags/update", json={"tag": "ready", "version": 2}, headers=catalog.bearer(ADMIN))
+    assert moved.status_code == 200, moved.text
+    return ["table_tag_updated"]
+
+
+def _location_of_t(catalog: GovernedCatalog) -> str:
+    described = catalog.client.post("/v1/table/lance_catalog$db$t/describe", json={"vend_credentials": False}, headers=catalog.bearer(ADMIN))
+    assert described.status_code == 200, described.text
+    return str(described.json()["location"])
+
+
+def _purged(catalog: GovernedCatalog) -> list[str]:
+    """``lance_catalog$db$t`` dropped by the estate's owner destroying it, and its bytes then gone from the store as the
+    purge takes them, inside the stopped door's lease; what the drop announces itself."""
+    location = _location_of_t(catalog)
+    with catalog.holding((catalog.person(ADMIN), "owner", catalog.ESTATE)):
+        dropped = catalog.client.post("/v1/table/lance_catalog$db$t/drop", params={"purge": "true"}, headers=catalog.bearer(ADMIN))
+    assert dropped.status_code == 200, dropped.text
+    shutil.rmtree(location.removeprefix("file://"))
+    return ["table_dropped"]
+
+
+def _first_version_cleaned(catalog: GovernedCatalog) -> list[str]:
+    """``lance_catalog$db$t`` written again and its first version cleaned up, inside the stopped door's lease; an insert
+    is told on no control event."""
+    inserted = catalog.client.post(
+        "/v1/table/lance_catalog$db$t/insert", content=ROWS, headers={**catalog.bearer(ADMIN), "Content-Type": ARROW_STREAM_MEDIA_TYPE}
+    )
+    assert inserted.status_code == 200, inserted.text
+    lance.dataset(_location_of_t(catalog)).cleanup_old_versions(older_than=timedelta(0), retain_versions=1)
+    return []
+
+
+def _branched(catalog: GovernedCatalog) -> None:
+    """``lance_catalog$db$t`` with its branch ``work``."""
+    _created(catalog)
+    made = catalog.client.post("/v1/table/lance_catalog$db$t/branches/create", json={"name": "work"}, headers=catalog.bearer(ADMIN))
+    assert made.status_code == 200, made.text
+
+
+def _unidentified(catalog: GovernedCatalog) -> None:
+    """``lance_catalog$db$lost``, a ``__manifest`` row at a location no table's row holds, which alice deregisters as the
+    estate's owner ([[LH-534]])."""
+    connect("dir", {"root": get_settings().root}).register_table(RegisterTableRequest(id=["lance_catalog", "db", "lost"], location="held"))
+    catalog.store.write((catalog.person(ADMIN), "owner", catalog.ESTATE))
+
+
+@pytest.mark.parametrize(
+    ("arranged", "door", "body", "stop", "told", "named", "then"),
+    [
+        pytest.param(
+            _nothing,
+            "POST /v1/namespace/lance_catalog$db$sub/create",
+            {},
+            _stopped_at_the_child_edge,
+            "namespace_created",
+            "lance_catalog$db$sub",
+            _nothing_more,
+            id="namespace-create",
+        ),
+        pytest.param(
+            _nothing,
+            "POST /v1/table/lance_catalog$db$t/create",
+            ROWS,
+            _stopped_at_its_send,
+            "table_created",
+            "lance_catalog$db$t",
+            _nothing_more,
+            id="table-create",
+        ),
+        pytest.param(
+            _created,
+            "POST /v1/table/lance_catalog$db$t/tags/create",
+            {"tag": "ready", "version": 1},
+            _stopped_at_its_send,
+            "table_tag_created",
+            "lance_catalog$db$t",
+            _nothing_more,
+            id="tag-create",
+        ),
+        pytest.param(
+            _tagged,
+            "POST /v1/table/lance_catalog$db$t/tags/update",
+            {"tag": "ready", "version": 1},
+            _stopped_at_its_send,
+            "table_tag_updated",
+            "lance_catalog$db$t",
+            _nothing_more,
+            id="tag-update",
+        ),
+        pytest.param(
+            _tagged,
+            "POST /v1/table/lance_catalog$db$t/tags/delete",
+            {"tag": "ready"},
+            _stopped_at_its_send,
+            "table_tag_deleted",
+            "lance_catalog$db$t",
+            _nothing_more,
+            id="tag-delete",
+        ),
+        pytest.param(
+            _created,
+            "POST /v1/table/lance_catalog$db$t/branches/create",
+            {"name": "work"},
+            _stopped_at_its_send,
+            "table_branch_created",
+            "lance_catalog$db$t",
+            _nothing_more,
+            id="branch-create",
+        ),
+        pytest.param(
+            _branched,
+            "POST /v1/table/lance_catalog$db$t/branches/delete",
+            {"name": "work"},
+            _stopped_at_its_send,
+            "table_branch_deleted",
+            "lance_catalog$db$t",
+            _nothing_more,
+            id="branch-delete",
+        ),
+        pytest.param(
+            _unidentified,
+            "POST /v1/table/lance_catalog$db$lost/deregister",
+            {},
+            _stopped_at_its_send,
+            "table_deregistered",
+            "lance_catalog$db$lost",
+            _nothing_more,
+            id="unidentified-deregister",
+        ),
+        pytest.param(
+            _written_twice,
+            "POST /v1/table/lance_catalog$db$t/tags/create",
+            {"tag": "ready", "version": 1},
+            _stopped_at_its_send,
+            "table_tag_created",
+            "lance_catalog$db$t",
+            _tag_moved,
+            id="tag-create-moved-since",
+        ),
+        pytest.param(
+            _tagged,
+            "POST /v1/table/lance_catalog$db$t/tags/delete",
+            {"tag": "ready"},
+            _stopped_at_its_send,
+            "table_tag_deleted",
+            "lance_catalog$db$t",
+            _tag_made_again,
+            id="tag-delete-made-again-since",
+        ),
+        pytest.param(
+            _only_declared,
+            "POST /v1/table/lance_catalog$db$t/create?mode=exist_ok",
+            ROWS,
+            _stopped_before_its_write,
+            None,
+            "lance_catalog$db$t",
+            _written_by_another,
+            id="create-of-a-declared-table-another-wrote-since",
+        ),
+        pytest.param(
+            _created,
+            "POST /v1/table/lance_catalog$db$t/tags/create",
+            {"tag": "ready", "version": 1},
+            _stopped_at_its_send,
+            None,
+            "lance_catalog$db$t",
+            _purged,
+            id="tag-create-of-a-table-destroyed-since",
+        ),
+        pytest.param(
+            _nothing,
+            "POST /v1/table/lance_catalog$db$t/create",
+            ROWS,
+            _stopped_at_its_send,
+            None,
+            "lance_catalog$db$t",
+            _first_version_cleaned,
+            id="table-create-whose-first-version-was-cleaned-since",
+        ),
+    ],
+)
+def test_a_door_whose_change_is_on_the_store_stopped_after_it_landed_is_ended_and_announced_by_the_relay(  # noqa: PLR0913 — the fixtures and the case
+    estate: _Estate,
+    monkeypatch: pytest.MonkeyPatch,
+    arranged: Callable[[GovernedCatalog], None],
+    door: str,
+    body: dict[str, Any] | bytes,
+    stop: Callable[[pytest.MonkeyPatch], None],
+    told: str | None,
+    named: str,
+    then: Callable[[GovernedCatalog], list[str]],
+) -> None:
+    """A door whose change is on the store (a namespace or a table written, a tag or a branch written, moved or deleted, a
+    table no row identifies detached) files its event before the change, so one that stopped once the change landed is
+    announced by the relay once its lease passed, under the id it filed, and once only. A namespace create stopped before
+    naming its namespace its parent's child is ended by the relay first: the namespace is its parent's child, so whoever
+    holds a rung beneath sees the parent, before anyone is told it was created. A tag's create stays landed through
+    another request's move of the tag, and its delete through another request's create of the name again, each inside
+    the lease: a tag is judged by the incarnation Lance stamps it with. A create of a table only declared, stopped before
+    it wrote, is told by nobody once another request wrote the table: the first version is that request's, and so is
+    the ``table_created``."""
+    arranged(estate.catalog)
+    estate.bus.sent.clear()
+    method, path = door.split(" ", 1)
+    catalog = estate.catalog
+    with monkeypatch.context() as during:
+        stop(during)
+        if isinstance(body, bytes):
+            sent = catalog.client.request(method, path, content=body, headers={**catalog.bearer(ADMIN), "Content-Type": ARROW_STREAM_MEDIA_TYPE})
+        else:
+            sent = catalog.client.request(method, path, json=body, headers=catalog.bearer(ADMIN))
+        status = sent.status_code
+    filed = estate.standing()
+    since = then(catalog)
+    estate.age()
+
+    judged = estate.judged()
+    events = [(action, event["object_name"], event_id) for action, event_id, event in estate.told()]
+    landed = told is not None
+    assert (status, judged, estate.judged()) == (500, (1, int(landed), int(not landed), 0), (0, 0, 0, 0))
+    assert [(action, name) for action, name, _ in events] == [*((action, named) for action in since), *([(told, named)] if landed else [])]
+    assert not landed or events[-1][2] in filed
+    if told == "namespace_created":
+        described = catalog.client.post(f"/v1/namespace/{named}/describe", json={}, headers=catalog.bearer(ADMIN)).json()
+        standing = fga_ids.namespace_object(described["properties"][UUID_PROPERTY])
+        assert [held for held in catalog.store.tuples() if held[1] == "child" and held[0] == standing], "the namespace is no child of its parent"
+
+
+def test_a_filing_whose_tables_bucket_is_gone_stands_and_the_relay_judges_the_filings_after_it(
+    estate: _Estate, monkeypatch: pytest.MonkeyPatch, moto_url: str
+) -> None:
+    """A table's location the store does not answer at says nothing of another's: a tag's create stopped after it tagged
+    a table in warehouse ``wh-a``, whose bucket is then deleted (the store answers ``NoSuchBucket``, not an absent
+    table), stands through every pass, neither told nor deleted, and a create stopped after it on the estate's own root
+    is told on the first."""
+    import boto3
+
+    catalog = estate.catalog
+    s3 = boto3.client("s3", endpoint_url=moto_url, region_name="us-east-1", aws_access_key_id="moto", aws_secret_access_key="moto")  # noqa: TID251 — a test removing moto's bucket
+    before = {bucket["Name"] for bucket in s3.list_buckets()["Buckets"]}
+    _in_a_warehouse(catalog)
+    [bucket] = {bucket["Name"] for bucket in s3.list_buckets()["Buckets"]} - before
+    estate.bus.sent.clear()
+    with monkeypatch.context() as during:
+        _stopped_at_its_send(during)
+        stopped = [
+            catalog.client.post("/v1/table/wh-a$db$t/tags/create", json={"tag": "ready", "version": 1}, headers=catalog.bearer(ADMIN)).status_code,
+            catalog.client.post(
+                "/v1/table/lance_catalog$db$t/create", content=ROWS, headers={**catalog.bearer(ADMIN), "Content-Type": ARROW_STREAM_MEDIA_TYPE}
+            ).status_code,
+        ]
+    older = {event_id for event_id, _, evidence in estate.filed() if "wh-a" in str(evidence)}
+    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket):
+        for held in page.get("Contents", []):
+            s3.delete_object(Bucket=bucket, Key=held["Key"])
+    s3.delete_bucket(Bucket=bucket)
+    estate.age()
+
+    passes = [estate.judged(), estate.judged()]
+    told = [(action, event["object_name"]) for action, _, event in estate.told()]
+    assert (stopped, passes, told, {event_id for event_id, _, _ in estate.filed()}) == (
+        [500, 500],
+        [(1, 1, 0, 1), (0, 0, 0, 1)],
+        [("table_created", "lance_catalog$db$t")],
+        older,
+    )
+    assert older, "the create in wh-a filed nothing"
 
 
 def test_a_deregister_whose_revoke_failed_has_told_lineage_before_it_answers(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -874,17 +1286,19 @@ def test_a_drop_that_ran_past_its_lease_detaches_nothing_by_name(kept_by_the_tra
     """A detach is a write the backend takes by name, and past the lease the catalog settles the drop and the name may
     name another object. A drop that has run its lease out by the time it reaches its detach therefore detaches
     nothing: it answers 409, its table stays registered under the mark (every door answers it 409 where a detached name
-    answers 404), and the catalog completes the drop."""
+    answers 404), and the catalog completes the drop. The drop happened, so the table door's resend under the same key is
+    answered the drop's success rather than run again on a table no longer there."""
     from catalog.services.tables import retirement
 
     catalog = estate.catalog
     _created(catalog)
     headers = catalog.bearer(ADMIN)
+    keyed = {**headers, "Idempotency-Key": str(uuid4())}
     uuid = catalog.client.post("/v1/table/lance_catalog$db$t/describe", json={}, headers=headers).json()["properties"][UUID_PROPERTY]
     monkeypatch.setattr(retirement, "STEP_HELD", timedelta(0))
 
     if door == "table":
-        dropped = catalog.client.post("/v1/table/lance_catalog$db$t/drop", headers=headers)
+        dropped = catalog.client.post("/v1/table/lance_catalog$db$t/drop", headers=keyed)
     else:
         dropped = catalog.client.post("/v1/namespace/lance_catalog$db/drop", json={"behavior": "Cascade"}, headers=headers)
 
@@ -895,6 +1309,9 @@ def test_a_drop_that_ran_past_its_lease_detaches_nothing_by_name(kept_by_the_tra
     settled = estate.settle_owed_steps()
     gone = catalog.client.post("/v1/table/lance_catalog$db$t/describe", json={}, headers=headers).status_code
     assert (settled.failed, gone) == (0, 404)
+    if door == "table":
+        resent = catalog.client.post("/v1/table/lance_catalog$db$t/drop", headers=keyed)
+        assert (resent.status_code, resent.json().get("transaction_id")) == (200, f"lance_catalog$db$t${uuid}"), resent.text
 
 
 @pytest.mark.parametrize(("limit", "ticks"), [pytest.param(200, 1, id="one-tick"), pytest.param(1, 2, id="a-tick-per-filing")])

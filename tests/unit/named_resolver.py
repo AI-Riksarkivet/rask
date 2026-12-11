@@ -31,14 +31,17 @@ def uuid_of(kind: str, segments: list[str]) -> str:
 class NamedResolver(Resolver):
     """Every name but ``absent`` holds an object, ``<kind>:<uuid_of(kind, segments)>``, and the trash holds one record
     for each name in ``in_trash``, under the same uuid; no store is read. Every public method is answered here, so
-    nothing inherited reads the request or settings a real resolver is built with."""
+    nothing inherited reads the request or settings a real resolver is built with. A door driven through a request
+    passes ``request``, whose app holds the catalog's database a create's cascade check reads."""
 
     def __init__(
         self,
         absent: frozenset[tuple[str, ...]] = frozenset(),
         in_trash: frozenset[tuple[str, ...]] = frozenset(),
         tables: Callable[[list[str]], ResolvedTable] | None = None,
+        request: Request | None = None,
     ) -> None:
+        self._request = request if request is not None else Request({"type": "http"})
         self._absent = absent
         self._in_trash = in_trash
         self._table_answer = tables
@@ -57,6 +60,10 @@ class NamedResolver(Resolver):
             if tuple(segments) in self._absent
             else ResolvedTable(segments=segments, location=f"memory://{uuid_of('table', segments)}")
         )
+
+    @override
+    async def table_now(self, segments: list[str]) -> ResolvedTable:
+        return await self.table(segments)
 
     @override
     async def namespace_properties(self, segments: list[str], *, ns: LanceNamespace | None = None) -> dict[str, str] | None:

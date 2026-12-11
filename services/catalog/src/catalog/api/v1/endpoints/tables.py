@@ -8,6 +8,7 @@ from functools import partial
 from typing import Any, NoReturn
 from uuid import uuid4
 
+import anyio
 import lance
 from fastapi import APIRouter, Request, Response
 from fastapi.concurrency import run_in_threadpool
@@ -106,7 +107,6 @@ from catalog.services.registries import ProtectionChange
 from catalog.services.table_claims import DoorTable, ResolvedTable
 from catalog.services.tables import creation, hidden_branches, reads, refs, registering, rename, retirement, schema, writes
 from lakehouse.database import Database
-from lakehouse.events.control_emit import ControlEmitter, emit_control
 from lakehouse.events.control_events import CatalogControlEvent, ControlAction
 from lakehouse.events.lineage_events import DatasetUuids
 from lakehouse.governed import fga_ids
@@ -937,7 +937,7 @@ async def deregister_table(
     force: RaskFlag = False,
 ) -> DeregisterTableResponse:
     """Deregister the table at ``id`` (detach it without deleting data) via lance_namespace
-    ``deregister_table``, then revoke its FGA ownership and emit a best-effort ``deregister_table`` marker.
+    ``deregister_table``, then revoke its FGA ownership and send the ``deregister_table`` marker it filed before the detach.
 
     Protection-gated like drop (#73): deregister keeps bytes but REMOVES the object from governance —
     the flag's whole jurisdiction — so leaving it ungated would make "deregister, then delete the
@@ -946,24 +946,28 @@ async def deregister_table(
     A table no uuid identifies is the estate admin's to deregister (the router asks that rung for it, [[LH-534]]): it
     holds no grant, no record and no protection, since each is kept under a uuid, so its row is detached and its
     location's claim released, and the detach is announced on the control plane alone. Lineage refuses an event naming
-    a table by no uuid ([[LH-166]]), so the feed is not told, and no filing precedes that detach: its announcement names
-    no uuid the relay could judge a name by. Every other deregister's announcements are filed before the detach, so a
-    door failing after it still announces it ([[LH-576]]).
+    a table by no uuid ([[LH-166]]), so the feed is not told. Every deregister's announcements are filed before the
+    detach, that one's judged by its name and location, so a door failing after it still announces it ([[LH-576]]).
 
     A table's hidden branches are deleted for good before the detach, under the table's history fence, so a deregister
     while maintenance reclaims the table or a branch step holds its history answers 409 and detaches nothing."""
     # SAME AMPLIFIER AS create (see `catalog.api.idempotency`): a replay re-enters a door that
     # retires the id while the bytes stay. OPTIONAL, because the spec defines no such header and a stock client must keep working.
-    # A takeover runs again: a detach that landed leaves the name holding nothing, and the run refuses 404.
+    # A takeover is judged on what the detach leaves (`Unregistered`), recorded with the answer before the detach. A
+    # caller whose grants the detach revoked is refused by the router first, as on any missing name.
     named = fga_ids.canonical_object_id(parse_identifier(id))
-    converge = await keyed.begin(target=named, captured=idem.capture(named, _resolved_object(table)), takeover="rerun")
+    # A table no uuid identifies is captured by its name, the address its resend is then authorized by as its first
+    # attempt was: the estate admin's verb (`decisions.require_rung`).
+    unidentified = table.location is not None and table.uuid is None
+    captured = fga_ids.addressed_object("table", named) if unidentified else _resolved_object(table)
+    converge = await keyed.begin(target=named, captured=idem.capture(named, captured), takeover=announcer.landed)
     if converge.replay is not None:
         return DeregisterTableResponse.model_validate(converge.replay.body)
 
     segments = reconcile_body_id(parse_identifier(id), body.id if body else None)
     canonical = fga_ids.canonical_object_id(segments)
-    if table.location is not None and table.uuid is None:
-        response = await _deregister_unidentified(ns, database, table=table, control=control, token=context.token, segments=segments)
+    if unidentified:
+        response = await _deregister_unidentified(ns, database, table=table, announcer=announcer, converge=converge, token=context.token, segments=segments)
         await converge.remember(200, response)
         return response
     await hierarchy.require_table_unprotected(database, table, force=force)
@@ -977,6 +981,7 @@ async def deregister_table(
     gone = Unregistered(segments=segments, uuid=table_uuid, location=table.location or "")
     detached = _marker(announcer, context.token, gone, segments=segments, operation=DEREGISTER_TABLE, uuids=known)
     detached_event = _table_event(context.token, gone, action="table_deregistered", table_uuid=table_uuid, name=canonical, extra={}, named_by=known)
+    await converge.intend([gone], DeregisterTableResponse(id=segments, location=table.location))
     # The detach leaves the table's bytes, and the records end next, so a branch a recoverable delete hid is deleted for
     # good first ([[LH-429]]): left behind, its directory and the catalog's tag would stand with nothing to end them. The
     # purge runs before the detach, so a purge that fails refuses the deregister while the table is still registered and
@@ -1013,18 +1018,26 @@ async def deregister_table(
     return response
 
 
-async def _deregister_unidentified(
-    ns: LanceNamespace, database: Database, *, table: ResolvedTable, control: ControlEmitter, token: Caller | None, segments: list[str]
+async def _deregister_unidentified(  # noqa: PLR0913 — the door's collaborators
+    ns: LanceNamespace,
+    database: Database,
+    *,
+    table: ResolvedTable,
+    announcer: Announcer,
+    converge: idem.Converge,
+    token: Caller | None,
+    segments: list[str],
 ) -> DeregisterTableResponse:
     """Detach a table whose location no table's row holds, and announce it ([[LH-534]]).
 
-    Its control event names it by name (``table:<name>``), because no uuid object exists to name it by.
+    Its control event names it by name (``table:<name>``), because no uuid object exists to name it by. FILED BEFORE THE
+    DETACH (ADR 0205), landed once the name leads to its location no more and no row holds the location
+    (``Unregistered`` with no uuid), so a door that stops after its detach is announced by the catalog's relay, and a
+    keyed resend is answered from the same evidence, recorded with the answer before the detach.
     """
     canonical = fga_ids.canonical_object_id(segments)
-    response = await retirement.detach_unidentified(ns, database, table=table, segments=segments)
-    log.warning("unidentified_table_deregistered", extra={"table": canonical, "location": table.location})
-    await emit_control(
-        control,
+    location = table.location or ""
+    event = CatalogControlEvent(
         action="table_deregistered",
         object_type="table",
         object_id=fga_ids.addressed_object("table", canonical),
@@ -1032,6 +1045,14 @@ async def _deregister_unidentified(
         actor=actor_of(token),
         extra={},
     )
+    gone = Unregistered(segments=segments, uuid=None, location=location)
+    detached = Announcement(evidence=gone, message=ControlMessage(event=event))
+    await converge.intend([gone], DeregisterTableResponse(id=segments, location=table.location))
+    async with announcer.announcing(door="deregister_table", target=event.object_id, announcements=[detached]) as filing:
+        async with filing.changing():
+            response = await retirement.detach_unidentified(ns, database, table=table, segments=segments)
+        log.warning("unidentified_table_deregistered", extra={"table": canonical, "location": location})
+        await filing.send(detached)
     return response
 
 
@@ -1090,7 +1111,7 @@ async def register_table(
     )
     # SAME AMPLIFIER AS create (see `catalog.api.idempotency`): a replay re-enters a door that
     # MINTS an id and seeds its ownership. OPTIONAL, because the spec defines no such header and a stock client must keep working.
-    converge = await keyed.begin(target=fga_ids.canonical_object_id(parse_identifier(id)), takeover="rerun")
+    converge = await keyed.begin(target=fga_ids.canonical_object_id(parse_identifier(id)), takeover=announcer.landed)
     if converge.replay is not None:
         return RegisterTableResponse.model_validate(converge.replay.body)
 
@@ -1117,6 +1138,8 @@ async def register_table(
     if asked is None:
         # A registration made again: the backend answers it the spec's 409, and nothing is claimed or granted for it.
         return await _register_again(registration, body)
+    # The registration landed once its name resolves to the uuid minted for it.
+    await converge.intend([NameResolves(segments=segments, uuid=registration.table_uuid)], RegisterTableResponse(location=body.location))
     owed = await registering.claim_the_location(registration)
     response = await _register_or_take_back(registration, body, owed, context=context, resolver=resolver)
     location = await _registered_or_detached(registration, owed, context=context)
@@ -1235,7 +1258,8 @@ async def _detach_and_take_back(registration: registering.Registration, owed: ta
 async def _require_parent_or_deregister(
     registration: registering.Registration, owed: table_claims.Marked, context: AuthzContext, *, resolver: Resolver
 ) -> None:
-    """Refuse a registration whose namespace is not the one its request was authorized under, detaching it first."""
+    """Refuse a registration whose namespace is not the one its request was authorized under, or which a cascade above
+    it is dropping, detaching it first."""
     # The row is recorded by name, so the namespace it landed in is read now that it stands there ([[LH-585]]): one
     # dropped and created again since the router authorized this request is another namespace, and the registration
     # is detached before anything is admitted or announced for it.
@@ -1243,6 +1267,7 @@ async def _require_parent_or_deregister(
         await object_grants.require_parent_as_authorized(
             registration.ns, context.settings, context.client, resolver=resolver, resource="table", segments=registration.segments
         )
+        await object_grants.require_no_cascade_above(resolver, resource="table", segments=registration.segments)
     except Exception:
         await object_grants.undo_a_create_whose_parent_is_unread(
             context,
@@ -1433,13 +1458,14 @@ async def undrop_table(
     THE NAME IS FREE ONCE ITS TABLE IS DROPPED ([[LH-525]], ADR 0173 §9), so the door restores exactly the trashed table
     its caller names: the one dropped under the name, or, when several were, the one ``?uuid=`` names (409 listing each
     one's uuid and deadline otherwise). It restores that table's uuid, and so its grants and records. While another
-    table holds the name the undrop answers 409: two tables cannot share it. What it announces is filed before it takes
-    the location back, so a door failing after the re-registration still announces it ([[LH-576]]).
+    table holds the name the undrop answers 409: two tables cannot share it, and so it does (code 14) under a namespace a
+    cascade is dropping, the name detached again. What it announces is filed before it takes the location back, so a
+    door failing after the re-registration still announces it ([[LH-576]]).
     """
     segments = parse_identifier(id)
     canonical = fga_ids.canonical_object_id(segments)
     # As the table doors (`catalog.api.idempotency`): a replay under the caller's key answers the first attempt and re-enters nothing.
-    converge = await keyed.begin(target=canonical, takeover="rerun")
+    converge = await keyed.begin(target=canonical, takeover=announcer.landed)
     if converge.replay is not None:
         return RegisterTableResponse.model_validate(converge.replay.body)
     so = settings.storage_options()
@@ -1461,6 +1487,7 @@ async def undrop_table(
         source_uri=location,
     )
     restored_event = _table_event(token, named, action="table_undropped", table_uuid=restoring.uuid, name=canonical, extra={})
+    await converge.intend([named], RegisterTableResponse(location=body.location))
     undrop = uuid4().hex
     async with announcer.announcing(door="undrop_table", target=fga_ids.table_object(restoring.uuid), announcements=[restored, restored_event]) as filing:
         # THE CLAIM IS THE UNDROP'S JUDGEMENT (ADR 0230 §1): one statement claims the table's row where it is still
@@ -1470,9 +1497,9 @@ async def undrop_table(
             claimed = await trashing.claim_undrop(session, [restoring.uuid], by=undrop)
         if not claimed:
             return await _answer_an_unclaimed_undrop(database, restoring, name=canonical, standing=restoring.standing)
-        response = await _reattach_claimed(
-            ns, settings, database, claimed=_ClaimedUndrop(table=restoring.uuid, canonical=canonical, location=location, by=undrop), body=body
-        )
+        claim = _ClaimedUndrop(table=restoring.uuid, canonical=canonical, location=location, by=undrop)
+        response = await _reattach_claimed(ns, settings, database, claimed=claim, body=body)
+        await _require_no_cascade_above_the_undrop(ns, resolver, database, claimed=claim, segments=segments)
         await run_in_threadpool(warn_if_mixed_file_versions, location, so, table=canonical)
 
         # NO SEED — undrop is a PURE RESTORE (owner ruling, diff2 F10 item 4b). The recoverable drop keeps the
@@ -1533,6 +1560,31 @@ async def _reattach_claimed(
         # The catalog settles an undrop that stopped after its registration, so a table registered here is this one.
         log.info("undrop_table_already_registered", extra={"table": claimed.canonical})
         return RegisterTableResponse(location=claimed.location)
+
+
+async def _require_no_cascade_above_the_undrop(
+    ns: LanceNamespace, resolver: Resolver, database: Database, *, claimed: _ClaimedUndrop, segments: list[str]
+) -> None:
+    """Refuse an undrop that registered its table under a namespace a cascade is dropping, as a create is refused there
+    (:func:`object_grants.require_no_cascade_above`): the name detached again and the claim given up, the table staying
+    in the trash as it was. A detach that fails leaves the claim for the catalog to settle by what the name resolves to:
+    a table it then restores stands in that namespace, whose drop its backend refuses while it does.
+
+    Raises:
+        ConcurrentModificationError: A namespace above the table is being dropped.
+    """
+    try:
+        await object_grants.require_no_cascade_above(resolver, resource="table", segments=segments)
+    except ConcurrentModificationError as fenced:
+        above = f"a namespace above table {claimed.canonical} is being dropped by a cascade; the undrop was refused"
+        try:
+            await run_in_threadpool(native.call, ns, "deregister_table", DeregisterTableRequest(id=segments))
+            async with database.writing() as session:
+                await trashing.withdraw_step(session, [claimed.table], step="undrop", by=claimed.by)
+        except Exception as exc:  # noqa: BLE001 — the refusal is what the caller hears; the claim left standing is the catalog's to settle
+            log.error("undrop_refused_not_undone", extra={"table": claimed.canonical, "error": f"{type(exc).__name__}: {exc}"[:300]})
+            raise ConcurrentModificationError(f"{above}, and the table stands restored until the catalog settles its claim") from fenced
+        raise ConcurrentModificationError(f"{above} and the table is back in the trash") from fenced
 
 
 async def _answer_an_unclaimed_undrop(database: Database, restoring: registering.DropToRestore, *, name: str, standing: str | None) -> RegisterTableResponse:
@@ -1665,10 +1717,10 @@ async def rename_table(
     # Rename mints a new table identifier: ``new_namespace_id`` (else the source's own namespace) + ``new_table_name``.
     new_segments = rename_destination(segments, body.new_namespace_id, body.new_table_name)
     # The key binds the destination too: under it, a rename to another name is another operation ([[LH-576]]). A takeover
-    # runs again: a rename that landed leaves the source holding nothing, and the run refuses 404.
+    # is judged on the destination's name resolving to the table, recorded before the rename.
     source = fga_ids.canonical_object_id(segments)
     converge = await keyed.begin(
-        target=f"{source} -> {fga_ids.canonical_object_id(new_segments)}", captured=idem.capture(source, _resolved_object(table)), takeover="rerun"
+        target=f"{source} -> {fga_ids.canonical_object_id(new_segments)}", captured=idem.capture(source, _resolved_object(table)), takeover=announcer.landed
     )
     if converge.replay is not None:
         return RenameTableResponse.model_validate(converge.replay.body)
@@ -1709,6 +1761,7 @@ async def rename_table(
         extra={"from": fga_ids.canonical_object_id(segments), "to": fga_ids.canonical_object_id(new_segments)},
         named_by=destination_ids,
     )
+    await converge.intend([named], RenameTableResponse())
     async with announcer.announcing(door="rename_table", target=renamed, announcements=[moved, moved_event]) as filing:
         await run_in_threadpool(
             partial(
@@ -1721,6 +1774,9 @@ async def rename_table(
                 database=database,
                 root=root,
                 reparent=reparent,
+                # A cascade dropping the destination's namespace fenced it before it listed, so a name registered beneath
+                # it now is one it never drops: the rename is refused there and undone, as a create is.
+                admitted=partial(anyio.from_thread.run, partial(object_grants.require_no_cascade_above, resolver, resource="table", segments=new_segments)),
             )
         )
         await filing.send(moved)

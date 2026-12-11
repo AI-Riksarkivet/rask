@@ -2,6 +2,7 @@
 version a transaction committed, a branch's identifier, a tag's ref, and the table's commit log."""
 
 import logging
+from datetime import datetime
 from typing import Any, Final, cast
 
 import lance
@@ -35,6 +36,7 @@ __all__ = [
     "read_version_and_schema",
     "table_history",
     "tag_event_ref",
+    "tag_incarnation",
 ]
 
 
@@ -237,6 +239,14 @@ def tag_event_ref(location: str, so: StorageOptions, table_id: list[str], *, bra
         return {}
     identifier = branch_identifier(location, so, table_id, branch=ref)
     return {"branch": ref, **({BRANCH_IDENTIFIER_KEY: identifier} if identifier is not None else {})}
+
+
+def tag_incarnation(entry: object) -> str | None:
+    """The incarnation a listed tag is: its ``created_at``, which Lance stamps when the tag is created and keeps through
+    an update, so a tag deleted and created again under its name is another (measured on pylance 15.0.0, to the
+    microsecond; `lance_docs/lance/format/table/branch_tag.md`)."""
+    created = entry.get("created_at") if isinstance(entry, dict) else None
+    return created.isoformat() if isinstance(created, datetime) else None
 
 
 def identifier_of(entry: object) -> str | None:

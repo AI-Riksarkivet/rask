@@ -81,7 +81,7 @@ from pydantic import BaseModel, ConfigDict, JsonValue, PrivateAttr
 from catalog.api.dependencies import DatabaseDep, SettingsDep, app_wire
 from catalog.api.security import Caller, CurrentToken
 from catalog.core.run_context import INPUTS_HEADER, JOB_HEADER, JOB_NAMESPACE_HEADER, RUN_ID_HEADER
-from catalog.services import idempotency_records
+from catalog.services import idempotency_records, request_lease
 from catalog.services.announcement_intents import Evidence
 from catalog.services.tables.commits import KeyFence
 from lakehouse.database import Database
@@ -101,7 +101,7 @@ IdempotencyKeyHeader = Annotated[
             "the first request's response and applies nothing; the key sent with a different request, or on another door "
             "or object, is refused 400 (code 13). A resend after the first request was lost unanswered is answered with "
             "the first request's response where the catalog can prove that request landed (a recoverable drop, by its "
-            "trash record, and an insert, merge_insert, update or delete, by the commit its key stamped); is "
+            "trash record, a namespace's create, by its name naming the namespace it made, and an insert, merge_insert, update or delete, by the commit its key stamped); is "
             "refused 409 (code 14), its outcome unknown, on a door whose second run would apply again (a restore, a "
             "create with mode=Overwrite, a namespace's drop, a project's or a warehouse's delete) or where the name now "
             "names another object: read the object, then send a new key; and otherwise runs again against the state it "
@@ -277,10 +277,12 @@ class Converge(BaseModel):
         keyed doors raise before any write, gives it back, so the caller's corrected retry runs ([[LH-487]]); a fault, or
         anything else, ends its lease, since the write may have landed, so a resend takes the key over at once and judges
         what it finds. A takeover refused as of unknown outcome ends its lease too: giving the claim back would let the
-        next resend run the door as a new request."""
+        next resend run the door as a new request. So does a refusal raised after the door's change committed
+        (`request_lease.ChangeLanded`), whose change the resend's judge finds landed."""
         if self.database is None or self.held is None:
             return
-        if isinstance(exc, LanceNamespaceError) and not self.outcome_unknown and status_for(int(exc.code)) < 500:
+        refused_before_any_change = isinstance(exc, LanceNamespaceError) and not isinstance(exc, request_lease.ChangeLanded)
+        if refused_before_any_change and not self.outcome_unknown and status_for(int(exc.code)) < 500:
             await idempotency_records.release(self.database, self.held)
         else:
             await idempotency_records.mark_lost(self.database, self.held)

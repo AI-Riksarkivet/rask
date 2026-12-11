@@ -2,6 +2,7 @@
 
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import suppress
 from functools import partial
 from uuid import uuid4
 
@@ -11,6 +12,7 @@ from lance_namespace import (
     ConcurrentModificationError,
     CreateNamespaceRequest,
     CreateNamespaceResponse,
+    DeregisterTableRequest,
     DescribeNamespaceRequest,
     DescribeNamespaceResponse,
     DropNamespaceRequest,
@@ -18,6 +20,7 @@ from lance_namespace import (
     InternalError,
     InvalidInputError,
     LanceNamespace,
+    LanceNamespaceError,
     ListNamespacesResponse,
     ListTablesResponse,
     NamespaceAlreadyExistsError,
@@ -26,6 +29,7 @@ from lance_namespace import (
     NamespaceNotFoundError,
     RegisterTableRequest,
     TableAlreadyExistsError,
+    TableNotFoundError,
 )
 from pydantic import BaseModel, ConfigDict, SkipValidation
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -60,12 +64,19 @@ from catalog.core.lineage_emit import DROP_TABLE, REGISTER_TABLE
 from catalog.core.modes import CreateMode, DropBehavior, DropMode
 from catalog.core.namespace import warn_if_mixed_file_versions
 from catalog.schemas import ProtectionResponse, SetProtectionRequest, TrashEntry
-from catalog.services import namespace_subtrees, protections, trash_doors, trashing, warehouses
-from catalog.services.announcement_intents import Announcement, ControlMessage, NameResolves, NamespaceResolves, TrashedUnder, Unregistered
+from catalog.services import cascade_fences, namespace_subtrees, protections, request_lease, trash_doors, trashing, warehouses
+from catalog.services.announcement_intents import (
+    Announcement,
+    ControlMessage,
+    NameResolves,
+    NamespaceCreated,
+    NamespaceResolves,
+    TrashedUnder,
+    Unregistered,
+)
 from catalog.services.registries import ProtectionChange
 from catalog.services.tables import registering
 from lakehouse.database import Database
-from lakehouse.events.control_emit import emit_control
 from lakehouse.events.control_events import CatalogControlEvent, ControlUuids
 from lakehouse.events.lineage_events import DatasetUuids
 from lakehouse.governed import fga_ids
@@ -94,11 +105,16 @@ async def create_namespace(
     ns: NamespaceDep,
     context: AuthzContextDep,
     database: DatabaseDep,
-    control: ControlEmitterDep,
+    announcer: AnnouncerDep,
     resolver: ResolverDep,
     body: CreateNamespaceRequest | None = None,
 ) -> CreateNamespaceResponse:
-    """Create a namespace via ``create_namespace``, owned by its creator and joined to its parent before it is recorded."""
+    """Create a namespace via ``create_namespace``, owned by its creator and joined to its parent before it is recorded.
+
+    Its ``namespace_created`` event is filed before the backend records it, with the evidence that ends a create the
+    request stopped short of finishing (`NamespaceCreated`): a door that stopped after its write is completed by the
+    catalog's relay, which names the namespace its parent's child and then sends the event, and a keyed resend is
+    answered the create's success once that evidence holds."""
     # LANCE-ONLY (2026-08-15 ruling). A namespace carries no bytes, but its `properties` map is
     # where a client sets a DEFAULT format for the tables created under it — so accepting one here
     # would let the ruling be bypassed one level up from the door that enforces it.
@@ -118,7 +134,7 @@ async def create_namespace(
     # whole bucket, its owners included. Shape rung, so 400, and before the native call.
     hierarchy.require_namespace_depth(segments)
     # As the table doors (`catalog.api.idempotency`): a replay under the caller's key answers the first attempt and re-enters nothing.
-    converge = await keyed.begin(target=fga_ids.canonical_object_id(segments), takeover="rerun")
+    converge = await keyed.begin(target=fga_ids.canonical_object_id(segments), takeover=announcer.landed)
     if converge.replay is not None:
         return CreateNamespaceResponse.model_validate(converge.replay.body)
     req = body or CreateNamespaceRequest()
@@ -134,29 +150,42 @@ async def create_namespace(
     # ExistOk that keeps one, or a create the backend refuses, takes them back.
     await object_grants.seed_namespace_before_write(context, resolver=resolver, segments=segments, uuid=minted)
     create = _NamespaceCreate(ns=ns, context=context, database=database, resolver=resolver, segments=segments, minted=minted)
-    created = await _create_in_its_mode(create, req, create_mode)
-    response = created.response
-    if created.kept_existing:
-        # NOT ON THE `ExistOk` KEEP PATH, for the grants and for the ANNOUNCEMENT alike: the namespace kept is another
-        # caller's, under its own uuid and grants, and `namespace_created` would announce a creation that did not
-        # happen to every subscriber of the control stream.
-        await object_grants.take_back_seed(context, segments=segments, uuid=minted, reason="not_kept", resource="namespace")
-        if declared and (response.properties or {}).get(write_judge.REQUIRES_RUN_PROPERTY) != write_judge.REQUIRED:
-            # ExistOk keeps the namespace as it is, so a rule it does not already declare would not land. The rule is
-            # declared once (ADR 0211): saying so beats a 200 that quietly ignored the declaration.
-            raise NamespaceAlreadyExistsError(
-                f"namespace {id!r} already exists without {write_judge.REQUIRES_RUN_PROPERTY}; the rule is declared once, at create"
-            )
-        await converge.remember(200, response)
-        return response
+    created_event = await _namespace_created(context, resolver=resolver, segments=segments, minted=minted, req=req)
+    await converge.intend([created_event.evidence], CreateNamespaceResponse(properties=req.properties))
+    async with announcer.announcing(door="create_namespace", target=fga_ids.namespace_object(minted), announcements=[created_event]) as filing:
+        created = await _create_in_its_mode(create, req, create_mode)
+        response = created.response
+        if created.kept_existing:
+            # NOT ON THE `ExistOk` KEEP PATH, for the grants and for the ANNOUNCEMENT alike: the namespace kept is another
+            # caller's, under its own uuid and grants, and `namespace_created` would announce a creation that did not
+            # happen to every subscriber of the control stream. The filing, never sent, goes with the block.
+            await object_grants.take_back_seed(context, segments=segments, uuid=minted, reason="not_kept", resource="namespace")
+            if declared and (response.properties or {}).get(write_judge.REQUIRES_RUN_PROPERTY) != write_judge.REQUIRED:
+                # ExistOk keeps the namespace as it is, so a rule it does not already declare would not land. The rule is
+                # declared once (ADR 0211): saying so beats a 200 that quietly ignored the declaration.
+                raise NamespaceAlreadyExistsError(
+                    f"namespace {id!r} already exists without {write_judge.REQUIRES_RUN_PROPERTY}; the rule is declared once, at create"
+                )
+            await converge.remember(200, response)
+            return response
+        await _require_parent_or_drop(create)
+        await object_grants.name_namespace_child(context, resolver=resolver, segments=segments, uuid=minted)
+        await filing.send(created_event)
+    await converge.remember(200, response)
+    return response
 
-    async def _undo_create() -> None:
-        await run_in_threadpool(native.call, ns, "drop_namespace", DropNamespaceRequest(id=segments))
 
-    await _require_parent_or_drop(create, undo=_undo_create)
-    await object_grants.name_namespace_child(context, resolver=resolver, segments=segments, uuid=minted)
-    await emit_control(
-        control,
+async def _namespace_created(context: AuthzContext, *, resolver: Resolver, segments: list[str], minted: str, req: CreateNamespaceRequest) -> Announcement:
+    """The ``namespace_created`` event a create files before it writes. The create landed once its name resolves to the
+    uuid it minted under the parent it was authorized on, which a namespace another request created, an ExistOk kept and
+    an undone create never show."""
+    arrived = NamespaceCreated(
+        segments=segments,
+        uuid=minted,
+        parent=await objects.parent_now(resolver, context.settings, segments),
+        actor=context.token.subject if context.token is not None else "",
+    )
+    event = CatalogControlEvent(
         action="namespace_created",
         object_type="namespace",
         object_id=fga_ids.namespace_object(minted),
@@ -164,8 +193,7 @@ async def create_namespace(
         actor=actor_of(context.token),
         extra={"mode": req.mode, "properties": req.properties},
     )
-    await converge.remember(200, response)
-    return response
+    return Announcement(evidence=arrived, message=ControlMessage(event=event))
 
 
 class _NamespaceCreate(BaseModel):
@@ -227,12 +255,18 @@ async def _create_in_its_mode(create: _NamespaceCreate, req: CreateNamespaceRequ
     return _NamespaceCreated(response=response, kept_existing=kept_existing)
 
 
-async def _require_parent_or_drop(create: _NamespaceCreate, *, undo: Callable[[], Awaitable[None]]) -> None:
-    """Refuse a created namespace whose parent is not the one it was authorized under, undoing the create first."""
+async def _require_parent_or_drop(create: _NamespaceCreate) -> None:
+    """Refuse a created namespace whose parent is not the one it was authorized under, or which a cascade above it is
+    dropping, undoing the create first."""
+
+    async def undo() -> None:
+        await run_in_threadpool(native.call, create.ns, "drop_namespace", DropNamespaceRequest(id=create.segments))
+
     try:
         await object_grants.require_parent_as_authorized(
             create.ns, create.context.settings, create.context.client, resolver=create.resolver, resource="namespace", segments=create.segments
         )
+        await object_grants.require_no_cascade_above(create.resolver, resource="namespace", segments=create.segments)
     except Exception:
         # A Restrict drop, which removes the namespace only while it holds nothing, so the undo destroys nobody's data.
         await object_grants.undo_a_create_whose_parent_is_unread(
@@ -496,9 +530,33 @@ async def drop_namespace(
     converge = await keyed.begin(target=fga_ids.canonical_object_id(segments), takeover="unknown")
     if converge.replay is not None:
         return DropNamespaceResponse.model_validate(converge.replay.body)
+    target = _DropTarget(segments=segments, cascade=cascade, drop_mode=drop_mode, purge=purge, force=force, fence=uuid4().hex)
+    try:
+        return await _drop(ns, target, req, context=context, database=database, announcer=announcer, uuids=uuids, resolver=resolver, converge=converge)
+    finally:
+        if cascade:
+            # Whatever the cascade came to: what it dropped no longer stands, and what it refused stands as it was. A
+            # database that does not answer leaves the fence to its lease, and the door's own answer stands.
+            with suppress(LanceNamespaceError):
+                await cascade_fences.lower(database, by=target.fence)
+
+
+async def _drop(
+    ns: LanceNamespace,
+    target: _DropTarget,
+    req: DropNamespaceRequest,
+    *,
+    context: AuthzContext,
+    database: Database,
+    announcer: Announcer,
+    uuids: ObjectUuids,
+    resolver: Resolver,
+    converge: idem.Converge,
+) -> DropNamespaceResponse:
+    """The drop ``target`` asks for, from its identification to its answer, remembered under the caller's key."""
     identified = await _identify_the_drop(
         ns,
-        _DropTarget(segments=segments, cascade=cascade, drop_mode=drop_mode, purge=purge, force=force),
+        target,
         resolver=resolver,
         context=context,
         database=database,
@@ -514,12 +572,12 @@ async def drop_namespace(
             removal = await _trash_the_cascade(ns, plan, settings=context.settings, database=database, filing=filing)
             await converge.remember(200, removal.response)
             return removal.response
-        if cascade:
+        if target.cascade:
             # The dir backend cannot cascade (#117) — we enumerate and destroy bottom-up ourselves, announcing each table as
             # it goes ([[LH-495]]): the retry after a failure part-way lists only what still stands.
-            removal = await _destroy_announcing_each_table(ns, plan, settings=context.settings, database=database, filing=filing)
+            removal = await _destroy_announcing_each_table(ns, plan, settings=context.settings, database=database, filing=filing, fence=target.fence)
         else:
-            restricted = await _drop_restrict(ns, req, drop_mode=drop_mode, converge=converge)
+            restricted = await _drop_restrict(ns, req, drop_mode=target.drop_mode, converge=converge)
             if restricted.skipped:
                 return restricted.response
             # A Restrict drop removes no table itself.
@@ -543,6 +601,8 @@ class _DropTarget(BaseModel):
     drop_mode: DropMode
     purge: bool
     force: bool
+    #: The id the cascade's fence names its request by.
+    fence: str
 
 
 class _IdentifiedDrop(BaseModel):
@@ -595,6 +655,9 @@ async def _identify_the_drop(
     # list, a protected table under a cascade-dropped namespace died silently while the docstring
     # claimed protection covered it. The tuple-revoke below consumes the same list when FGA is on.
     if target.cascade:
+        # FENCED BEFORE IT LISTS (`catalog.services.cascade_fences`): a create recorded after the listing finds the fence
+        # and is undone and refused, so the cascade leaves nothing standing in the namespace it drops.
+        await cascade_fences.raise_fence(database, dropped.uuid, segments=target.segments, by=target.fence)
         # A CASCADE TOUCHES EXISTENCE EARLIER than the drop itself — it enumerates the subtree first —
         # so a `Skip` guarding only the drop below would still raise for the caller most likely to be
         # retrying. Narrow on purpose: this covers the NAMED namespace being absent, never a descendant
@@ -712,7 +775,7 @@ async def _trash_the_cascade(ns: LanceNamespace, plan: _DropPlan, *, settings: S
     The cascade's `namespace_dropped` is owed in the transaction that marks the subtree dropped (ADR 0230 §7) and sent
     once the subtree is detached, after a `drop_table` marker per table, as the table door sends one: a follower of the
     feed learns a table is gone only from these ([[LH-144]]), and the undrop sends a `register_table` marker per table.
-    The mark ended every protection it overrode, so an undrop restores the subtree unprotected.
+    A protection the mark overrode stays armed, so an undrop restores the subtree as protected as it was.
     """
     detached, owed = await namespace_subtrees.trash_subtree(
         ns, settings, database, cascade=plan.cascade, descendants=plan.drop.descendants, owe=partial(filing.owe, announcement=plan.dropped_namespace)
@@ -726,12 +789,19 @@ async def _trash_the_cascade(ns: LanceNamespace, plan: _DropPlan, *, settings: S
     return _CascadeRemoval(response=response, removed_tables=frozenset(tuple(item.segments) for item in detached))
 
 
-async def _destroy_announcing_each_table(ns: LanceNamespace, plan: _DropPlan, *, settings: Settings, database: Database, filing: Filing) -> _CascadeRemoval:
-    """Destroy a cascade's subtree bottom-up, sending each table's drop marker as it goes: the answer, and the tables removed."""
+async def _destroy_announcing_each_table(  # noqa: PLR0913 — the cascade's collaborators
+    ns: LanceNamespace, plan: _DropPlan, *, settings: Settings, database: Database, filing: Filing, fence: str
+) -> _CascadeRemoval:
+    """Destroy a cascade's subtree bottom-up, sending each table's drop marker as it goes: the answer, and the tables removed.
+
+    The fence on the namespace is renewed as each table goes (:func:`cascade_fences.renew`), so it holds for as long as
+    the cascade works, however many tables it removes: nothing marks a destroying cascade's namespace dropped before
+    its own drop, so without it a create past the fence's lease would stand on in a namespace the cascade then drops."""
     removed_tables: set[tuple[str, ...]] = set()
     async for table in namespace_subtrees.destroy_subtree(ns, settings, database, cascade=plan.cascade, descendants=plan.drop.descendants):
         removed_tables.add(tuple(table))
         await filing.send(plan.dropped_tables[tuple(table)])
+        await cascade_fences.renew(database, by=fence, segments=plan.cascade.segments)
     return _CascadeRemoval(response=DropNamespaceResponse(), removed_tables=frozenset(removed_tables))
 
 
@@ -814,11 +884,12 @@ async def undrop_namespace(
     restores the namespace its caller names (``?uuid=`` when several held the name, 409 listing each one's uuid and
     deadline otherwise) and what the cascade that dropped it filed under it, each object under its own uuid. While
     another namespace holds the name, or the parent's name is held by a namespace other than the one it was dropped
-    from, it answers 409."""
+    from, it answers 409, and so it does (code 14) under a namespace a cascade is dropping, what it restored detached
+    and dropped again."""
     segments = parse_identifier(id)
     canonical = fga_ids.canonical_object_id(segments)
     # As the table doors (`catalog.api.idempotency`): a replay under the caller's key answers the first attempt and re-enters nothing.
-    converge = await keyed.begin(target=canonical, takeover="rerun")
+    converge = await keyed.begin(target=canonical, takeover=announcer.landed)
     if converge.replay is not None:
         return CreateNamespaceResponse.model_validate(converge.replay.body)
     restoring = await _the_drop_to_restore(resolver, segments=segments, canonical=canonical)
@@ -851,6 +922,8 @@ async def undrop_namespace(
             )
         ),
     )
+    # The undrop landed once the namespace's name names the namespace it restores, as its own event is judged.
+    await converge.intend([restored_namespace.evidence], CreateNamespaceResponse(properties=record.properties))
     async with announcer.announcing(
         door="undrop_namespace", target=fga_ids.namespace_object(root_uuid), announcements=[*restored_tables.values(), restored_namespace]
     ) as filing:
@@ -858,7 +931,11 @@ async def undrop_namespace(
         await undrop.claim(name=canonical)
         try:
             response = await undrop.rebuild_namespaces(namespace_records, canonical=canonical)
-            async for restored in undrop.reregister_tables(table_records, root=root):
+            registered = [restored async for restored in undrop.reregister_tables(table_records, root=root)]
+            # Asked once the whole subtree is recorded, as every fenced door asks once its object is: a cascade above
+            # whose fence this reading misses lists all of it. Its tables are told only past it.
+            await undrop.require_no_cascade_above(resolver, segments=segments)
+            for restored in registered:
                 await filing.send(restored_tables[restored])
         except Exception:
             await undrop.give_back_the_rest()
@@ -930,6 +1007,12 @@ def _restored_table_markers(table_records: list[TrashRecord], announcer: Announc
     return restored_tables
 
 
+class UndropLeftStandingError(request_lease.ChangeLanded, ConcurrentModificationError):
+    """A namespace's undrop refused under a cascade's fence whose undo left part of the subtree restored (409, code 14):
+    what stands is confirmed live, so a resend under the caller's key is answered from what the first attempt left
+    rather than run afresh against a subtree no longer in the trash."""
+
+
 class _Undrop:
     """One undrop of a cascade's subtree: the rows it claims, what it has restored so far, and how it ends.
 
@@ -948,6 +1031,8 @@ class _Undrop:
         self._by = by
         self._subtree = subtree
         self._restored: list[str] = []
+        #: The tables it registered, which a refusal past their registration detaches again.
+        self._registered: set[str] = set()
         #: The table whose registration is in flight: a registration that fails may have landed.
         self._registering: str | None = None
 
@@ -988,6 +1073,63 @@ class _Undrop:
             self._restored.append(n_rec.uuid)
         return response
 
+    async def require_no_cascade_above(self, resolver: Resolver, *, segments: list[str]) -> None:
+        """Refuse an undrop whose subtree was recorded under a namespace a cascade is dropping, asked once every table of
+        it is registered, as a create is refused there (:func:`object_grants.require_no_cascade_above`): each table it
+        registered detached again, then each namespace it rebuilt dropped again deepest first, so each stays in the
+        trash as it was once its claim is given up. Where a detach or a drop fails, what stands stays restored, and the
+        cascade's own drop of the namespace above is refused while it stands.
+
+        Raises:
+            ConcurrentModificationError: A namespace above ``segments`` is being dropped, and all the undrop restored is
+                back in the trash.
+            UndropLeftStandingError: A namespace above ``segments`` is being dropped, and part of what the undrop restored
+                stands.
+        """
+        try:
+            await object_grants.require_no_cascade_above(resolver, resource="namespace", segments=segments)
+        except ConcurrentModificationError as exc:
+            above = f"a namespace above namespace {fga_ids.canonical_object_id(segments)} is being dropped by a cascade"
+            if await self._detach_the_registered() and await self._drop_the_rebuilt():
+                raise ConcurrentModificationError(f"{above}; the undrop was refused and what it restored is back in the trash") from exc
+            standing = ", ".join(sorted(record.id for record in self._subtree if record.uuid in self._restored))
+            raise UndropLeftStandingError(f"{above}; the undrop was refused, and what it could not take back stands restored: {standing}") from exc
+
+    async def _detach_the_registered(self) -> bool:
+        """Detach each table this undrop registered, and count it and each declared-only table restored no longer;
+        whether every detach landed. Never raises."""
+        detached = True
+        for record in [each for each in self._subtree if each.kind == "table" and each.uuid in self._restored]:
+            if record.uuid in self._registered and not await self._detached(record):
+                detached = False
+                continue
+            self._restored.remove(record.uuid)
+        return detached
+
+    async def _detached(self, record: TrashRecord) -> bool:
+        """Detach the table ``record`` names; whether its name no longer leads to it. Never raises."""
+        try:
+            with suppress(TableNotFoundError):
+                await run_in_threadpool(native.call, self._ns, "deregister_table", DeregisterTableRequest(id=parse_identifier(record.id)))
+        except Exception as exc:  # noqa: BLE001 — the refusal is what the caller hears; a table left registered is restored
+            log.error("undrop_refused_not_undone", extra={"table": record.id, "error": f"{type(exc).__name__}: {exc}"[:300]})
+            return False
+        return True
+
+    async def _drop_the_rebuilt(self) -> bool:
+        """Drop each namespace this undrop rebuilt, deepest first, and count it restored no longer; stop at the first
+        drop that fails, the namespaces above it staying restored. Whether every drop landed. Never raises."""
+        rebuilt = [each for each in self._subtree if each.kind == "namespace" and each.uuid in self._restored]
+        for record in sorted(rebuilt, key=lambda each: -each.id.count(CATALOG_DELIMITER)):
+            try:
+                with suppress(NamespaceNotFoundError):
+                    await run_in_threadpool(native.call, self._ns, "drop_namespace", DropNamespaceRequest(id=parse_identifier(record.id)))
+            except Exception as exc:  # noqa: BLE001 — the refusal is what the caller hears; a namespace left standing is restored
+                log.error("undrop_refused_not_undone", extra={"namespace": record.id, "error": f"{type(exc).__name__}: {exc}"[:300]})
+                return False
+            self._restored.remove(record.uuid)
+        return True
+
     async def reregister_tables(self, table_records: list[TrashRecord], *, root: str) -> AsyncIterator[str]:
         """Re-register each of the cascade's tables from its bytes and yield its id once it is registered, for the door
         to announce. A table only declared held no bytes and is restored unannounced."""
@@ -1010,6 +1152,7 @@ class _Undrop:
             except TableAlreadyExistsError:
                 log.info("undrop_table_already_registered", extra={"table": t_rec.id})
             self._registering = None
+            self._registered.add(t_rec.uuid)
             self._restored.append(t_rec.uuid)
             await run_in_threadpool(warn_if_mixed_file_versions, t_rec.location, so, table=t_rec.id)
             yield t_rec.id

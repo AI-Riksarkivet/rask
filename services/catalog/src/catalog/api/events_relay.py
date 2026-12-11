@@ -374,8 +374,9 @@ async def _measure(database: Database) -> Backlog:
 
 
 async def _judged(ctx: Tick, database: Database) -> FilingsSettled:
-    """Judge the filings doors that stopped left past their lease, through a door's own judges; a judgement the store,
-    OpenFGA or the database did not answer stops the judging for this tick and leaves its filing for the next."""
+    """Judge the filings doors that stopped left past their lease, through a door's own judges; a judgement OpenFGA or the
+    database did not answer stops the judging for this tick and leaves its filing for the next, and one the store did not
+    answer at its table's location leaves that filing alone and judges the next."""
     request, settings = ctx.request, ctx.settings
     resolver = Resolver(request, settings)
     # A door's announcer, for a judgement no caller asked for: the tick's scope carries no originator and no bearer.

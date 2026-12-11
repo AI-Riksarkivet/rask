@@ -22,6 +22,7 @@ event, and its reader keeps the copy that reaches it first.
 """
 
 import json
+from datetime import datetime
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -65,11 +66,16 @@ class TupleHeld(_Evidence):
 
 class NameResolves(_Evidence):
     """A table's name resolves to the table ``uuid`` names: a declare, a register, a rename or an undrop landed when the
-    name names it."""
+    name names it. A create landed when it names it ``written`` (holding a version, where a table only declared holds
+    none) and the table's first version is its ``attempt``'s: a table declared under the name is written by whichever
+    request writes it first, and only that one's create happened."""
 
     kind: Literal["name_resolves"] = "name_resolves"
     segments: list[str]
     uuid: str
+    written: bool = False
+    #: The create's attempt, which its first version carries as ``rask.create_attempt``.
+    attempt: str | None = None
 
 
 class Unregistered(_Evidence):
@@ -93,7 +99,9 @@ class Unregistered(_Evidence):
 
     kind: Literal["unregistered"] = "unregistered"
     segments: list[str]
-    uuid: str
+    #: ``None`` for a table no row identifies ([[LH-534]]): it is unregistered once its name no longer leads to
+    #: ``location`` and no row holds the location, a row of a door's step there included.
+    uuid: str | None
     location: str
 
 
@@ -105,6 +113,51 @@ class NamespaceResolves(_Evidence):
     segments: list[str]
     uuid: str
     held: bool
+
+
+class RefAt(_Evidence):
+    """A ref of the table whose dataset is at ``location``, read afresh from the dataset's own refs (``_refs/tags``,
+    ``_refs/branches``; `lance_docs/lance/format/table/branch_tag.md`): with no ``version``, the tag or branch ``name``
+    created at or after ``since`` (the tag's ``createdAt``, which an update keeps, the branch's ``createAt``, which Lance
+    stamps as the catalog's own process writes the ref), so a create stands landed through a later move of the tag; with
+    a ``version``, the tag naming ``version`` of ``branch``, moved at or after ``since`` (its ``updatedAt``); or, with
+    ``gone``, no ref of that name stands, or none of the incarnation ``identifier`` names (a tag's ``createdAt``, a
+    branch's ``branch_identifier``), so a ref created again under the name after the delete leaves the delete landed. A
+    create, an update or a delete of a tag or a branch landed so.
+
+    ITS LIMIT, as ``Unregistered``'s: the store cannot tell who deleted a ref, so once this door died another request's
+    delete of the same ref satisfies ``gone`` too, and both deletes are announced.
+    """
+
+    kind: Literal["ref_at"] = "ref_at"
+    location: str
+    ref: Literal["tag", "branch"]
+    name: str
+    gone: bool = False
+    since: datetime | None = None
+    branch: str | None = None
+    version: int | None = None
+    identifier: str | None = None
+
+
+class NamespaceCreated(_Evidence):
+    """A namespace's create landed: its name resolves to the namespace ``uuid`` names, the one its door minted, and the
+    name's parent is ``parent``, the object the door was authorized on and wrote the namespace's ``parent`` edge to.
+
+    The one evidence whose judge completes its change as it finds it landed: the create ends by naming the namespace a
+    child of its parent, the tuple that confers sight of the parent on whoever holds a rung beneath it, which a door
+    stopped after its write never wrote. The judge writes it as ``actor`` (an edge already there is kept), so the relay
+    and a keyed resend each end a stopped create whole, and the namespace's event goes out only once it is. A namespace
+    whose name's parent is another object than ``parent`` (dropped and created again around the create) is not judged
+    landed, so no edge confers sight of a parent the create was never authorized on.
+    """
+
+    kind: Literal["namespace_created"] = "namespace_created"
+    segments: list[str]
+    uuid: str
+    #: ``None`` where the door found no parent to name (authorization off, with a backend that keeps none).
+    parent: str | None
+    actor: str
 
 
 class ProjectStands(_Evidence):
@@ -160,6 +213,8 @@ type Evidence = Annotated[
     | NameResolves
     | Unregistered
     | NamespaceResolves
+    | NamespaceCreated
+    | RefAt
     | ProjectStands
     | ProjectGone
     | WarehouseEnded
@@ -243,3 +298,6 @@ class Filed(BaseModel):
     target: str
     identity: str
     evidence: Evidence
+    #: Filed where its lane is off: judged like any filing, so a change its judge ends is ended whatever the lane's switch
+    #: says, and then deleted, never published.
+    silent: bool = False
