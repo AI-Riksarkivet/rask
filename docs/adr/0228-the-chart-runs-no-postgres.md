@@ -35,6 +35,22 @@ store, bus and identity provider.
    runs the chart's OpenFGA is refused it, as it is refused the other development stand-ins.
 4. **rask backs up no database.** The grants live in OpenFGA's database, whose backup and restore are its owner's. The
    control-root backup stays: the control root is rask's own state on the object store.
+   *Amended 2026-12-12 ([[XC-243]]):* **rask documents the restore and proves it; the platform runs the backups.** The
+   catalog's database (ADR 0230), OpenFGA's and the object store are restored to ONE point by the procedure in
+   `docs/runbooks/RUNBOOK-restore.md`: both databases and every bucket taken inside the read-only window, after every
+   credential vended before it has expired, so any instant of the window is the same state; a store taken at another
+   time is a degraded restore, which the runbook names and never calls a restore point (a store newer than the
+   databases carries the commit reconcile's marks past commits the databases never recorded, which are then never
+   announced). The roles come from the platform's provisioning and never from a dump, then a new database credential
+   for every consumer and a rollout of every pod. In production each step is the platform's, with its own tooling:
+   `pg_dump`/`pg_restore` against `postgres.externalHost` as its DBA, and a copy of every bucket with its tags by the
+   store's administrator, accepted only when every bucket reads back equal to the backup's listing by key, size and
+   SHA-256 and by its objects' tags. `scripts/estate_backup.sh` is the development and lane form of those steps, and
+   refuses a cluster whose Postgres and store are not the development fixtures; `make backup-restore`
+   (`.dagger/backup_restore.go`) runs it, the logical form (a `pg_dump` per database and a copy of every bucket), against
+   an estate made through the catalog's doors, replaces the server and the store with empty ones, and fails on any
+   record that is not as it was backed up. A point-in-time restore of the server, which brings `pg_authid` back with it, and a
+   store snapshot are written in the runbook and not drilled. No backup runs in the release.
 5. **rask has no CloudNativePG prerequisite.** The operator fixture, its CRD bundle, `make k3s-crds` and the extension
    image build are gone.
 

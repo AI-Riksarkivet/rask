@@ -5,6 +5,7 @@ what it is handed. The wire is held to the OpenLineage schema by `tests/unit/tes
 """
 
 import asyncio
+import logging
 from typing import Any
 
 import pytest
@@ -314,20 +315,45 @@ def test_build_write_event_merge_carries_version() -> None:
     assert "rask_author" not in _facets(event)
 
 
-def test_a_write_is_announced_with_its_operation_and_version_under_the_commits_run_id() -> None:
+@pytest.mark.parametrize(
+    "transaction",
+    [
+        pytest.param("550e8400-e29b-41d4-a716-446655440000", id="its-transaction-read"),
+        # A door whose read of the commit's transaction failed (``transaction_unread``) cannot tell this commit from
+        # another that held its version number, so each announcement takes a fresh id, and the fallback is logged.
+        pytest.param(None, id="its-transaction-unread"),
+    ],
+)
+def test_a_write_is_announced_with_its_operation_and_version_under_the_commits_run_id(transaction: str | None, caplog: pytest.LogCaptureFixture) -> None:
     emitter = _Recording()
 
     def announce() -> str:
         uuids = DatasetUuids(table_uuid="0b6f8a52-4c1e-4f7a-9d3e-2a1c5b7e9f01")
-        asyncio.run(emitter.emit_write(table_id="a$b", namespace="a", author="alice", version=4, operation=MERGE_INSERT, fields=EmitFields(uuids=uuids)))
+        fields = EmitFields(uuids=uuids, transaction_uuid=transaction)
+        asyncio.run(emitter.emit_write(table_id="a$b", namespace="a", author="alice", version=4, operation=MERGE_INSERT, fields=fields))
         return str(emitter.events[-1]["run"]["runId"])
 
-    first, second = announce(), announce()
+    with caplog.at_level(logging.WARNING, logger="catalog.core.lineage_emit"):
+        first, second = announce(), announce()
     posted = emitter.events[-1]
     assert posted["job"]["name"] == "merge_insert.a$b"
     assert posted["outputs"][0]["facets"]["version"]["datasetVersion"] == "4"
+    if transaction is None:
+        assert (first != second, caplog.messages.count("run_id_not_derived")) == (True, 2)
+        return
     # Two announcements of one commit are one run ([[LH-497]]), under the empty key of a stack with no store.
-    assert first == second == commit_run_id(b"", table_uuid="0b6f8a52-4c1e-4f7a-9d3e-2a1c5b7e9f01", branch=None, branch_identifier=None, version=4)
+    assert (
+        first
+        == second
+        == commit_run_id(
+            b"",
+            table_uuid="0b6f8a52-4c1e-4f7a-9d3e-2a1c5b7e9f01",
+            branch=None,
+            branch_identifier=None,
+            version=4,
+            transaction_uuid=transaction,
+        )
+    )
 
 
 @pytest.mark.asyncio

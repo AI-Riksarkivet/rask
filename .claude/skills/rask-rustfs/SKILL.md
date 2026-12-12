@@ -191,6 +191,17 @@ policy (`docs:operations/high-availability/site-replication.md:146-152`). The `r
 integration pages run it as `rustfs/rc:latest`, a mutable tag (`docs:developer/integration/observability/loki.md:111`). `mc` through `/minio/admin` is unmeasured and its upstream is archived (the audit's § MinIO's status, git history at `64ef118a9`).
 Details in `references/security.md` § Provisioning.
 
+**The estate's backup and restore copies buckets as the store's administrator**, outside every rask identity, since no
+rask policy reads every bucket (`docs/runbooks/RUNBOOK-restore.md`; on the fixture, `scripts/estate_backup.sh`, which refuses any other store): the aws CLI the
+bucket-events job runs (`amazon/aws-cli:2.39.6`), path-style, signing with the root pair from
+`<release>-object-store-root`, which the script writes to a file of its run's own and removes, after clearing every AWS setting of the caller's environment. It restores only into an empty bucket or one `RESTORE_REPLACE=1` empties first, and reads every bucket back after, compared with the backup by key, size and SHA-256. Measured on 1.0.3
+(2026-12-12, a throwaway store and the `backup-restore` lane): `aws s3 sync` to a directory and back round-trips a
+20 MB multipart object byte for byte; `get-bucket-tagging` and `put-bucket-tagging` carry a bucket's `rask.warehouse`
+mark to a remade bucket; a key ending in `/` (a directory marker) is not copied, and carries no bytes. A bucket's event
+configuration is not copied: the fixture's CronJob puts it on every bucket again. The store's identities are not in any
+bucket; a replaced store gets them from git at the next sync (the provisioning hook), and a session it did not issue is
+refused.
+
 ## 5. The fixture's shape
 
 The fixture is **a local chart** (`deploy/fixtures/rustfs/chart`, `CHART=chart`, `WAIT=false`,

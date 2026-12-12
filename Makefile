@@ -1,4 +1,4 @@
-.PHONY: k3s-extra-values-check fga-store-check sbom registry-gc dagger-gc dev-gc help install build test lint lint-imports fmt clean typecheck knip comment-gate check coverage fga-test ci dev dev-k3s frontend-build frontend-check console-image claude-bootstrap k3s-install k3s-fixtures k3s-deps k3s-build k3s-import k3s-up k3s-values k3s-values-check helm-history helm-rollback k3s-down k3s-purge k9s bootstrap dev-registry prod-render-check chart-docs chart-docs-check alert-rules-check alert-rules-drill audit smoke-rustfs rustfs-lifecycle rustfs-provisioning schema-compat upgrade-from-previous governance-chain nats-auth release-handoff go-fmt operator-check operator-lane k3s-operator k3s-tenants scan-config scan-secrets scan-image seed-dev maintain-due e2e-isolation e2e-container-deletes e2e-fga-model
+.PHONY: k3s-extra-values-check fga-store-check sbom registry-gc dagger-gc dev-gc help install build test lint lint-imports fmt clean typecheck knip comment-gate check coverage fga-test ci dev dev-k3s frontend-build frontend-check console-image claude-bootstrap k3s-install k3s-fixtures k3s-deps k3s-build k3s-import k3s-up k3s-values k3s-values-check helm-history helm-rollback k3s-down k3s-purge k9s bootstrap dev-registry prod-render-check chart-docs chart-docs-check alert-rules-check alert-rules-drill audit smoke-rustfs rustfs-lifecycle rustfs-provisioning schema-compat upgrade-from-previous backup-restore governance-chain nats-auth release-handoff go-fmt operator-check operator-lane k3s-operator k3s-tenants scan-config scan-secrets scan-image seed-dev maintain-due e2e-isolation e2e-container-deletes e2e-fga-model
 
 help:
 	@echo "Targets:"
@@ -449,6 +449,13 @@ schema-compat: ## The previous release's catalog serves through this tree's migr
 # deploy/upgrade-from.yaml pins, read from the repository's history, as schema-compat reads it.
 upgrade-from-previous: ## The previous release upgraded to this tree, every kind of record read and written through both images during the rollout
 	$(DAGGER) call upgrade-from-previous --repo="$$(git rev-parse --path-format=absolute --git-common-dir)"
+
+# The restore point the platform's backups must make together (docs/runbooks/RUNBOOK-restore.md): this tree installed on
+# an empty k3s, an estate made through its doors and backed up by scripts/estate_backup.sh inside the read-only window,
+# more written, the Postgres server and the object store replaced with empty ones, the estate restored by the same script,
+# and every record read back as it was backed up.
+backup-restore: ## The estate backed up, its stores lost, and restored to the backup's point by the development form of the runbook's steps
+	$(DAGGER) call backup-restore
 
 # The provisioning hook's script against a throwaway RustFS that boots as the fixture does (root pair from files): a
 # policy the store refuses fails the run and leaves the stored one (XC-163).

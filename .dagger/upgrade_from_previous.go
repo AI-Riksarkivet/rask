@@ -161,11 +161,11 @@ func (m *Rask) pushCatalogImages(ctx context.Context, registry *dagger.Service, 
 	return pushImages(ctx, registry, pushed)
 }
 
-// reported is the lines of a stage's output that report: the client's phase lines and the script's `==>` lines.
+// reported is the lines of a stage's output that report: the clients' phase lines and the scripts' `==>` lines.
 func reported(out string) []string {
 	var lines []string
 	for line := range strings.SplitSeq(out, "\n") {
-		for _, prefix := range []string{"==> ", "seed: ", "both: ", "verify: ", "audits: "} {
+		for _, prefix := range []string{"==> ", "seed: ", "both: ", "after: ", "verify: ", "audits: "} {
 			if strings.HasPrefix(line, prefix) {
 				lines = append(lines, line)
 				break

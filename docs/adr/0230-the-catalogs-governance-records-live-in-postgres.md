@@ -434,6 +434,14 @@ Lakekeeper writes a drop, its soft-delete mark and its clean-up task in one tran
     floor. So a previous-image pod that restarts during the rollout, and a rollback by a git revert to an image at or
     above the floor, start, when that image carries revision `0033` or later. An image built before `0033` has no floor code and refuses every schema ahead of it, as
     every image did before: the floor protects a restart and a rollback from the first release after it on.
+    *The ids two images announce:* an event's id is derived, not stored, so a rollout keeps one commit under one id only
+    while both images derive it alike. The release that added the transaction's uuid to a commit's run id (XC-243,
+    `catalog.core.commit_ids`) does not: a commit an old pod announced, whose event row its database refused
+    (`event_not_owed`), is found by a new pod's reconcile within `catalog.commitReconcile.graceSeconds` and one period of
+    the deploy and announced under a second id. The estate is pre-production, so this release states the bound rather
+    than carry both derivations; from it on the ids are stable across releases (`docs/COMMIT-EVENTS.md` § Run ids across
+    releases, pinned by `services/catalog/tests/test_a_run_id_is_the_same_on_every_release.py`), and a later change to
+    the derivation is the same kind of change as a contract step.
 12. **With the database unavailable the catalog answers unavailable**, and its readiness says why. A client holding a
     vended credential keeps reading and writing a table's bytes until it expires.
     *Amended 2026-11-28 ([[LH-615]]):* how. (a) A door that reads the database answers its outage with the spec's 503

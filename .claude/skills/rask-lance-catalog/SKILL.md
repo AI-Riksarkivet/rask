@@ -869,6 +869,27 @@ through `catalog.core.schema.upgrade`, the Job's own path. It names both revisio
 (`services/catalog/tests/test_revision_0026_passes_each_tenants_converged_grant_to_the_declaring_identity.py`). The
 amendment lists every revision that touches rows and why each is tested or owed no test.
 
+**A restore is one point for four stores** (`docs/runbooks/RUNBOOK-restore.md`, ADR 0228 as amended): both databases
+and every bucket taken inside the read-only window, after every credential vended before it expired (a maintain-tier
+session can delete until then), so any instant of the window is the same state. A store taken at another time is a
+degraded restore, never a restore point: an older one leaves rows naming bytes that are gone, a newer one carries the
+commit reconcile's marks (`_commit_marks/`) past commits the databases never recorded, which are then never announced and
+answer 404 at the provenance door. The roles come from the platform's provisioning and never from a dump, then a forced
+new database credential for every consumer and a rollout of every pod. A commit's run id and envelope id are derived
+from its transaction's uuid as well as its version (`catalog.core.commit_ids`), so a commit that takes a discarded
+commit's version number after a restore is announced under an id of its own. In production the steps are the
+platform's tooling (`pg_dump`/`pg_restore` against `postgres.externalHost` as its DBA, a copy of every bucket with its
+tags by the store's administrator, accepted by a read-back equal by key, size, SHA-256 and object tags).
+`scripts/estate_backup.sh` is their development and lane form, refusing any cluster but the development fixtures'
+(`pg_dump`/`pg_restore` per database in the fixture's pod as its superuser; per bucket `aws s3 sync` out, an empty or
+replaced bucket and `aws s3 cp` in, tags of the bucket and its objects, the read-back, as the fixture store's root).
+`make backup-restore` (`.dagger/backup_restore.go`, `scripts/backup_restore.sh`, client
+`tests/e2e-py/backup_restore.py`, not collected by pytest) proves the logical form: it seeds the upgrade lane's estate on
+this tree, backs it up, writes more, replaces both fixtures with empty ones, restores, and requires the seeded estate
+exactly, the post-backup writes gone, the discarded and the new commit at one version announced under two ids, the
+declaration's tuples held, writes working, no new audit finding and no ERROR in a restored pod's log. A point-in-time
+restore of the server and a store snapshot are not drilled.
+
 ## Lifecycle
 
 Reclamation, scheduling and the GC design live in `services/maintenance` itself — read

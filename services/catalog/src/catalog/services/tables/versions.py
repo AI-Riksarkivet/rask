@@ -55,6 +55,9 @@ class CommitReadback(BaseModel):
     #: When the version was committed (the manifest's own time), ISO 8601 in UTC: the announcement's ``eventTime``, so
     #: the announcement and a re-announcement of the same commit carry the same instant ([[LH-497]]).
     committed_at: str | None = None
+    #: The uuid of the transaction the version records, which tells this commit from any other that held its version
+    #: number (:func:`catalog.core.commit_ids.commit_run_id`); ``None`` when it could not be read.
+    transaction_uuid: str | None = None
 
 
 def read_version_and_schema(
@@ -98,14 +101,32 @@ def read_version_and_schema(
         return CommitReadback(version=pin_version, schema_fields=[], uri=None)
     if pin_version is None:
         return CommitReadback(version=None, schema_fields=[], uri=uri)
-    when = commit_time(dataset)
+    when, transaction = commit_time(dataset), _transaction_uuid(dataset, pin_version)
     try:
-        return CommitReadback(version=pin_version, schema_fields=facet_fields(dataset.schema), uri=uri, committed_at=when)
+        return CommitReadback(version=pin_version, schema_fields=facet_fields(dataset.schema), uri=uri, committed_at=when, transaction_uuid=transaction)
     except BaseException as exc:  # noqa: BLE001 — a Rust panic is no Exception; is_fault passes the rest
         if not is_fault(exc):
             raise
         log.warning("schema_facet_read_failed", extra={"table": table_id, "error": str(exc)}, exc_info=exc)
-        return CommitReadback(version=pin_version, schema_fields=[], uri=uri, committed_at=when)
+        return CommitReadback(version=pin_version, schema_fields=[], uri=uri, committed_at=when, transaction_uuid=transaction)
+
+
+def _transaction_uuid(dataset: lance.LanceDataset, version: int) -> str | None:
+    """The uuid of the transaction ``version`` of ``dataset`` records (``lance_docs/lance/format/table/transaction.md``
+    § Transaction Types); ``None`` when it records none or could not be read.
+
+    Read on the handle the version was read back on: pylance 15.0.0 answers it from the manifest's inline transaction
+    section (§ Inline Transaction Sections), not the transaction file (measured 2026-12-12: with ``_transactions/``
+    deleted, a 1.5 MB transaction appending 20,000 fragments was still read, on a held handle and on a fresh open), so only a
+    fault of the store at this read leaves it unread."""
+    try:
+        transaction = dataset.read_transaction(version)
+    except BaseException as exc:  # noqa: BLE001 — a Rust panic is no Exception; is_fault passes the rest
+        if not is_fault(exc):
+            raise
+        log.warning("transaction_unread", extra={"uri": str(getattr(dataset, "uri", "")), "version": version, "error": str(exc)}, exc_info=exc)
+        return None
+    return transaction.uuid if transaction is not None else None
 
 
 def commit_time(dataset: lance.LanceDataset) -> str | None:

@@ -547,6 +547,7 @@ async def _announce_the_create_on_lineage(created: _Created, *, emitter: Lineage
                 run=run,
                 uuids=table_uuids,
                 event_time=readback.committed_at,
+                transaction_uuid=readback.transaction_uuid,
             ),
         )
     else:
@@ -564,6 +565,9 @@ async def _announce_the_create_on_lineage(created: _Created, *, emitter: Lineage
                 commits_rows=table.num_rows > 0 and committed,
                 uuids=table_uuids,
                 event_time=readback.committed_at,
+                # A response that names no version is read back at none, so no transaction is read: the create is then
+                # announced under a fresh run id rather than one derived for v1 (`LineageEmitter._run_id`).
+                transaction_uuid=readback.transaction_uuid,
                 committed=committed,
             ),
         )

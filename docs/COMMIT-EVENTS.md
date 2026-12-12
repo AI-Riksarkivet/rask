@@ -328,8 +328,10 @@ Context or the `rask.*` transaction properties of its commit is the announcement
   of events owed, so the reconcile reads no other service's table. It reads the tables a door committed to lately; a walk of every table
   (`catalog.commitReconcile.walkPeriodSeconds`, hourly by default) does the same and is what counts a version written
   past every door. A write's run id is derived from its commit (the table's uuid, ref, ref incarnation and
-  version, keyed by a secret only the catalog holds), so the write's own announcement and a re-announcement are one
-  run and carry one envelope id, whichever arrives first. The reconcile announces such a version by the state of the row of its
+  version, and the uuid of the transaction Lance recorded for the commit, keyed by a secret only the catalog holds), so
+  the write's own announcement and a re-announcement are one run and carry one envelope id, whichever arrives first, and
+  two commits that held one version number carry two (§ A restore). Two bounded cases give one commit a second id
+  (§ Run ids across releases). The reconcile announces such a version by the state of the row of its
   id: where no row stands it writes one owed and publishes it, as a door does (a row the bus then does not take is
   the relay's, and not counted as re-announced); where a row stands owed it does nothing,
   since the relay sends it, and does not count it as re-announced; a commit whose row was sent or refused has its
@@ -414,6 +416,39 @@ Context or the `rask.*` transaction properties of its commit is the announcement
   order the writes of one table by `rask_lance.version`, never by `seq` or by the bus's sequence.
 - The feed keeps a message for as long as the commit topic's stream does (`nats.streamMaxAgeSeconds`, seven days by
   default), so a follower that stops for longer is answered `reset` (see the cursor rule).
+
+### A restore
+
+The platform may restore the estate to a point before some commits (`docs/runbooks/RUNBOOK-restore.md`). The feed is
+no store a restore brings back, so what it served stays served, and after a restore:
+
+- **A table's versions can go backwards.** A commit the restore discarded was announced; the table is back at the
+  version before it, and the next commit to that table and ref takes the discarded commit's version number. The feed
+  then holds two announcements of one `rask_lance.version` of one table: the discarded commit's, then the new one's.
+  A follower that keeps state per version takes the later one as the version's content and re-reads the table there
+  (`DescribeTable`, `ListTableVersions`); it never assumes a version it saw once is the one the table holds.
+- **Ids stay unique per commit.** The two announcements carry two envelope ids, since each commit's id is derived from
+  its own transaction: a follower that acts on each id once acts on the new commit, and the stream does not drop it as
+  a duplicate.
+- **An event owed at the restore point is sent again**, under the id it was owed under, which a follower identifies
+  once.
+- **The cursor holds.** The stream is the same stream, so its sequence goes on; a restore of the bus itself is no part of
+  an estate restore.
+
+### Run ids across releases
+
+A commit's run id names its transaction's uuid from the release that added it to the derivation (XC-243) on, and is
+the same on every release after it. Two cases announce one commit under two ids, and a follower that keeps state per
+version (re-reading the table at `rask_lance.version`) is right in both:
+
+- **The upgrade to that release.** A commit the previous release announced, whose record of announcement it lost (the
+  database refused the row after the commit), is found by the new release's reconcile, within
+  `catalog.commitReconcile.graceSeconds` and one period of the deploy, and announced under the new derivation's id.
+- **A transaction the door could not read back.** The door reads the commit's transaction uuid on the handle it reads
+  the version back on; pylance 15.0.0 answers it from the manifest, not the transaction file (measured 2026-12-12: the
+  `_transactions/` directory deleted, a 1.5 MB transaction still read), so only a fault of the store at that read
+  leaves it unread. The door then announces under a fresh id and logs `transaction_unread` at WARNING; should the
+  reconcile also announce that commit (its record lost), the re-announcement carries the derived id, a second one.
 
 ## Telling people: the notifier contract
 

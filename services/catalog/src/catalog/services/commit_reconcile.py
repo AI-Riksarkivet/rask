@@ -16,9 +16,13 @@ writes that row in the transaction that owes the commit's event (`catalog.servic
 commit has both or neither; the path that publishes an event with no row by design writes it too, and so does this
 pass's own re-announcement. One query a table reads the rows recorded inside the pass's window
 (:class:`RecordedCommits`), so the pass reads no Lance table but the one it judges, and needs no service but the
-catalog's own database. A commit whose event went out with no row (the database failed right after the commit) has no
-provenance row either, so it is announced again; the stream then holds its event twice under one id where the first
-publish is outside the duplicate window, which a follower that already sees at-least-once delivery identifies by its id.
+catalog's own database. A version it looks for and that window does not hold is then looked up by its key, every such
+version of a ref in one statement, since a row's time and a manifest's are two clocks: a store restored beside its
+database stamps every manifest at the restore while each row keeps the time it was recorded, so a version the store
+calls young can have a row older than the window, and it was announced all the same. A commit whose event went out
+with no row (the database failed right after the commit) has no provenance row either, so it is announced again; the
+stream then holds its event twice under one id where the first publish is outside the duplicate window, which a
+follower that already sees at-least-once delivery identifies by its id.
 
 A version is looked for only once it is older than the grace (``LANCE_COMMIT_RECONCILE_GRACE_SECONDS``): the inline
 publish and the relay of events owed deliver a commit's own announcement well within it, and an announcement of one
@@ -33,7 +37,7 @@ Every function is BLOCKING IO; callers threadpool it.
 """
 
 import logging
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from datetime import datetime, timedelta
 from functools import partial
 from typing import Final
@@ -144,9 +148,32 @@ class RecordedCommits:
             self._recorded = self._database.read_blocking(partial(_recorded, table=self._table, since=self._since))
         return (ref, version) in self._recorded
 
+    def among(self, branch: str | None, branch_identifier: str | None, versions: Sequence[int]) -> frozenset[int]:
+        """Which of ``versions`` of the ref the catalog recorded, whenever it recorded them.
+
+        The window's rows answer first, and only a version they do not hold is looked up by its key, all of a ref's in
+        one statement: a version the store stamped young can have a row recorded long before, once the store was
+        restored (its objects stamped at the restore) beside a database that kept each row's own time.
+
+        Raises:
+            ServiceUnavailableError: The database did not answer: the pass decides nothing for this table.
+            InternalError: The database refused the read.
+        """
+        key = commit_records.ref_key(branch, branch_identifier)
+        held = frozenset(version for version in versions if self.holds(key, version))
+        rest = [version for version in versions if version not in held]
+        if not rest:
+            return held
+        found = self._database.read_blocking(partial(_recorded_among, table=self._table, branch=branch, branch_identifier=branch_identifier, versions=rest))
+        return held | found
+
 
 async def _recorded(session: AsyncSession, *, table: UUID, since: datetime) -> frozenset[tuple[str, int]]:
     return await provenance.recorded_since(session, table, since=since)
+
+
+async def _recorded_among(session: AsyncSession, *, table: UUID, branch: str | None, branch_identifier: str | None, versions: Sequence[int]) -> frozenset[int]:
+    return await provenance.recorded_among(session, table, branch=branch, branch_identifier=branch_identifier, versions=versions)
 
 
 def _listed_refs(dataset: lance.LanceDataset) -> list[tuple[str | None, str | None]]:
@@ -210,16 +237,18 @@ def scan_ref(
     branch: str | None,
     branch_identifier: str | None,
     mark: int | None,
-    announced: Callable[[str, int], bool],
+    announced: Callable[[str | None, str | None, Sequence[int]], frozenset[int]],
     horizon: timedelta,
     grace: timedelta,
     record_of: Callable[[str, int, str], commit_records.CommitAuthor | None],
     authenticates: bool,
 ) -> RefScan:
     """Every version of ``branch`` after ``mark``, older than ``grace`` and younger than ``horizon``, that the catalog
-    holds no record of announcing (``announced``, asked a ref's key and a version). ``root`` is the table at ``location``,
-    opened; ``announced`` is asked only once a version has to be looked for, so a ref with nothing after its mark costs no
-    read of the records.
+    holds no record of announcing (``announced``, asked the ref and every such version at once, and answering those it
+    recorded). ``root`` is the table at ``location``, opened; ``announced`` is asked only when a version has to be looked
+    for, so a ref with nothing after its mark costs no read of the records. A version's record is its row, whenever it
+    was written: a store restored beside its database stamps every manifest at the restore, so a version the store calls
+    young may have a row recorded long before.
 
     A VERSION'S AGE IS THE STORE'S (ADR 0179): the time the store stamped on its ``_versions/`` manifest
     (``LastModified``) against the store's own clock at one listing of the ref's ``_versions/``, the listing
@@ -251,6 +280,8 @@ def scan_ref(
         # Main's own listing holds no manifest after the mark, so the ref's version log is not read for one.
         return RefScan(branch=branch, branch_identifier=branch_identifier, mark=mark)
     after, before = at - horizon, at - grace
+    looked_for = sorted(version for version, when in stamped.items() if (mark is None or version > mark) and after <= when < before)
+    recorded = announced(branch, branch_identifier, looked_for) if looked_for else frozenset()
     missing: list[Commit] = []
     unauthored: list[int] = []
     forget: list[Commit] = []
@@ -264,7 +295,7 @@ def scan_ref(
         key=key,
         ref_location=ref_location,
         after=after,
-        announced=announced,
+        recorded=recorded,
         record_of=record_of,
         authenticates=authenticates,
     )
@@ -306,9 +337,8 @@ class _RefReading(BaseModel):
     key: str
     ref_location: str
     after: datetime
-    # Whether the catalog recorded the ref's commit at a version: asked only for a version being judged, so a ref with
-    # nothing to look for reads no record.
-    announced: Callable[[str, int], bool]
+    # The versions the pass looks for whose commit the catalog recorded, read once for the ref.
+    recorded: frozenset[int]
     record_of: Callable[[str, int, str], commit_records.CommitAuthor | None]
     authenticates: bool
 
@@ -325,7 +355,7 @@ class _VersionFinding(BaseModel):
 
 def _judge_version(reading: _RefReading, handle: lance.LanceDataset, version: int, *, when: datetime) -> _VersionFinding:
     """What :func:`scan_ref` makes of ``version``, read through ``handle`` and stamped ``when``, by the rules it states."""
-    announced = when < reading.after or reading.announced(reading.key, version)
+    announced = when < reading.after or version in reading.recorded
     try:
         commit = _commit_at(handle, version, branch=reading.branch, branch_identifier=reading.branch_identifier)
     except UnidentifiedCommitError as exc:
@@ -526,7 +556,7 @@ def reconcile_table(
                     branch=branch,
                     branch_identifier=identifier,
                     mark=marks.refs.get(commit_records.ref_key(branch, identifier)),
-                    announced=recorded.holds,
+                    announced=recorded.among,
                     horizon=timedelta(seconds=settings.commit_reconcile_horizon_seconds),
                     grace=timedelta(seconds=settings.commit_reconcile_grace_seconds),
                     record_of=lambda transaction_uuid, version, ref: commit_records.recorded(

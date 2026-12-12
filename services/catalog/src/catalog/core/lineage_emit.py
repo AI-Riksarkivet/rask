@@ -543,6 +543,9 @@ class EmitFields(BaseModel):
     branch_identifier: str | None = None
     #: Whether the commit added rows, which makes a create a write (:func:`build_write_event`).
     commits_rows: bool = False
+    #: The uuid of the transaction the commit recorded (``tables.versions.CommitReadback.transaction_uuid``), which the
+    #: run id is derived from with the version (:func:`commit_ids.commit_run_id`); ``None`` when unread.
+    transaction_uuid: str | None = None
     #: The table's and its namespace's uuids (ADR 0173 §10), which the output names beside its name.
     uuids: InstanceOf[DatasetUuids] | None = None
     #: The canonical id a rename moved the table from, the lifecycle facet's ``previousIdentifier``.
@@ -906,11 +909,25 @@ class BaseLineageEmitter:
         event_time = fields.event_time
         if version is None and table_uuid and event_time and operation in LIFECYCLE_MARKERS:
             return lifecycle_run_id((self._commit_ids or UnkeyedCommitIds()).key(), table_uuid=table_uuid, operation=operation, announced_at=event_time)
-        if version is None or not table_uuid:
-            # Time-ordered (UUIDv7), as the OpenLineage client mints a run id.
+        if version is None or not table_uuid or not fields.transaction_uuid:
+            # Time-ordered (UUIDv7), as the OpenLineage client mints a run id. A version whose transaction was not read
+            # (a read-back that failed, or a create whose response named no version, so nothing was read at one) cannot
+            # be told from another commit that held its number, so it is given no derived id: a derived one could be a
+            # discarded commit's after a restore. Its announcement's row records the commit, so the reconcile announces
+            # it no second time; should that record be lost, the reconcile's announcement carries the derived id, a
+            # second one (docs/COMMIT-EVENTS.md § Run ids across releases), which this warning names.
+            if version is not None and table_uuid:
+                log.warning("run_id_not_derived", extra={"table_uuid": table_uuid, "version": version, "branch": fields.branch})
             return str(uuid.uuid7())
         key = (self._commit_ids or UnkeyedCommitIds()).key()
-        return commit_run_id(key, table_uuid=table_uuid, branch=fields.branch, branch_identifier=fields.branch_identifier, version=version)
+        return commit_run_id(
+            key,
+            table_uuid=table_uuid,
+            branch=fields.branch,
+            branch_identifier=fields.branch_identifier,
+            version=version,
+            transaction_uuid=fields.transaction_uuid,
+        )
 
     async def _send(self, event: dict[str, Any], *, operation: str, table_id: str, commit: Commit | None) -> None:  # pragma: no cover — abstract
         raise NotImplementedError
@@ -936,6 +953,7 @@ async def emit_write_event(
     run: RunContext | None = None,
     commits_rows: bool = False,
     event_time: str | None = None,
+    transaction_uuid: str | None = None,
 ) -> None:
     """Publish a best-effort lineage event for a catalog mutation, awaited INLINE in the handler.
 
@@ -950,7 +968,7 @@ async def emit_write_event(
     passes the inputs its run names); ``run`` is that run, the event's ``parent``.
     ``commits_rows`` says the commit added rows, which makes a create a write (:func:`build_write_event`).
     ``event_time`` is when the commit was made, the event's ``eventTime``; a versioned event's run id is derived from
-    the commit (:mod:`catalog.core.commit_ids`).
+    the commit, ``transaction_uuid`` being its transaction's (:mod:`catalog.core.commit_ids`).
     Names come from ``fga_ids.canonical_object_id``, so the lineage Dataset is named as the catalog names the table.
 
     ``uuids`` reads the table's uuid and its namespace's, which the event names beside the names (ADR 0173 §10), and each
@@ -974,6 +992,7 @@ async def emit_write_event(
         run=run,
         commits_rows=commits_rows,
         event_time=event_time,
+        transaction_uuid=transaction_uuid,
     )
     call = await _write_call(written, uuids=uuids)
     await emitter.emit_write(table_id=call.table_id, namespace=call.namespace, author=author, version=version, operation=operation, fields=call.fields)
@@ -998,6 +1017,7 @@ class WrittenCommit(BaseModel):
     run: InstanceOf[RunContext] | None = None
     commits_rows: bool = False
     event_time: str | None = None
+    transaction_uuid: str | None = None
 
 
 class _WriteCall(BaseModel):
@@ -1026,6 +1046,7 @@ async def _write_call(written: WrittenCommit, *, uuids: UuidReader) -> _WriteCal
             commits_rows=written.commits_rows,
             uuids=table_uuids,
             event_time=written.event_time,
+            transaction_uuid=written.transaction_uuid,
         ),
     )
 

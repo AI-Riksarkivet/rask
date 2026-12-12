@@ -1447,7 +1447,7 @@ def test_a_commit_whose_author_record_cannot_be_read_is_neither_announced_nor_co
             branch=None,
             branch_identifier=None,
             mark=1,
-            announced=lambda _ref, _version: False,
+            announced=lambda _branch, _identifier, _versions: frozenset(),
             horizon=timedelta(hours=1),
             grace=timedelta(0),
             record_of=lambda transaction_uuid, version, ref: commit_records.recorded(
@@ -1528,7 +1528,7 @@ def test_a_version_landed_past_every_door_under_an_in_flight_commits_transaction
         branch=None,
         branch_identifier=None,
         mark=taken - 1,
-        announced=lambda _ref, _version: False,
+        announced=lambda _branch, _identifier, _versions: frozenset(),
         horizon=timedelta(hours=1),
         grace=timedelta(0),
         record_of=lambda transaction_uuid, version, ref: commit_records.recorded(

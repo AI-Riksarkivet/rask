@@ -1,9 +1,15 @@
 """The OpenLineage run id of a commit's announcement: derived from the commit, keyed by a secret only the catalog reads ([[LH-497]]).
 
-A committed version is announced as a run whose id the catalog derives from the commit's own coordinates: the table's
-uuid, the ref it landed on, that ref's incarnation and the version. The original announcement and a re-announcement the
-reconciler makes from the version log (`catalog.services.commit_reconcile`) carry the same id, so a follower that keys a
-run's terminal state on ``<runId>@COMPLETE`` keeps one however many arrive.
+A committed version is announced as a run whose id the catalog derives from the commit itself: the table's uuid, the
+ref it landed on, that ref's incarnation, the version, and the uuid of the transaction Lance recorded for the commit
+(``lance_docs/lance/format/table/transaction.md`` § Transaction Types: "a ``uuid`` field uniquely identifying the
+transaction"), read back from the version with ``LanceDataset.read_transaction``. The original announcement and a
+re-announcement the reconciler makes from the version log (`catalog.services.commit_reconcile`) read the one transaction,
+so they carry the same id, and a follower that keys a run's terminal state on ``<runId>@COMPLETE`` keeps one however many
+arrive. Two commits that held one version number carry two ids: a restore of the store and the catalog's database to a
+point before a commit gives its version number to the next commit (docs/runbooks/RUNBOOK-restore.md), and the
+coordinates alone would announce that commit under the id of the one it replaced, which a follower acting on an id once,
+and the bus inside its duplicate window, would drop.
 
 THE DERIVATION IS KEYED (owner, 2026-10-25). A follower that keeps the first event it took under a run id keeps that one,
 and a producer other than the catalog may publish a RunEvent with any run id. A run id computable from public facts (a
@@ -49,14 +55,16 @@ _REFRESH_SECONDS: Final = 300.0
 _RETRY_SECONDS: Final = 15.0
 
 
-def commit_run_id(key: bytes, *, table_uuid: str, branch: str | None, branch_identifier: str | None, version: int) -> str:
-    """The run id of the announcement of ``version`` of ``table_uuid`` on ``branch`` (``None`` = main), in that branch's
-    incarnation ``branch_identifier``: a UUIDv8 carrying 122 bits of HMAC-SHA256 under ``key``.
+def commit_run_id(key: bytes, *, table_uuid: str, branch: str | None, branch_identifier: str | None, version: int, transaction_uuid: str) -> str:
+    """The run id of the announcement of the commit whose transaction is ``transaction_uuid``, at ``version`` of
+    ``table_uuid`` on ``branch`` (``None`` = main), in that branch's incarnation ``branch_identifier``: a UUIDv8 carrying
+    122 bits of HMAC-SHA256 under ``key``.
 
     The incarnation is part of it because a deleted and recreated branch restarts its numbering, so ``(branch, version)``
-    alone names two commits (pylance 12 records a fresh ``branch_identifier`` per create).
+    alone names two commits (pylance 12 records a fresh ``branch_identifier`` per create); the transaction is, because a
+    restore hands a discarded commit's version number to the next commit.
     """
-    return _keyed_uuid(key, (table_uuid, branch or "", branch_identifier or "", str(version)))
+    return _keyed_uuid(key, (table_uuid, branch or "", branch_identifier or "", str(version), transaction_uuid))
 
 
 def lifecycle_run_id(key: bytes, *, table_uuid: str, operation: str, announced_at: str) -> str:

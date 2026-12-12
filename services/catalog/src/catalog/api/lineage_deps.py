@@ -135,6 +135,7 @@ async def emit_measured_write(
         inputs=run_inputs(run, judged=declared),
         run=run,
         commits_rows=commits_rows,
-        # The commit's own time, so a re-announcement of this commit is the same event ([[LH-497]]).
+        # The commit's own time and transaction, so a re-announcement of this commit is the same event ([[LH-497]]).
         event_time=readback.committed_at,
+        transaction_uuid=readback.transaction_uuid,
     )

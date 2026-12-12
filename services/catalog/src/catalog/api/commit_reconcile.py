@@ -46,6 +46,13 @@ what counts a version no door made, and what finds a lost announcement should an
 Both run on the catalog's own timers (`catalog.api.timers`), once a window whatever the replica count. A tick that
 overlaps another all the same (one that outlasts its window) announces a found version twice under the one event id the
 derived run id gives it, which a follower identifies once; a mark one writes lower than another's costs a re-read, never a skipped version.
+
+The id is the one the door announced only when the door and the tick derive it alike: from the commit's table, ref,
+version and transaction uuid (`catalog.core.commit_ids`). Two cases announce one commit under a second id, each named in
+docs/COMMIT-EVENTS.md § Run ids across releases: a commit a release before the transaction uuid joined the derivation
+announced, whose record of announcement was lost and which this tick finds after the upgrade (within the grace and a
+period of the deploy), and a commit whose door could not read its transaction back (``transaction_unread``) and so
+announced it under a fresh id.
 """
 
 import logging
@@ -274,6 +281,8 @@ async def _announce(
         run=commit.run,
         commits_rows=commit.commits_rows,
         event_time=commit.committed_at,
+        # The transaction the door read back too, so the re-announcement carries the id the door's announcement did.
+        transaction_uuid=commit.transaction_uuid,
     )
     with continuing(commit.traceparent):
         try:
