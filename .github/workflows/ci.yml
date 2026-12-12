@@ -65,12 +65,12 @@ jobs:
           DAGGER_NO_NAG: "1"
         run: dagger call test
 
-      # NO postgres/alembic gate anywhere in this workflow, by design. One used to stand in the old
-      # combined job calling `dagger call test-pg` ("alembic upgrade head from zero against a real
-      # postgres:16, then the core suite with DATABASE_URL") — but P7a deleted that whole plane (no app
-      # DB, no Alembic, no fleet DATABASE_URL; see CLAUDE.md) and the dagger module has no TestPg
-      # function to call. It could only ever fail, and it did. The surviving relational store (OpenFGA's
-      # Postgres) is proved by the e2e-stack job below.
+      # The catalog's database (ADR 0230) is proved by this job: `dagger call test` carries the development
+      # fixture's pinned Postgres (.dagger/postgres.go, at .localbin/postgres), on which every worker builds
+      # a template migrated by the catalog's Alembic revisions through the migration Job's own
+      # `catalog.core.schema.migrate`, and every test that reads a record gets a database cloned from it
+      # (tests/postgres_server.py). The migration command and the data revisions have tests of their own
+      # in that suite (ADR 0230 §11). OpenFGA's Postgres is proved by the e2e-stack job below.
 
   # The remaining hermetic gates, one runner each. `fail-fast: false` is the whole point of the matrix
   # here: the default (true) cancels the siblings the moment one leg fails, which would rebuild

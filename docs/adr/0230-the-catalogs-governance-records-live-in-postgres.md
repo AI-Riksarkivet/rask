@@ -308,6 +308,51 @@ Lakekeeper writes a drop, its soft-delete mark and its clean-up task in one tran
     *Amended 2026-11-28 ([[LH-613]]):* the Job is a bootstrap Job, a plain Job of the release named by its revision and
     an Argo CD `Sync` hook, not a Helm hook: the catalog's pods wait for the schema, so a post-install/post-upgrade hook
     would deadlock `--wait --wait-for-jobs` (`docs/chart/templates/_helpers.tpl.md`, "BOOTSTRAP JOBS").
+    *Amended 2026-12-12 ([[XC-243]]):* every revision is expand/contract. The Job and the Deployments are applied
+    together: a new pod waits for the schema in its init step, while the previous release's pods keep serving against
+    the schema the Job applied until they are replaced (`maxUnavailable: 0`), since a pod checks the revision only when
+    it starts. The rule a revision's author checks: **once the revision is applied, the previous release's image stays
+    correct for every read and write it makes, until its pods are replaced.** So (a) a new column is nullable, or keeps
+    its server default, for one release; (b) nothing the previous image reads or writes is dropped, renamed or given
+    another type; (c) no primary key or unique constraint the previous image's `ON CONFLICT` or its reads by key rely on
+    changes; (d) a closed value set (a `CHECK` list, or a `Literal` a row is read into) is learned by every reader one
+    release before any writer writes the new value; (e) a contract step (dropping the default, the column, the old
+    value) ships in the release after the one that stopped needing it; (f) a revision that moves or rewrites rows ships
+    a test that starts from a database populated at the revision before it.
+    Measured against the revisions that already shipped, three break it, and the rule would have split each in two.
+    `0025` adds `declared_grants.source` NOT NULL and drops its default in the same revision, so the previous image's
+    insert of a grant, which names no `source`, is refused; it also widens the key to include `source`, while the
+    previous image reads every record as the converge's and deletes by `(object, relation, grantee)`, so an old
+    replica's converge takes back a record the identity wrote (read from `catalog.services.declaration` at
+    `06c329312^`). `0027` adds `declared_grants.written` NOT NULL and drops its default in the same revision, which
+    refuses the previous image's inserts the same way. `0032` adds `judge` to `governed_objects.owed_step`'s `CHECK` in
+    the release whose image writes it, while the previous image reads that column into a closed `Literal`
+    (`lakehouse.records.governed_objects.OwedStep`), so an old pod answers 500 on a row a new pod claimed.
+    The revisions that touch rows, swept 2026-12-12 for DML and for a column added with a default to a table that
+    already held rows, each with its test or why none is owed:
+    `0026` moves the converge's records on a tenant's objects to the identity (an `INSERT … SELECT` and a `DELETE`):
+    tested from a populated `0025`
+    (`services/catalog/tests/test_revision_0026_passes_each_tenants_converged_grant_to_the_declaring_identity.py`).
+    `0015` deletes every table's row of `rask.governed_objects` (`kind = 'table'`) and leaves each namespace's: a
+    deliberate wipe under decision 13 (nothing is migrated), whose one result worth checking, that the namespace rows
+    stay, is not tested: a new install runs it on an empty table and the development estate is already past it, which
+    is the only reason it is owed none. `0006` rewrites the key columns of six tables to `COLLATE "C"`: every value is
+    kept as it was and only the order its comparisons give changes, so no row has a value to check. `0012` (`residue`
+    false, `refusals` 0) and `0015` (`revision` 1) add a NOT NULL column with a constant default they keep, and
+    `0025` (`source` `converge`) and `0027` (`written` true) add one with a constant default they then drop: Postgres
+    gives every existing row the constant without rewriting it, so the value is the revision's one literal and no
+    row-dependent result exists to test; `0025`'s and `0027`'s break is (a) and (e), not their data.
+    What holds it: (f) is held by the revision's author and its review, and `0026`'s test is the first; nothing fails a
+    data revision that ships without one. A data-revision test rebuilds its database at the revision before the one it
+    proves (`tests.postgres_server.PostgresServer.database_at`), writes rows there and applies exactly that revision
+    (`migrate_to`), both through `catalog.core.schema.upgrade`, the path the migration Job applies its image's newest by.
+    (a) to (e) are held by the author and review too, until the schema-compatibility lane that runs the previous
+    release's image against the new schema, which XC-243 adds next and which does not exist yet.
+    What the rule does not yet give: only the previous release's pods already running are protected. A previous-image
+    pod that restarts during the rollout, and a rollback to the previous image, are still refused at start (the schema
+    is ahead of it), since an image cannot tell a schema that only expanded past its own from one that also contracted.
+    XC-243's next piece fixes it: each revision records the oldest image head it still serves (a schema floor), and a
+    pod accepts a schema ahead of it whose floor is at or below its own head, proven by the schema-compatibility lane.
 12. **With the database unavailable the catalog answers unavailable**, and its readiness says why. A client holding a
     vended credential keeps reading and writing a table's bytes until it expires.
     *Amended 2026-11-28 ([[LH-615]]):* how. (a) A door that reads the database answers its outage with the spec's 503

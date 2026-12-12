@@ -810,6 +810,16 @@ deadline. It retries a server that refuses its connection for 600 s. Its log end
 There are no down migrations: rolling a release back to an image older than the schema leaves its catalog pods
 refusing to start, as below, until a release at least as new is applied.
 
+**The previous release's pods serve against the new schema until they are replaced.** The Job and the Deployments are
+applied together, a new pod waits in its init step for the schema, and the replicas already running keep serving
+(`maxUnavailable: 0`) against the schema the Job applied, since a running pod checks its revision only when it started.
+Every revision therefore follows the expand/contract rule of
+[ADR 0230](adr/0230-the-catalogs-governance-records-live-in-postgres.md) § 11: the previous image stays correct for its
+reads and writes until its pods are gone, and what it stopped needing is removed one release later. A revision that
+breaks the rule shows during the roll as refused writes or 500s from the replicas not yet replaced, not as a failed Job.
+Only the replicas already running are covered: a previous-release pod that restarts during the roll is refused at start
+as a rollback is (below), since the schema is ahead of its image.
+
 **What a catalog or maintenance pod prints when it will not start.** Its init container `schema` (`python -m
 catalog.schema wait`, as its own base role) waits up to `postgres.catalog.schemaWaitSeconds` (600 s) for the database
 to hold its image's revision, and a catalog checks again before it serves. Either refuses with one of two lines:

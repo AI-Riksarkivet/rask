@@ -831,6 +831,22 @@ put-if-absent stays its commit point (ADR 0230 §3), and that conditional-put pr
 `cas`-marker e2e suites: `test_object_store_cas_e2e.py` (Lance's own manifest commits) and `test_registry_cas_e2e.py`
 (the registry seam, contended 8-way).
 
+A revision is expand/contract (ADR 0230 §11, amended for XC-243). The release's migration Job (`python -m catalog.schema
+migrate`) and the Deployments are applied together, and the previous release's pods keep serving against the new schema
+until they are replaced (`maxUnavailable: 0`; a pod checks the revision only at boot), so a revision keeps the previous
+image correct: a new column nullable or defaulted for one release, nothing it reads or writes dropped, renamed or
+retyped, no key its `ON CONFLICT` or reads rely on changed, a new value of a closed set (`CHECK`, a `Literal` a row is
+read into) taught to readers a release before a writer writes it, and each contract step one release later. Only the
+pods already running are protected: a previous-image pod that restarts mid-rollout, and a rollback, are still refused at
+start until each revision records a schema floor (XC-243's next piece). A revision that moves or rewrites rows ships a
+test that starts from a database populated at the revision before it, which nothing but review enforces: the test calls
+`postgres.database_at(postgres_database, "<before>")` (`tests.postgres_server.PostgresServer`: the schema emptied, the
+database the migrator's, the revisions applied up to `<before>`), writes its rows there as the superuser, then
+`postgres.migrate_to(postgres_database, "<revision>")`, which applies exactly the one revision it proves; both go
+through `catalog.core.schema.upgrade`, the Job's own path. It names both revisions literally and keeps them for good
+(`services/catalog/tests/test_revision_0026_passes_each_tenants_converged_grant_to_the_declaring_identity.py`). The
+amendment lists every revision that touches rows and why each is tested or owed no test.
+
 ## Lifecycle
 
 Reclamation, scheduling and the GC design live in `services/maintenance` itself — read

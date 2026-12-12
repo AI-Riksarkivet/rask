@@ -6,7 +6,10 @@ pending revision in ONE transaction, behind a transaction-scoped advisory lock, 
 once and a failed run leaves the schema where it was. It connects on a credential the store's database engine issues it
 for that one migration, held in memory and ended with its store login when the migration ends ([[LH-614]]). A catalog pod waits for the image's revision (:func:`wait`, its
 init step) and checks again before it serves (:func:`require_schema`); a schema behind or ahead of the image refuses
-either, since no code of this image is right for it. There are no down migrations.
+either. Behind, the image's code needs what a pending revision makes. Ahead, the refusal is a choice made at start: a
+pod already running keeps serving against a schema a newer release applied, which every revision is written to allow
+(ADR 0230 §11's expand/contract rule), but a starting image cannot tell a schema that only expanded past its own from one
+that also contracted, so it refuses any revision it does not know. There are no down migrations.
 """
 
 import asyncio
@@ -56,6 +59,7 @@ __all__ = [
     "head",
     "migrate",
     "require_schema",
+    "upgrade",
     "wait",
 ]
 
@@ -272,11 +276,16 @@ async def wait(settings: SchemaSettings) -> str:
     return newest
 
 
-def _upgrade(connection: Connection, roles: MigrationRoles) -> None:
+def upgrade(connection: Connection, roles: MigrationRoles, revision: str = "head") -> None:
+    """Apply the revisions from the one ``connection``'s database holds up to ``revision``, inside the transaction
+    ``connection`` holds, each granting to ``roles``. The release always applies its image's newest (:func:`migrate`); a
+    test of a revision that moves rows stops at the revision before it."""
+    # Alembic writes its version table into the schema before the first revision runs.
+    connection.execute(CreateSchema(SCHEMA, if_not_exists=True))
     config = _config()
     config.attributes["connection"] = connection
     config.attributes[MIGRATION_ROLES] = roles
-    command.upgrade(config, "head")
+    command.upgrade(config, revision)
 
 
 async def _connect_patiently(engine: AsyncEngine, wait_seconds: float) -> AsyncConnection:
@@ -301,11 +310,9 @@ async def _apply(connection: AsyncConnection, roles: MigrationRoles, *, lock_tim
     async with connection.begin():
         await connection.execute(select(func.pg_advisory_xact_lock(_MIGRATION_LOCK)))
         await connection.execute(select(func.set_config("lock_timeout", f"{round(lock_timeout_seconds * 1000)}ms", True)))
-        # Alembic writes its version table into the schema before the first revision runs.
-        await connection.execute(CreateSchema(SCHEMA, if_not_exists=True))
         if (ahead := _ahead(await _held(connection), head())) is not None:
             raise ahead
-        await connection.run_sync(_upgrade, roles)
+        await connection.run_sync(upgrade, roles)
 
 
 async def migrate(settings: MigrateSettings) -> str:

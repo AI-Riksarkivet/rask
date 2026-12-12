@@ -33,8 +33,11 @@ from typing import Final
 import psycopg
 from psycopg import sql
 from pydantic import BaseModel, ConfigDict
+from sqlalchemy import create_engine, text
+from sqlalchemy.pool import NullPool
 
-from catalog.core.schema import MigrateSettings, migrate
+from catalog.core.schema import MigrateSettings, MigrationRoles, migrate, upgrade
+from lakehouse.database import SCHEMA
 from tests import database_credentials
 from tests.certificates import mint_ca, mint_server_certificate
 from tests.loopback import free_ports
@@ -264,6 +267,36 @@ class PostgresServer:
                 **source,
             }
         )
+
+    def database_at(self, database: PostgresDatabase, revision: str) -> None:
+        """Rebuild ``database``'s schema at ``revision`` and no further: the catalog's schema emptied, the database given
+        to the migrator, which owns the release's, and every revision up to ``revision`` applied (:meth:`migrate_to`).
+
+        A data-revision test (ADR 0230 §11) starts here, at the revision before the one it proves, writes rows there as
+        the superuser, and then applies exactly that one revision with :meth:`migrate_to`. It names both revisions
+        literally, and keeps them for good: a later revision never moves its pair.
+        """
+        with psycopg.connect(database.url, autocommit=True) as superuser:
+            superuser.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(SCHEMA)))
+            superuser.execute(sql.SQL("ALTER DATABASE {} OWNER TO {}").format(sql.Identifier(database.name), sql.Identifier(ROLES.migrator)))
+        self.migrate_to(database, revision)
+
+    def migrate_to(self, database: PostgresDatabase, revision: str) -> None:
+        """Apply the catalog's revisions to ``database`` from the one it holds up to ``revision``, in one transaction,
+        through the code path the migration Job applies its image's newest by (:func:`catalog.core.schema.upgrade`).
+
+        The session is the server's superuser acting as the migrator (``SET LOCAL ROLE``), so what the revisions create
+        is the migrator's, as on the estate; the Job's own login, a credential the store issues, and its advisory lock
+        are the migration command's tests' to prove. A database already past ``revision`` is refused by Alembic: there
+        are no down migrations.
+        """
+        engine = create_engine(f"postgresql+psycopg://{SUPERUSER}@127.0.0.1:{self.port}/{database.name}", poolclass=NullPool)
+        try:
+            with engine.begin() as connection:
+                connection.execute(text(f'SET LOCAL ROLE "{ROLES.migrator}"'))
+                upgrade(connection, MigrationRoles(catalog=ROLES.catalog, maintenance=ROLES.maintenance), revision)
+        finally:
+            engine.dispose()
 
     def create_database(self) -> PostgresDatabase:
         """A new database cloned from the template, under a name no other test holds."""
