@@ -85,18 +85,33 @@ func (m *Rask) pushSourceImages(ctx context.Context, src *dagger.Directory, tool
 	if err != nil {
 		return fmt.Errorf("listing the images the render names: %w", err)
 	}
-	// crane's image runs as a non-root user, and a mounted archive is root's.
-	pusher := dag.Container().From(craneImage).WithUser("0").WithServiceBinding("rask-registry", registry)
+	var pushed []sessionImage
 	for _, line := range strings.Split(strings.TrimSpace(images), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) != 2 {
 			return fmt.Errorf("side_loaded_images.py printed %q, not `<image> <stem>`", line)
 		}
-		ref, stem := fields[0], fields[1]
-		archive := "/images/" + stem + ".tar"
+		pushed = append(pushed, sessionImage{ref: fields[0], image: m.Image(src, fields[1], "", "", "", nil, "").AsTarball()})
+	}
+	return pushImages(ctx, registry, pushed)
+}
+
+// sessionImage is one image archive and the reference it is pushed under, below library/ in a session registry.
+type sessionImage struct {
+	ref   string
+	image *dagger.File
+}
+
+// pushImages pushes each of `images` to `registry` as library/<ref>, where a cluster from emptyCluster pulls the bare
+// reference a render names.
+func pushImages(ctx context.Context, registry *dagger.Service, images []sessionImage) error {
+	// crane's image runs as a non-root user, and a mounted archive is root's.
+	pusher := dag.Container().From(craneImage).WithUser("0").WithServiceBinding("rask-registry", registry)
+	for i, pushed := range images {
+		archive := fmt.Sprintf("/images/%d.tar", i)
 		pusher = pusher.
-			WithMountedFile(archive, m.Image(src, stem, "", "", "", nil, "").AsTarball()).
-			WithExec([]string{"push", "--insecure", archive, "rask-registry:5000/library/" + ref}, dagger.ContainerWithExecOpts{UseEntrypoint: true})
+			WithMountedFile(archive, pushed.image).
+			WithExec([]string{"push", "--insecure", archive, "rask-registry:5000/library/" + pushed.ref}, dagger.ContainerWithExecOpts{UseEntrypoint: true})
 	}
 	if _, err := pusher.Sync(ctx); err != nil {
 		return fmt.Errorf("pushing the images to the session registry: %w", err)
@@ -173,19 +188,26 @@ func runInstall(ctx context.Context, cluster *dagger.Container, what string) (st
 // runScript runs the command line `script` in `cluster` (installer's container) once clusterReady holds, returning its
 // output; a cluster that never readies or a script that exits non-zero returns that output in the error, naming `what`.
 func runScript(ctx context.Context, cluster *dagger.Container, script string, what string) (string, error) {
+	_, out, err := ranScript(ctx, cluster, script, what)
+	return out, err
+}
+
+// ranScript is runScript that also returns the container after the script, so a later script reads what this one
+// wrote.
+func ranScript(ctx context.Context, cluster *dagger.Container, script string, what string) (*dagger.Container, string, error) {
 	run := cluster.WithExec([]string{"bash", "-c", clusterReady + script}, dagger.ContainerWithExecOpts{Expect: dagger.ReturnTypeAny})
 	out, err := run.Stdout(ctx)
 	if err != nil {
-		return "", err
+		return nil, "", fmt.Errorf("running %s: %w", what, err)
 	}
 	code, err := run.ExitCode(ctx)
 	if err != nil {
-		return "", fmt.Errorf("reading %s's exit code: %w", what, err)
+		return nil, "", fmt.Errorf("reading %s's exit code: %w", what, err)
 	}
 	if code != 0 {
-		return "", fmt.Errorf("%s did not complete (exit %d):\n%s", what, code, out)
+		return nil, "", fmt.Errorf("%s did not complete (exit %d):\n%s", what, code, out)
 	}
-	return out, nil
+	return run, out, nil
 }
 
 // kubectlBinary is the pinned kubectl for the client side of InstallFromEmpty, read off the release archive for the

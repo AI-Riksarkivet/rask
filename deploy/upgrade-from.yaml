@@ -1,9 +1,11 @@
-# The previous release the schema-compatibility lane upgrades from (`dagger call schema-compat`, `make schema-compat`,
-# .dagger/schema_compat.go): the commit whose catalog image and lifecycle e2e module the lane runs against this tree's
-# schema (ADR 0230 § 11). Until a release exists it is the catalog commit the development estate ran before the change
-# under test, moved by hand when a release candidate is cut; once releases are published it names the release's commit.
+# The previous release the upgrade lanes upgrade from (ADR 0230 § 11): the commit whose catalog image and lifecycle e2e
+# module the schema-compatibility lane runs against this tree's schema (`make schema-compat`, .dagger/schema_compat.go),
+# and whose chart, fixtures, install script and catalog image the upgrade lane installs before it upgrades the release to
+# this tree (`make upgrade-from-previous`, .dagger/upgrade_from_previous.go). Until a release exists it is the catalog
+# commit the development estate ran before the change under test, moved by hand when a release candidate is cut; once
+# releases are published it names the release's commit.
 #
-# The lane reads the commit from the repository's own history, so a clone that runs it holds this commit (CI fetches the
-# whole history for that leg).
+# Both lanes read the commit from the repository's own history, so a clone that runs them holds this commit (CI fetches
+# the whole history for those legs).
 previous:
   sha: e953ecf39dc63eb2ef5901ccc6c9cbf9d8f81b78

@@ -824,12 +824,24 @@ reads and writes until its pods are gone, and what it stopped needing is removed
 breaks the rule shows during the roll as refused writes or 500s from the replicas not yet replaced, not as a failed Job;
 the schema-compatibility lane (`make schema-compat`) runs the previous release's image against the new schema. It fails a
 revision that breaks what the previous release's lifecycle e2e module drives (namespace and table create, insert, read,
-update, tag and drop, with authentication off), and sees nothing else: a break in grants, trash, provenance or the
-converge, a closed value set a new pod writes and an old pod reads, and the maintenance image are the author's and
-review's until the upgrade lane (XC-243's second criterion) drives them. The three breaks ADR 0230 § 11 measured
-(`0025`, `0027`, `0032`) would each have passed it. Its restart has only taken the refusal branch (the pinned image
-predates the floor), its wall time is 47 to 92 s on warm caches (cold unmeasured), its CI leg has not run on a runner,
-and since rows reach `main` without waiting for CI, it reports a break after the push. A previous-release pod that
+update, tag and drop, with authentication off); its restart has only taken the refusal branch (the pinned image
+predates the floor), and its wall time is 47 to 92 s on warm caches (cold unmeasured). The upgrade lane
+(`make upgrade-from-previous`) upgrades a whole release the way this section describes: the pinned commit's chart,
+fixtures and image installed on an empty k3s with authentication on, an estate made through its doors (tables with
+versions and a tag, tables in the trash, a role with an assignee, direct grants, a label, a contract, commits naming
+their run and inputs), then `helm upgrade --reset-values --wait --wait-for-jobs` to this tree with the maintenance
+worker's rollout paused before it and the catalog's paused at its first new pod. So after the migration Job a
+previous-release catalog pod and a new one serve side by side while only the previous maintenance image runs. Each
+catalog pod reads everything the estate holds and writes (an insert, a grant, a commit naming its run and input; the new
+pod an undrop and a drop), and the other reads each write, grants compared holder by holder and the commit's provenance
+and upstream link; a previous maintenance pod's audit on the new schema is kept; and every held pod's log since the Job
+must hold no error and no report of a record left unwritten, since an old pod's commit answers 2xx when its event row
+or provenance was refused. After the rollout a new pod reads it all again and undrops a trashed table, and neither the
+kept audit nor this tree's may report drift the audit after the seed did not. It does not see a value a new pod holds
+only inside its own door (as `0032`'s `judge`), one a door the step does not drive writes, or a row only the converge or
+a timer writes. Measured 2026-12-12 on aarch64 with warm caches: 10 m 4 s, 6 m 42 s of it the previous release's install. Both lanes are CI legs; the upgrade
+lane's has not yet run on a runner, and it is measured on aarch64 only. Since rows reach `main` without waiting for CI,
+they report a break after the push. A previous-release pod that
 restarts during the roll starts when its image carries revision `0033` or later and the schema's floor is at or below
 its head, which it is unless a revision of the release contracted (raised the floor past it).
 

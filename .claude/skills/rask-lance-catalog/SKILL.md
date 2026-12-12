@@ -845,11 +845,22 @@ rollback to an image at or above the floor start when that image carries revisio
 no floor code and refuses every schema ahead of it); one below the floor refuses, naming it. `make schema-compat`
 (`.dagger/schema_compat.go`) runs the previous release's image (the commit `deploy/upgrade-from.yaml` pins) through its
 own lifecycle e2e against this tree's schema, and restarts it. It fails only a revision that breaks what that module
-drives (namespace and table create, insert, read, update, tag, drop, authentication off): a break in grants, trash,
-provenance or the converge, a closed value set a new pod writes and an old pod reads, and the maintenance image are
-still the author's and review's (the measured breaks `0025`, `0027` and `0032` would each have passed it). Unproven so
-far: its restart has only taken the refusal branch (the pinned image predates the floor), cold wall time (47 to 92 s
-warm), its CI leg on a runner; and it reports a break after the push, since rows go to `main` without waiting for CI. A revision that moves or rewrites rows ships a
+drives (namespace and table create, insert, read, update, tag, drop, authentication off); its restart has only taken
+the refusal branch (the pinned image predates the floor). `make upgrade-from-previous` (`.dagger/upgrade_from_previous.go`,
+`scripts/upgrade_from_previous.sh`, client `tests/e2e-py/upgrade_from_previous.py`, not collected by pytest) installs
+the pinned release on an empty k3s with auth on, seeds through its doors (versions, a tag, the trash, a role and its
+assignee, direct grants, a label, a contract, provenance), upgrades with `helm upgrade --reset-values --wait
+--wait-for-jobs` while the maintenance worker's rollout is paused before it and the catalog's at its first new pod
+(catalog at 2 replicas: two old pods and one new serve together; only old maintenance pods run, since an audit firing
+goes to any replica). Through one catalog pod of each image it drives reads, an insert, a grant, a commit naming its run
+and input, and (new pod) an undrop and a drop, each read back through the other pod: grants compared holder by holder,
+the commit at the provenance and upstream doors. It keeps an old maintenance pod's audit on the new schema, and fails on
+any ERROR line or record-not-written event (`event_not_owed`, `provenance_not_recorded`, …) in a held pod's log since the
+Job, because an old pod's commit answers 2xx when its rows were refused. Then it verifies through new pods alone (undrop
+included, the estate declaration's tuples held) and compares both later audits with the one after the seed. It does not
+see a value a new pod holds only inside its own door (`0032`'s `judge`), nor what a door it does not drive, the converge
+or a timer writes; 10 m 4 s warm on aarch64, CI leg not yet run on a runner. Both lanes report a break after the push, since rows go
+to `main` without waiting for CI. A revision that moves or rewrites rows ships a
 test that starts from a database populated at the revision before it, which nothing but review enforces: the test calls
 `postgres.database_at(postgres_database, "<before>")` (`tests.postgres_server.PostgresServer`: the schema emptied, the
 database the migrator's, the revisions applied up to `<before>`), writes its rows there as the superuser, then

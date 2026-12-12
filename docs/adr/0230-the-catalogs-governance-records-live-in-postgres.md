@@ -352,14 +352,66 @@ Lakekeeper writes a drop, its soft-delete mark and its clean-up task in one tran
     this tree's migration with this tree's image while that catalog keeps serving, runs the previous release's own
     lifecycle e2e module (`tests/e2e-py/test_e2e.py` at that commit) through it, and restarts it, asserting the start the
     floor below predicts. So it fails a revision that breaks what that module drives: namespace and table create,
-    insert, read, update, tag and drop, with authentication off. It does not see a break outside those doors (grants,
-    trash, provenance, labels, contracts, the converge), a closed value set a new pod writes and an old pod reads
-    (clause d, which needs the new pod to write first), or the maintenance image; those stay with the author and review
-    until the upgrade lane of XC-243's second criterion drives them through both images. The three breaks measured above
-    would each have passed it: `0025`'s and `0027`'s are in the converge and grant writes, and `0032`'s needs a new pod
-    to write `judge` first. What it has not shown: its restart has only taken the refusal branch, because the pinned
-    image predates the floor; its wall time is 47 to 92 s on warm caches, cold unmeasured; its CI leg has not run on a
-    runner; and since a row reaches `main` without waiting for CI, it reports a break after the push.
+    insert, read, update, tag and drop, with authentication off. The three breaks measured above would each have passed
+    it: `0025`'s and `0027`'s are in the converge and grant writes, and `0032`'s needs a new pod to write `judge` first.
+    What it has not shown: its restart has only taken the refusal branch, because the pinned image predates the floor;
+    its wall time is 47 to 92 s on warm caches, cold unmeasured; and since a row reaches `main` without waiting for CI,
+    it reports a break after the push.
+    The upgrade lane (`dagger call upgrade-from-previous`, `.dagger/upgrade_from_previous.go`,
+    `scripts/upgrade_from_previous.sh`, the client `tests/e2e-py/upgrade_from_previous.py`) upgrades a whole release as
+    an operator does. On an empty k3s it installs the pinned commit's own chart, fixtures and catalog image with
+    authentication on, and that release's doors make an estate: a project and a warehouse whose drops are kept, two
+    namespaces, a table written by stock pylance in three versions with a tag, a table derived from it whose two commits
+    name their run and input (so provenance rows exist), two tables dropped into the trash and one kept, a role with an
+    assignee granted on a namespace, a direct grant on a table, a label definition and a label, and a data contract. It
+    pauses the maintenance worker's rollout, runs `helm upgrade --reset-values --wait --wait-for-jobs` with this tree's
+    chart and image (the catalog at two replicas), and pauses the catalog's rollout as soon as its new ReplicaSet
+    exists. So once the migration Job has applied this tree's revisions, the previous release's two catalog pods serve
+    beside one new pod, and only the previous maintenance image runs, on the upgraded schema: its audit is a work-queue
+    firing any replica takes, so its rollout is held before it starts rather than at its new ReplicaSet. The hold is
+    compared, not assumed: each held pod's name, uid, image, per-container restart count and Ready condition, read
+    before the upgrade, once the new pod is Ready, and at the end of the step, must be equal. One catalog pod of each
+    image, each addressed alone, then reads everything the seed recorded (tables, versions, tags, rows, access checks
+    for the role's assignee, the direct grantee and a stranger, every holder of every action, the role's assignees, the
+    label, the contract, each version's provenance, the table's upstream, the trash). Each inserts rows through the
+    insert door, grants a rung, and commits rows to the derived table naming its run and an input, and the other pod
+    reads each write: the rows, the grant (every holder compared exactly, user by user: the reader rung on the table and
+    `can_get_metadata` alone on each namespace above it, as the seed's direct grantee holds them), and the commit's run
+    and input at the provenance door and its link at the upstream door. The new pod undrops one trashed table and drops
+    the kept one, and the old pod reads the trash and both tables as the new pod left them. Then both read the whole
+    estate and must agree. One audit by a previous maintenance pod on the upgraded schema is kept, and every held pod's
+    log from the Job's completion to the end of the step must hold no ERROR line and none of the six events that report
+    a change made with a record of it missing (`event_not_owed`, `provenance_not_recorded`, `event_owed_not_marked`,
+    `rename_undoing_not_recorded`, `trash_refusal_not_recorded`, `drift_metric_not_recorded`, the same in both trees):
+    an old pod's commit answers 2xx when the database refused its event row and provenance, which only its log shows.
+    After the rollout completes, a new pod alone reads it all again, undrops the other trashed table and reads its rows
+    and uuid, and finds every tuple the release's estate declaration asks for; neither the kept audit nor this tree's
+    maintenance image's audit after the upgrade may report a finding, unavailable category or incomplete source the
+    audit after the seed did not. So it fails a revision that breaks, for the previous image on the upgraded schema, a
+    door it serves for grants, roles, labels, contracts, the trash, a commit's event row and provenance, or lineage, or
+    the previous maintenance image's audit. Of clause (d) it holds the values the new image leaves, through the doors
+    the step drives, on rows an old pod then reads: a commit's event and provenance rows, a direct grant, and a table's
+    row of `rask.governed_objects` after an undrop and after a drop (as the trash, the listing and the table's rows show
+    them). It would still miss `0032`'s: `judge` sits on `owed_step` only while a new pod judges a namespace inside its
+    own door, and no old pod reads that row in that window; and a value only a door the step does not drive, the
+    converge or a timer writes, or that only an old pod's converge misreads (`0025`'s `source`: the lane does not run an
+    old pod's converge). It does not restart an old pod (the schema-compatibility lane does). Measured 2026-12-12 on an
+    aarch64 host, warm caches: green in 10 m 4 s (the images 10 s, the previous release's install 6 m 42 s, the seed 1 m
+    8 s, the upgrade 92 s with the catalog paused 17 s in, the migration Job done 22 s in and the step through both
+    images 9 s, the verify 31 s; the install, on a host loaded by other work, took 4 m 3 s to 6 m 42 s across that day's
+    runs); red on three throwaway copies, each at the first check it breaks: a scratch revision `0034` adding
+    `provenance_links.probe` NOT NULL with its default dropped in the same revision (the copy's own code writes it), in
+    5 m 14 s, at the new pod's read of the old pod's run-naming commit (`GET
+    …/table/upgrade-lane$curated$daily/provenance -> 404: no commit of version 3 of upgrade-lane$curated$daily is
+    recorded`, the old pod having answered that commit 200), with the old pod's log showing `event_not_owed` and
+    `NotNullViolation: null value in column "probe" of relation "provenance_links"`; the same shape on
+    `events_owed.probe`, in 7 m 23 s, at the previous-release pod's grant (`POST
+    …/table/upgrade-lane$curated$daily/access/grant -> 500`), its insert just before having answered 2xx while its log
+    shows `event_not_owed`; and the old pod granting `writer` where the lane grants `reader`, in 7 m 20 s, at the grant
+    read on both pods (`the rollout's grants added [… ('can_create_version', …), …, ('can_write_data', …)] on table
+    upgrade-lane$curated$daily, not [('can_be_notified', …), ('can_get_metadata', …), ('can_read_data', …)…]`). Both
+    lanes read the pin from the repository's history and run as CI legs (`e2e-lakehouse-lanes`, with the whole history
+    fetched); the upgrade lane's leg has not yet run on a runner, and the lane is measured on aarch64 only.
     *The schema floor:* the schema records the oldest image head still right for it (`rask.schema_floor.serves_from`,
     revision `0033`). A revision declares the floor the schema has once it is applied, as the module constant
     `serves_from = "<revision>"` in its own file, and the migration writes it in the transaction that applies the

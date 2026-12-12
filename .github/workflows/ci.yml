@@ -417,16 +417,18 @@ jobs:
   # ingest doors never learned. In CI those fixes stay fixed; the unit gates that ship with them catch the
   # next one before a build, and this catches what a unit gate cannot see.
   #
-  # SIX PROOFS, one per seam: `smoke-rustfs` that `lakehouse.storage` works against a real S3
+  # SEVEN PROOFS, one per seam: `smoke-rustfs` that `lakehouse.storage` works against a real S3
   # backend rather than moto, `rustfs-lifecycle` that the catalog is S3-AGNOSTIC (its lifecycle with
   # the bytes on a RustFS service bound to one exec), `rustfs-provisioning` that the provisioning hook
   # fails on a policy the store refuses and leaves the stored one, `governance-chain` that authorization
   # and the catalog's provenance hold together with real Dex tokens and no hand-written tuple, and
   # `operator-lane` that a resource the operator reconciles reaches the catalog through its doors as the
   # operator's own ServiceAccount, against a real API server and catalog, and `schema-compat` that the previous release's
-  # catalog keeps serving, and restarts as the schema's floor allows, through this tree's migration (ADR 0230 § 11). All
-  # six are pure `dagger call` (schema-compat through its make recipe, for the repository it names), so `make <lane>` and
-  # this job are the same code — the ms-gates contract every other leg here holds.
+  # catalog keeps serving, and restarts as the schema's floor allows, through this tree's migration, and
+  # `upgrade-from-previous` that a release upgraded from the previous one keeps every record it holds, read and written
+  # through both images while they serve side by side (ADR 0230 § 11). All seven are pure `dagger call` (the two that
+  # read the previous release through their make recipes, for the repository they name), so `make <lane>` and this job
+  # are the same code — the ms-gates contract every other leg here holds.
   e2e-lakehouse-lanes:
     runs-on: ubuntu-latest
     needs: ms-test
@@ -434,24 +436,25 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lane: [governance-chain, rustfs-lifecycle, rustfs-provisioning, smoke-rustfs, operator-lane, schema-compat]
+        lane: [governance-chain, rustfs-lifecycle, rustfs-provisioning, smoke-rustfs, operator-lane, schema-compat, upgrade-from-previous]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          # schema-compat builds the previous release from the commit deploy/upgrade-from.yaml pins, read from this
-          # clone's history; the other lanes read only the checked-out tree.
+          # schema-compat and upgrade-from-previous build the previous release from the commit deploy/upgrade-from.yaml
+          # pins, read from this clone's history; the other lanes read only the checked-out tree.
           # The operands are strings: a bare 0 is falsy in an expression, so `&& 0 || 1` would always give 1.
-          fetch-depth: ${{ matrix.lane == 'schema-compat' && '0' || '1' }}
+          fetch-depth: ${{ (matrix.lane == 'schema-compat' || matrix.lane == 'upgrade-from-previous') && '0' || '1' }}
       - uses: ./.github/actions/dagger
 
       - name: dagger call ${{ matrix.lane }}
         env:
           DAGGER_NO_NAG: "1"
-        # schema-compat runs its make recipe, the one `make schema-compat` runs locally, which names this clone's git
-        # directory as the repository; DAGGER=dagger drops only the local engine's address, which CI's engine has not.
+        # schema-compat and upgrade-from-previous run their make recipes, the ones `make <lane>` runs locally, which name
+        # this clone's git directory as the repository; DAGGER=dagger drops only the local engine's address, which CI's
+        # engine has not.
         run: |
-          if [ "${{ matrix.lane }}" = schema-compat ]; then
-            make schema-compat DAGGER=dagger
+          if [ "${{ matrix.lane }}" = schema-compat ] || [ "${{ matrix.lane }}" = upgrade-from-previous ]; then
+            make "${{ matrix.lane }}" DAGGER=dagger
           else
             dagger call ${{ matrix.lane }}
           fi
