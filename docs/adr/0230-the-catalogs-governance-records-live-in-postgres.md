@@ -346,13 +346,38 @@ Lakekeeper writes a drop, its soft-delete mark and its clean-up task in one tran
     data revision that ships without one. A data-revision test rebuilds its database at the revision before the one it
     proves (`tests.postgres_server.PostgresServer.database_at`), writes rows there and applies exactly that revision
     (`migrate_to`), both through `catalog.core.schema.upgrade`, the path the migration Job applies its image's newest by.
-    (a) to (e) are held by the author and review too, until the schema-compatibility lane that runs the previous
-    release's image against the new schema, which XC-243 adds next and which does not exist yet.
-    What the rule does not yet give: only the previous release's pods already running are protected. A previous-image
-    pod that restarts during the rollout, and a rollback to the previous image, are still refused at start (the schema
-    is ahead of it), since an image cannot tell a schema that only expanded past its own from one that also contracted.
-    XC-243's next piece fixes it: each revision records the oldest image head it still serves (a schema floor), and a
-    pod accepts a schema ahead of it whose floor is at or below its own head, proven by the schema-compatibility lane.
+    (a) to (e) are held by the author and review. The schema-compatibility lane (`dagger call schema-compat`,
+    `.dagger/schema_compat.go`) checks part of them: it builds the previous release's catalog image from the commit
+    `deploy/upgrade-from.yaml` pins, migrates a database to that release's head with it and starts it on RustFS, applies
+    this tree's migration with this tree's image while that catalog keeps serving, runs the previous release's own
+    lifecycle e2e module (`tests/e2e-py/test_e2e.py` at that commit) through it, and restarts it, asserting the start the
+    floor below predicts. So it fails a revision that breaks what that module drives: namespace and table create,
+    insert, read, update, tag and drop, with authentication off. It does not see a break outside those doors (grants,
+    trash, provenance, labels, contracts, the converge), a closed value set a new pod writes and an old pod reads
+    (clause d, which needs the new pod to write first), or the maintenance image; those stay with the author and review
+    until the upgrade lane of XC-243's second criterion drives them through both images. The three breaks measured above
+    would each have passed it: `0025`'s and `0027`'s are in the converge and grant writes, and `0032`'s needs a new pod
+    to write `judge` first. What it has not shown: its restart has only taken the refusal branch, because the pinned
+    image predates the floor; its wall time is 47 to 92 s on warm caches, cold unmeasured; its CI leg has not run on a
+    runner; and since a row reaches `main` without waiting for CI, it reports a break after the push.
+    *The schema floor:* the schema records the oldest image head still right for it (`rask.schema_floor.serves_from`,
+    revision `0033`). A revision declares the floor the schema has once it is applied, as the module constant
+    `serves_from = "<revision>"` in its own file, and the migration writes it in the transaction that applies the
+    revision (`catalog.core.schema.record_floor`, Alembic's `on_version_apply`); a revision that declares none leaves it
+    where it was, and a declaration below the recorded floor, or above the revision declaring it, fails the migration.
+    So git declares the floor and review sees it with the revision. **A revision that only expands declares none; a
+    contract step, one that leaves an image older than X wrong for the schema, declares `serves_from = "X"`.** `0033`
+    sets `0032`: `0032` added `judge` to a `CHECK` the image at `0031` reads into a closed `Literal`
+    (`lakehouse.records.governed_objects.OwedStep` at `e7377ad31^`), and `0033` itself only adds a table.
+    A starting pod (the catalog's and maintenance's init step `catalog.schema wait`, and the catalog's check before it
+    serves) starts against its own revision, and against a revision it does not know when the floor is a revision of its
+    own chain; the migration Job applies nothing to such a schema and exits 0, so a rollback's Job passes. The image
+    needs no knowledge of later revisions: the chain is linear and each release extends the one before, so on the
+    schema's chain a revision the image knows is at or below its head and one it does not know is above it. A schema
+    ahead with a floor above the image's head refuses at once, naming the schema's revision, the image's newest and the
+    floor. So a previous-image pod that restarts during the rollout, and a rollback by a git revert to an image at or
+    above the floor, start, when that image carries revision `0033` or later. An image built before `0033` has no floor code and refuses every schema ahead of it, as
+    every image did before: the floor protects a restart and a rollback from the first release after it on.
 12. **With the database unavailable the catalog answers unavailable**, and its readiness says why. A client holding a
     vended credential keeps reading and writing a table's bytes until it expires.
     *Amended 2026-11-28 ([[LH-615]]):* how. (a) A door that reads the database answers its outage with the spec's 503

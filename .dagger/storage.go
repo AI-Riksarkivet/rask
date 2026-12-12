@@ -160,28 +160,7 @@ func (m *Rask) RustfsLifecycle(
 	src *dagger.Directory,
 ) (string, error) {
 	identity := m.laneIdentity(src)
-	rustfs := trustingLaneIssuer(dag.Container().
-		From(rustfsImage).
-		WithEnvVariable("RUSTFS_ACCESS_KEY", "rustfsadmin").
-		WithEnvVariable("RUSTFS_SECRET_KEY", "rustfsadmin").
-		WithEnvVariable("RUSTFS_ADDRESS", ":9000").
-		// A VOLUME, because Dagger services are REFERENCE-COUNTED and this one is used twice. The
-		// bootstrap below creates the bucket, `Sync` forces it to finish — and finishing drops rustfs
-		// to zero references, so it STOPS. The catalog then starts a fresh one, and the first thing
-		// the lifecycle test saw was `NoSuchBucket: Volume not found`.
-		//
-		// PER-RUN rather than a fixed name. A shared volume leaks the
-		// estate forward, and the governance chain proved that is not theoretical: a namespace left by
-		// an earlier run made `create` answer 409 where the test expected 200, and the obvious repair —
-		// dropping the bucket in the bootstrap — did nothing, because Dagger caches that exec by its
-		// inputs and the command never changes. A fresh volume gives durability inside the run and
-		// isolation between runs, which is what an e2e actually wants from both.
-		WithMountedCache("/data", dag.CacheVolume("rask-rustfs-e2e-"+runToken()), dagger.ContainerWithMountedCacheOpts{Owner: rustfsUser}).
-		// NO `/data` argument. The image has no ENTRYPOINT to prepend it to, so passing it makes
-		// Dagger try to EXECUTE `/data` (`exec /data: permission denied`); the image's own default is
-		// already right — the same shape `SmokeRustfs` above uses and proves.
-		WithExposedPort(9000), identity.Issuer).
-		AsService()
+	rustfs := laneRustfs(identity, "rask-rustfs-e2e-"+runToken())
 
 	// The bucket and the catalog's canned policy, before anything reads them, as the chart's provisioning hook makes them.
 	// `Sync` is what orders this against the catalog below.
@@ -194,23 +173,7 @@ func (m *Rask) RustfsLifecycle(
 		return "", err
 	}
 
-	catalog := withLaneStoreSession(database.attach(m.Image(src, "rest-catalog", "", "", "", nil, "")).
-		WithServiceBinding("rustfs", rustfs), identity.CatalogToken, "rustfs").
-		// THE POSTURE, DECLARED. `assert_authentication_configured` refuses to boot on the AMBIGUITY
-		// between "open because I meant it" and "open because nothing set it", so a lane that names
-		// neither never comes up: measured 2026-09-24, this one died with
-		// `start ... (aliased as catalog): exit code: 3` and nothing but the container log naming why.
-		// Open is genuinely what this lane means — it drives the catalog with no tokens, because what
-		// is under test is the S3 layer underneath it.
-		WithEnvVariable("RASK_INSECURE_ALLOW_UNAUTHENTICATED", "true").
-		WithEnvVariable("LANCE_REST_IMPL", "dir").
-		WithEnvVariable("LANCE_REST_ROOT", "s3://lance-catalog").
-		WithEnvVariable("LANCE_S3_ENDPOINT", "http://rustfs:9000").
-		WithEnvVariable("LANCE_S3_REGION", "us-east-1").
-		WithEnvVariable("LANCE_S3_ALLOW_HTTP", "true").
-		WithEnvVariable("LANCE_S3_VIRTUAL_HOSTED", "false").
-		WithExposedPort(2333).
-		AsService()
+	catalog := onLaneRustfs(database.attach(m.Image(src, "rest-catalog", "", "", "", nil, "")), rustfs, identity).AsService()
 
 	return m.base(src).
 		WithServiceBinding("catalog", catalog).
@@ -218,4 +181,47 @@ func (m *Rask) RustfsLifecycle(
 		// `--require-live`: a skip in a lane that stood its stack up is a test that ran nowhere, so it fails the lane.
 		WithExec([]string{"uv", "run", "--no-sync", "pytest", "tests/e2e-py/test_e2e.py", "-v", "-rs", "--require-live"}).
 		Stdout(ctx)
+}
+
+// laneRustfs is a RustFS service trusting the lane's stand-in issuer, its data on the cache volume `volume`.
+//
+// A VOLUME, because Dagger services are REFERENCE-COUNTED and a lane uses this one more than once. The bootstrap creates
+// the bucket, `Sync` forces it to finish, and finishing drops rustfs to zero references, so it STOPS. The catalog then
+// starts a fresh one, and the first thing the lifecycle test saw was `NoSuchBucket: Volume not found`.
+//
+// PER-RUN rather than a fixed name: a shared volume leaks the estate forward, and the governance chain proved that is not
+// theoretical: a namespace left by an earlier run made `create` answer 409 where the test expected 200, and dropping the
+// bucket in the bootstrap did nothing, because Dagger caches that exec by its inputs and the command never changes. A
+// fresh volume gives durability inside the run and isolation between runs.
+func laneRustfs(identity laneIdentity, volume string) *dagger.Service {
+	return trustingLaneIssuer(dag.Container().
+		From(rustfsImage).
+		WithEnvVariable("RUSTFS_ACCESS_KEY", "rustfsadmin").
+		WithEnvVariable("RUSTFS_SECRET_KEY", "rustfsadmin").
+		WithEnvVariable("RUSTFS_ADDRESS", ":9000").
+		WithMountedCache("/data", dag.CacheVolume(volume), dagger.ContainerWithMountedCacheOpts{Owner: rustfsUser}).
+		// NO `/data` argument. The image has no ENTRYPOINT to prepend it to, so passing it makes Dagger try to EXECUTE
+		// `/data` (`exec /data: permission denied`); the image's own default is already right, the shape `SmokeRustfs`
+		// above uses and proves.
+		WithExposedPort(9000), identity.Issuer).
+		AsService()
+}
+
+// onLaneRustfs boots `catalog` with its tables on the lane's RustFS, on the session its token is exchanged for there,
+// serving on 2333 with no authentication.
+func onLaneRustfs(catalog *dagger.Container, rustfs *dagger.Service, identity laneIdentity) *dagger.Container {
+	return withLaneStoreSession(catalog.WithServiceBinding("rustfs", rustfs), identity.CatalogToken, "rustfs").
+		// THE POSTURE, DECLARED. `assert_authentication_configured` refuses to boot on the AMBIGUITY between "open
+		// because I meant it" and "open because nothing set it", so a lane that names neither never comes up: measured
+		// 2026-09-24, the lifecycle lane died with `start ... (aliased as catalog): exit code: 3` and nothing but the
+		// container log naming why. Open is what these lanes mean: they drive the catalog with no tokens, because what
+		// is under test is the store and the schema beneath it.
+		WithEnvVariable("RASK_INSECURE_ALLOW_UNAUTHENTICATED", "true").
+		WithEnvVariable("LANCE_REST_IMPL", "dir").
+		WithEnvVariable("LANCE_REST_ROOT", "s3://lance-catalog").
+		WithEnvVariable("LANCE_S3_ENDPOINT", "http://rustfs:9000").
+		WithEnvVariable("LANCE_S3_REGION", "us-east-1").
+		WithEnvVariable("LANCE_S3_ALLOW_HTTP", "true").
+		WithEnvVariable("LANCE_S3_VIRTUAL_HOSTED", "false").
+		WithExposedPort(2333)
 }

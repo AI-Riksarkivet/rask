@@ -836,9 +836,20 @@ migrate`) and the Deployments are applied together, and the previous release's p
 until they are replaced (`maxUnavailable: 0`; a pod checks the revision only at boot), so a revision keeps the previous
 image correct: a new column nullable or defaulted for one release, nothing it reads or writes dropped, renamed or
 retyped, no key its `ON CONFLICT` or reads rely on changed, a new value of a closed set (`CHECK`, a `Literal` a row is
-read into) taught to readers a release before a writer writes it, and each contract step one release later. Only the
-pods already running are protected: a previous-image pod that restarts mid-rollout, and a rollback, are still refused at
-start until each revision records a schema floor (XC-243's next piece). A revision that moves or rewrites rows ships a
+read into) taught to readers a release before a writer writes it, and each contract step one release later. **A contract
+step raises the schema's floor**: the revision file declares `serves_from = "<oldest image head still right>"` (none for
+an expand-only revision), which the migration writes to `rask.schema_floor` in the same transaction
+(`catalog.core.schema.record_floor`). A starting pod and the migration Job accept a schema ahead of their image when the
+floor is a revision of the image's own chain (`catalog.core.schema._judge`), so a restarted previous-image pod and a
+rollback to an image at or above the floor start when that image carries revision `0033` or later (an older image has
+no floor code and refuses every schema ahead of it); one below the floor refuses, naming it. `make schema-compat`
+(`.dagger/schema_compat.go`) runs the previous release's image (the commit `deploy/upgrade-from.yaml` pins) through its
+own lifecycle e2e against this tree's schema, and restarts it. It fails only a revision that breaks what that module
+drives (namespace and table create, insert, read, update, tag, drop, authentication off): a break in grants, trash,
+provenance or the converge, a closed value set a new pod writes and an old pod reads, and the maintenance image are
+still the author's and review's (the measured breaks `0025`, `0027` and `0032` would each have passed it). Unproven so
+far: its restart has only taken the refusal branch (the pinned image predates the floor), cold wall time (47 to 92 s
+warm), its CI leg on a runner; and it reports a break after the push, since rows go to `main` without waiting for CI. A revision that moves or rewrites rows ships a
 test that starts from a database populated at the revision before it, which nothing but review enforces: the test calls
 `postgres.database_at(postgres_database, "<before>")` (`tests.postgres_server.PostgresServer`: the schema emptied, the
 database the migrator's, the revisions applied up to `<before>`), writes its rows there as the superuser, then

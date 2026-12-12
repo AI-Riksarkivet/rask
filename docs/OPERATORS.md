@@ -671,7 +671,7 @@ INSERT` on `rask.provenance_declared`, one row a pair of tables a door declared 
 on `rask.alembic_version` and `SELECT` on the rows it judges a table by (the policies, the table rows, the
 registries, the trash), and writes only its own: from revision `0022` `SELECT, INSERT, UPDATE, DELETE` on
 `rask.maintenance_due` and `rask.cadence_stamps`, each row deleted with its table's, of which the catalog's role reads
-the due list for its door and writes neither. It holds no grant on `rask.events_owed`. A door that announces a change made in OpenFGA or the object store writes its events
+the due list for its door and writes neither. It holds no grant on `rask.events_owed`. From revision `0033` both roles hold `SELECT` on `rask.schema_floor`, the schema's floor, which each reads at its start beside the revision. A door that announces a change made in OpenFGA or the object store writes its events
 `intended` before the change and marks them owed after it; the relay judges what a door that stopped left once the
 lease has passed (`catalog_events_owed_oldest_intended_age_seconds`, alert `CatalogEventsIntendedPastLease`). The
 catalog reads nothing under the control root's `_announcement_intents/`. An image that filed announcements there,
@@ -794,7 +794,10 @@ development, until the fixture's provisioning Job has run): that run fails and t
 deadline. It retries a server that refuses its connection for 600 s. Its log ends in one line:
 
 - `the catalog's database schema is at revision 0010`: done; a run that found the schema there applied nothing.
-- the "does not know" refusal below: a newer release migrated this database, and the Job applied nothing.
+- `the catalog's database schema is at revision <r>` where `<r>` is newer than the image: a newer release migrated this
+  database and its floor is at or below this image's head (a rollback's Job), so the Job applied nothing.
+- the "does not know" refusal below: a newer release migrated this database past what this image is right for, and the
+  Job applied nothing.
 - `the migration was issued no database credential: ...`: the store did not admit the Job's login (its role
   `<release>-database-migrator`, bound to `<release>-sa-catalog-migrate` for `openbao.identity.audience`, or the network
   path `openbao.egress`), or its engine issued nothing (its connection as the issuer, or the engine role
@@ -807,8 +810,10 @@ deadline. It retries a server that refuses its connection for 600 s. Its log end
 - a connection error (`password authentication failed for user "v-..."`, `connection refused`): the issuer, the store's
   engine connection or roles, or the network path (`postgres.egress`) is not in place.
 
-There are no down migrations: rolling a release back to an image older than the schema leaves its catalog pods
-refusing to start, as below, until a release at least as new is applied.
+There are no down migrations. **A rollback** is a git revert of the release's image to an image whose head is at or
+above the schema's floor (`SELECT serves_from FROM rask.schema_floor`): its Job applies nothing and its pods start
+against the newer schema. An image below the floor, or one built before revision `0033` (which has no floor code and
+refuses every schema ahead of it), refuses to start, as below, until a release at least as new as the floor is applied.
 
 **The previous release's pods serve against the new schema until they are replaced.** The Job and the Deployments are
 applied together, a new pod waits in its init step for the schema, and the replicas already running keep serving
@@ -816,20 +821,32 @@ applied together, a new pod waits in its init step for the schema, and the repli
 Every revision therefore follows the expand/contract rule of
 [ADR 0230](adr/0230-the-catalogs-governance-records-live-in-postgres.md) § 11: the previous image stays correct for its
 reads and writes until its pods are gone, and what it stopped needing is removed one release later. A revision that
-breaks the rule shows during the roll as refused writes or 500s from the replicas not yet replaced, not as a failed Job.
-Only the replicas already running are covered: a previous-release pod that restarts during the roll is refused at start
-as a rollback is (below), since the schema is ahead of its image.
+breaks the rule shows during the roll as refused writes or 500s from the replicas not yet replaced, not as a failed Job;
+the schema-compatibility lane (`make schema-compat`) runs the previous release's image against the new schema. It fails a
+revision that breaks what the previous release's lifecycle e2e module drives (namespace and table create, insert, read,
+update, tag and drop, with authentication off), and sees nothing else: a break in grants, trash, provenance or the
+converge, a closed value set a new pod writes and an old pod reads, and the maintenance image are the author's and
+review's until the upgrade lane (XC-243's second criterion) drives them. The three breaks ADR 0230 § 11 measured
+(`0025`, `0027`, `0032`) would each have passed it. Its restart has only taken the refusal branch (the pinned image
+predates the floor), its wall time is 47 to 92 s on warm caches (cold unmeasured), its CI leg has not run on a runner,
+and since rows reach `main` without waiting for CI, it reports a break after the push. A previous-release pod that
+restarts during the roll starts when its image carries revision `0033` or later and the schema's floor is at or below
+its head, which it is unless a revision of the release contracted (raised the floor past it).
 
 **What a catalog or maintenance pod prints when it will not start.** Its init container `schema` (`python -m
 catalog.schema wait`, as its own base role) waits up to `postgres.catalog.schemaWaitSeconds` (600 s) for the database
-to hold its image's revision, and a catalog checks again before it serves. Either refuses with one of two lines:
+to hold its image's revision, or a newer one whose floor is at or below the image's head, and a catalog checks again
+before it serves. Either refuses with one of two lines:
 
 - `the catalog's database schema is at revision none and this image needs 0010: the migration Job has not applied it`
   (or `at revision <older>`): the schema is BEHIND the image. The migration Job has not run, is still running, or
   failed; read its log.
-- `the catalog's database schema is at revision <r>, which this image does not know (its newest is 0010): a newer
-  release migrated this database; run a release at least as new`: the schema is AHEAD of the image, after a rollback or
-  a stale image. The init step refuses at once rather than wait, since no migration makes a schema older.
+- `the catalog's database schema is at revision <r>, which this image does not know (its newest is 0033), and serves
+  images from revision <f> on: a newer release migrated this database past what this image is right for; run a release
+  at least as new as that revision`: the schema is AHEAD of the image and its floor `<f>` above it, after a rollback past
+  a contract step or a stale image. The init step refuses at once rather than wait, since no migration makes a schema
+  older or lowers its floor. An image built before revision `0033` says the older line `... (its newest is <n>): a newer
+  release migrated this database; run a release at least as new` for every schema ahead of it.
 
 A pod whose database never answered in that time prints `the catalog's database did not answer`; a request a
 running catalog cannot get a connection for is answered 503 (code 17), with one WARN line `database_unavailable` naming

@@ -50,10 +50,15 @@ const (
 	databaseCredentialStatements = "chart/files/database-credential.json"
 )
 
-// catalogDatabase is a lane's catalog database, provisioned and migrated, and the catalog's credential.
+// catalogDatabase is a lane's catalog database, provisioned, and the credentials the migrator and the catalog connect on.
 type catalogDatabase struct {
-	server  *dagger.Service
-	catalog databaseCredential
+	// image is the fixture's pinned Postgres image, whose psql a lane reads the database with.
+	image string
+	// run is the lane run that provisioned it, which keys every read a lane makes of it to that run.
+	run      string
+	server   *dagger.Service
+	migrator databaseCredential
+	catalog  databaseCredential
 }
 
 // databaseCredential is one issued login role: its name, the base role it is a member of and acts as, and its password.
@@ -63,9 +68,21 @@ type databaseCredential struct {
 	password *dagger.Secret
 }
 
-// catalogDatabase starts the fixture's pinned Postgres, provisions the database, its base roles and the issuer with
-// provision.sql, issues the migrator a credential and migrates the schema on it with the catalog image, and issues the
-// catalog its own, each step forced to finish before the next (`Sync`).
+// catalogDatabase is provisionedCatalogDatabase with the schema migrated by this tree's catalog image.
+func (m *Rask) catalogDatabase(ctx context.Context, src *dagger.Directory) (*catalogDatabase, error) {
+	db, err := m.provisionedCatalogDatabase(ctx, src)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := db.migrate(ctx, m.Image(src, "rest-catalog", "", "", "", nil, "")); err != nil {
+		return nil, err
+	}
+	return db, nil
+}
+
+// provisionedCatalogDatabase starts the fixture's pinned Postgres, provisions the database, its base roles and the issuer
+// with provision.sql, and issues the migrator and the catalog a credential each, every step forced to finish before the
+// next (`Sync`); its schema is applied by `migrate`.
 //
 // EVERY PASSWORD IS THIS RUN'S, and reaches each process as a file: the superuser's through POSTGRES_PASSWORD_FILE, the
 // issuer's as the file provision.sql reads and the issuing step's pgpass, and each credential's at the chart's
@@ -75,7 +92,7 @@ type databaseCredential struct {
 // the server to zero references and Dagger stops it, so the catalog starts it again and must find the database the
 // steps made. The run's name also keeps Dagger from reusing a provisioning, issuing or migration exec of an earlier run
 // against a server that never saw it.
-func (m *Rask) catalogDatabase(ctx context.Context, src *dagger.Directory) (*catalogDatabase, error) {
+func (m *Rask) provisionedCatalogDatabase(ctx context.Context, src *dagger.Directory) (*catalogDatabase, error) {
 	image, _, err := postgresImage(ctx, src.File(postgresValues))
 	if err != nil {
 		return nil, err
@@ -126,22 +143,23 @@ func (m *Rask) catalogDatabase(ctx context.Context, src *dagger.Directory) (*cat
 	credentials := map[string]databaseCredential{}
 	for consumer, base := range map[string]string{"migrator": catalogDatabaseMigrator, "catalog": catalogDatabaseRole} {
 		credential := databaseCredential{username: "v-lane-" + consumer + "-" + run, base: base, password: passwords[consumer]}
-		if err := issueCredential(ctx, image, server, statements, passwords["issuer"], credential); err != nil {
+		if err := issueCredential(ctx, image, server, statements, passwords["issuer"], credential, run); err != nil {
 			return nil, fmt.Errorf("issuing the %s's database credential: %w", consumer, err)
 		}
 		credentials[consumer] = credential
 	}
 
-	// The release's migration Job (chart/templates/catalog-migrate.yaml): the catalog image on the migrator's credential,
-	// naming the roles each revision grants to.
-	if _, err := onDatabase(m.Image(src, "rest-catalog", "", "", "", nil, ""), server, credentials["migrator"]).
+	return &catalogDatabase{image: image, run: run, server: server, migrator: credentials["migrator"], catalog: credentials["catalog"]}, nil
+}
+
+// migrate runs the release's migration Job (chart/templates/catalog-migrate.yaml) with `image`: the catalog image on the
+// migrator's credential, naming the roles each revision grants to. It returns the line the Job ends its log with.
+func (db *catalogDatabase) migrate(ctx context.Context, image *dagger.Container) (string, error) {
+	return onDatabase(image, db.server, db.migrator).
 		WithEnvVariable("RASK_DATABASE_CATALOG_ROLE", catalogDatabaseRole).
 		WithEnvVariable("RASK_DATABASE_MAINTENANCE_ROLE", catalogDatabaseMaintain).
 		WithExec([]string{"python", "-m", "catalog.schema", "migrate"}).
-		Sync(ctx); err != nil {
-		return nil, err
-	}
-	return &catalogDatabase{server: server, catalog: credentials["catalog"]}, nil
+		Stdout(ctx)
 }
 
 // credentialStatements reads the engine's creation statements and turns them into psql's own variables: the login
@@ -171,27 +189,36 @@ func credentialStatements(ctx context.Context, file *dagger.File) (string, error
 
 // issueCredential runs the engine's creation statements on the catalog's database as the issuer, as the store's engine
 // does at each issue, for a login role that expires a day from now.
-func issueCredential(ctx context.Context, image string, server *dagger.Service, statements string, issuer *dagger.Secret, credential databaseCredential) error {
-	owned := dagger.ContainerWithMountedSecretOpts{Owner: postgresImageUser}
+func issueCredential(ctx context.Context, image string, server *dagger.Service, statements string, issuer *dagger.Secret, credential databaseCredential, run string) error {
 	script := "\\set ON_ERROR_STOP on\n\\set password `cat /run/secrets/credential/password`\n" + statements + "\n"
-	_, err := dag.Container().
-		From(image).
-		WithUser(postgresImageUser).
-		WithServiceBinding(catalogDatabaseHost, server).
+	_, err := psqlOn(image, server, catalogDatabaseIssuer, issuer, run).
 		WithNewFile("/etc/rask/issue/issue.sql", script).
-		WithMountedSecret("/run/secrets/database-issuer/password", issuer, owned).
-		WithMountedSecret("/run/secrets/credential/password", credential.password, owned).
-		WithEnvVariable("PGHOST", catalogDatabaseHost).
-		WithEnvVariable("PGUSER", catalogDatabaseIssuer).
-		WithEnvVariable("PGDATABASE", catalogDatabaseName).
-		WithEnvVariable("PGPASSFILE", "/tmp/pgpass").
-		WithEnvVariable("PGCONNECT_TIMEOUT", "5").
-		WithExec([]string{"sh", "-c",
-			`umask 077; printf '*:*:*:%s:%s\n' "$PGUSER" "$(sed 's/[\\:]/\\&/g' /run/secrets/database-issuer/password)" > "$PGPASSFILE"` +
-				` && psql -X -q -v name="$1" -v base="$2" -v expiration="$3" -f /etc/rask/issue/issue.sql`,
+		WithMountedSecret("/run/secrets/credential/password", credential.password, dagger.ContainerWithMountedSecretOpts{Owner: postgresImageUser}).
+		WithExec([]string{"sh", "-c", pgpassThen + `psql -X -q -v name="$1" -v base="$2" -v expiration="$3" -f /etc/rask/issue/issue.sql`,
 			"issue", credential.username, credential.base, time.Now().UTC().Add(24 * time.Hour).Format("2006-01-02 15:04:05+00")}).
 		Sync(ctx)
 	return err
+}
+
+// pgpassThen writes the pgpass file psql reads from the password `psqlOn` mounts, before the command it prefixes, so no
+// password is passed on a command line or in the environment.
+const pgpassThen = `umask 077; printf '*:*:*:%s:%s\n' "$PGUSER" "$(sed 's/[\\:]/\\&/g' /run/secrets/database-login/password)" > "$PGPASSFILE" && `
+
+// psqlOn is a container of the database's `image` that reaches the catalog's database as `user`, on `password`, for
+// a command prefixed by `pgpassThen`. `run` keys it to one lane run, so a later run asks the database again rather than
+// reading an answer the engine cached.
+func psqlOn(image string, server *dagger.Service, user string, password *dagger.Secret, run string) *dagger.Container {
+	return dag.Container().
+		From(image).
+		WithUser(postgresImageUser).
+		WithServiceBinding(catalogDatabaseHost, server).
+		WithMountedSecret("/run/secrets/database-login/password", password, dagger.ContainerWithMountedSecretOpts{Owner: postgresImageUser}).
+		WithEnvVariable("PGHOST", catalogDatabaseHost).
+		WithEnvVariable("PGUSER", user).
+		WithEnvVariable("PGDATABASE", catalogDatabaseName).
+		WithEnvVariable("PGPASSFILE", "/tmp/pgpass").
+		WithEnvVariable("PGCONNECT_TIMEOUT", "5").
+		WithEnvVariable("RASK_LANE_RUN", run)
 }
 
 // attach connects a catalog container to the database on the catalog's credential, with the pool the chart's defaults

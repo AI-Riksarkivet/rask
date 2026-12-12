@@ -1,7 +1,9 @@
 """The release's migration command, ``python -m catalog.schema migrate``, run twice at once against a fresh database:
 both runs succeed and the revisions are applied once (ADR 0230 §11), as two releases' Jobs, or a Job and its retry, may.
-Its sessions name themselves to the server apart from the catalog pods'. Against a database a newer release migrated it
-refuses, applying nothing, with the line a catalog pod refuses with; a refusal of the database itself (a role it does not
+It records the schema's floor, the oldest image head right for it, which the revisions declare, and refuses a declared
+floor the schema cannot take. Against a database a newer
+release migrated it applies nothing: it leaves a schema whose floor it knows as it is, as a rollback's Job does, and
+refuses one whose floor is above its head with the line a catalog pod refuses with; a refusal of the database itself (a role it does not
 know, a grant a role lacks) ends the command, and a catalog pod's wait, at once on one line, and so does a change that
 waits on another session's lock past the migration's bound. Stopped by SIGTERM (the Job's
 deadline, an eviction, a drain), it unwinds as on a failure, on one line: its transaction rolls back, and the store login
@@ -13,24 +15,31 @@ superuser: no ``rask`` schema, owned by the migrator.
 """
 
 import os
+import re
 import signal
 import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
-from typing import LiteralString
+from typing import Final, LiteralString
 
 import psycopg
 import pytest
 from psycopg import sql
+from sqlalchemy import create_engine, text
+from sqlalchemy.pool import NullPool
 
+from catalog.core.schema import SchemaFloorError, declare_floor
 from catalog.schema import main
 from tests import database_credentials
 from tests.database_credentials import CredentialIssuer, IssuedCredential
 from tests.postgres_server import ROLES, PostgresDatabase, PostgresServer
 from tests.secret_store_double import SecretStoreDouble
 
+
+#: A newer release's revision and, completed by each case, the floor it records: ids this image does not carry.
+_NEWER_RELEASE: Final = "UPDATE rask.alembic_version SET version_num = '9999'; UPDATE rask.schema_floor SET serves_from = "
 
 #: The engine role the store issues the migration Job's credential as, the chart's `<release>-migrator`.
 _ENGINE_ROLE = "rask-migrator"
@@ -92,27 +101,51 @@ def test_two_migrations_at_once_leave_the_schema_at_head(
         holder.rollback()
         answers = [run.communicate(timeout=60) for run in runs]
 
-    assert [(run.returncode, out) for run, (out, _) in zip(runs, answers, strict=True)] == [
-        (0, "the catalog's database schema is at revision 0032\n"),
-        (0, "the catalog's database schema is at revision 0032\n"),
-    ], [err for _, err in answers]
+    with psycopg.connect(catalog_database.url) as superuser:
+        floor = superuser.execute("SELECT serves_from FROM rask.schema_floor").fetchall()
+    assert ([(run.returncode, out) for run, (out, _) in zip(runs, answers, strict=True)], floor) == (
+        [(0, "the catalog's database schema is at revision 0033\n"), (0, "the catalog's database schema is at revision 0033\n")],
+        [("0032",)],
+    ), [err for _, err in answers]
 
 
-def test_a_migration_against_a_schema_a_newer_release_migrated_refuses_and_applies_nothing(
-    postgres: PostgresServer, catalog_database: PostgresDatabase, migrator: IssuedCredential, tmp_path: Path
+@pytest.mark.parametrize(
+    ("staging", "floor", "answer"),
+    [
+        pytest.param(_NEWER_RELEASE + "'0033'", "0033", (0, "the catalog's database schema is at revision 9999\n", ""), id="its-floor-at-this-images-head"),
+        pytest.param(
+            _NEWER_RELEASE + "'9998'",
+            "9998",
+            (
+                1,
+                "",
+                "the catalog's database schema is at revision 9999, which this image does not know (its newest is 0033), and serves "
+                "images from revision 9998 on: a newer release migrated this database past what this image is right for; run a "
+                "release at least as new as that revision\n",
+            ),
+            id="its-floor-above-this-images-head",
+        ),
+    ],
+)
+def test_a_migration_against_a_schema_a_newer_release_migrated_applies_nothing(
+    postgres: PostgresServer,
+    catalog_database: PostgresDatabase,
+    migrator: IssuedCredential,
+    tmp_path: Path,
+    staging: LiteralString,
+    floor: str,
+    answer: tuple[int, str, str],
 ) -> None:
-    _stage(catalog_database, "UPDATE rask.alembic_version SET version_num = '9999'")
+    """A rollback's Job, an image older than the schema: it leaves a schema whose floor it knows as it is, and refuses one
+    whose floor is above its head."""
+    _stage(catalog_database, staging)
     env = _migrator_env(postgres, catalog_database, migrator, tmp_path)
 
-    runs = [subprocess.run([sys.executable, "-m", "catalog.schema", "migrate"], env=env, capture_output=True, text=True, timeout=60) for _ in range(2)]
+    run = subprocess.run([sys.executable, "-m", "catalog.schema", "migrate"], env=env, capture_output=True, text=True, timeout=60)
 
-    refused = (
-        1,
-        "",
-        "the catalog's database schema is at revision 9999, which this image does not know (its newest is 0032): a newer release migrated this "
-        "database; run a release at least as new\n",
-    )
-    assert [(run.returncode, run.stdout, run.stderr) for run in runs] == [refused, refused]
+    with psycopg.connect(catalog_database.url) as superuser:
+        held = superuser.execute("SELECT version_num, serves_from FROM rask.alembic_version, rask.schema_floor").fetchall()
+    assert ((run.returncode, run.stdout, run.stderr), held) == (answer, [("9999", floor)])
 
 
 @pytest.mark.parametrize(
@@ -202,3 +235,28 @@ def _stop_once_waiting(watcher: psycopg.Connection, migrator: IssuedCredential) 
     """Send this process SIGTERM, as the kubelet sends the Job's pod, once the migration's session waits on a lock."""
     _waiting_on_a_lock(watcher, migrator, 1)
     os.kill(os.getpid(), signal.SIGTERM)
+
+
+@pytest.mark.parametrize(
+    ("revision", "declared", "refusal"),
+    [
+        pytest.param("0033", 33, "revision 0033 declares serves_from as a int, not a revision id", id="not-a-revision-id"),
+        pytest.param("0032", "0033", "revision 0032 declares serves_from = '0033', which is not a revision at or below it", id="above-its-revision"),
+        pytest.param("0033", "0031", "revision 0033 declares serves_from = '0031', below the floor 0032 the schema records", id="below-the-recorded-floor"),
+    ],
+)
+def test_a_floor_the_schema_cannot_take_refuses_the_migration_and_records_nothing(
+    catalog_database: PostgresDatabase, revision: str, declared: object, refusal: str
+) -> None:
+    """A revision file's ``serves_from`` is checked as the migration applies it: the refusal is the schema error the
+    command reports on one line, and the transaction it rolls back leaves the floor as it was."""
+    engine = create_engine("postgresql+psycopg://", creator=lambda: psycopg.connect(catalog_database.url), poolclass=NullPool)
+    try:
+        with pytest.raises(SchemaFloorError, match=f"^{re.escape(refusal)}$"), engine.begin() as connection:
+            connection.execute(text(f'SET LOCAL ROLE "{ROLES.migrator}"'))
+            declare_floor(connection, revision, declared)
+    finally:
+        engine.dispose()
+
+    with psycopg.connect(catalog_database.url) as superuser:
+        assert superuser.execute("SELECT serves_from FROM rask.schema_floor").fetchall() == [("0032",)]

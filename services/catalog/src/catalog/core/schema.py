@@ -5,11 +5,14 @@ The release's migration Job runs :func:`migrate` (``python -m catalog.schema mig
 pending revision in ONE transaction, behind a transaction-scoped advisory lock, so two runs at once apply each revision
 once and a failed run leaves the schema where it was. It connects on a credential the store's database engine issues it
 for that one migration, held in memory and ended with its store login when the migration ends ([[LH-614]]). A catalog pod waits for the image's revision (:func:`wait`, its
-init step) and checks again before it serves (:func:`require_schema`); a schema behind or ahead of the image refuses
-either. Behind, the image's code needs what a pending revision makes. Ahead, the refusal is a choice made at start: a
-pod already running keeps serving against a schema a newer release applied, which every revision is written to allow
-(ADR 0230 §11's expand/contract rule), but a starting image cannot tell a schema that only expanded past its own from one
-that also contracted, so it refuses any revision it does not know. There are no down migrations.
+init step) and checks again before it serves (:func:`require_schema`). A schema behind the image refuses it: the image's
+code needs what a pending revision makes. A schema ahead of it is judged by the schema's FLOOR, the oldest image head
+still right for it, which each revision may raise (``serves_from`` in the revision file, written by the migration in the
+transaction that applies the revision, ADR 0230 §11): every revision keeps the previous image correct until a contract
+step says otherwise, so an image starts against a newer schema whose floor it knows, and refuses one whose floor it does
+not. The image needs no knowledge of the revisions after its own for that: the floor is a revision of the schema's
+chain, and on that chain a revision the image knows is at or below the image's head, one it does not know above it.
+There are no down migrations.
 """
 
 import asyncio
@@ -21,12 +24,14 @@ from typing import Final, Literal, Self
 
 from alembic import command, context, op
 from alembic.config import Config
-from alembic.script import ScriptDirectory
+from alembic.runtime.migration import MigrationContext, MigrationInfo
+from alembic.script import Script, ScriptDirectory
 from fastapi.concurrency import run_in_threadpool
 from lance_namespace import ServiceUnavailableError
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import Connection, column, func, select, table
 from sqlalchemy import exc as sa_exc
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 from sqlalchemy.pool import NullPool
 from sqlalchemy.schema import CreateSchema
@@ -49,16 +54,22 @@ from lakehouse.process.own_threads import ThreadSet
 
 __all__ = [
     "MIGRATION_ROLES",
+    "SERVES_FROM",
     "MigrateSettings",
     "MigrationRoles",
+    "SchemaAheadError",
+    "SchemaFloorError",
     "SchemaMismatchError",
     "SchemaSettings",
+    "SchemaState",
     "StoreIssue",
-    "current",
+    "declare_floor",
     "grant",
     "head",
     "migrate",
+    "record_floor",
     "require_schema",
+    "state",
     "upgrade",
     "wait",
 ]
@@ -76,6 +87,12 @@ MIGRATION_ROLES: Final = "roles"
 _MIGRATE_APPLICATION_NAME: Final = "rask-catalog-migrate"
 #: What a pod's wait for its schema reports to the server, whichever process's init step it is.
 _WAIT_APPLICATION_NAME: Final = "rask-schema-wait"
+#: The module constant a revision declares the schema's floor in once it is applied: the oldest image head still right
+#: for the schema. A revision without it leaves the floor where it was.
+SERVES_FROM: Final = "serves_from"
+#: The one-row table the floor is recorded in, made by revision 0033, and its column.
+_FLOOR_TABLE: Final = "schema_floor"
+_FLOOR_COLUMN: Final = "serves_from"
 
 
 class SchemaSettings(DatabaseSettings):
@@ -165,11 +182,26 @@ def grant(privileges: str, table_name: str, *, to: Literal["catalog", "maintenan
 
 
 class SchemaMismatchError(RuntimeError):
-    """The database's schema is not the revision this image was built for."""
+    """The database's schema is not one this image is right for."""
 
 
 class SchemaAheadError(SchemaMismatchError):
-    """The database's schema is at a revision this image does not know: a newer release migrated it."""
+    """The database's schema is at a revision this image does not know, and its floor is above this image's head: a
+    newer release migrated it past what this image is right for."""
+
+
+class SchemaFloorError(SchemaMismatchError):
+    """A revision declares a floor the schema cannot take: not a revision id, above the revision declaring it, or below
+    the floor the schema records. The migration that applied it is rolled back."""
+
+
+class SchemaState(BaseModel):
+    """What the database records of its schema: the revision it holds and its floor, each ``None`` where unrecorded."""
+
+    model_config = ConfigDict(frozen=True)
+
+    revision: str | None
+    serves_from: str | None
 
 
 def _config() -> Config:
@@ -187,11 +219,12 @@ def head() -> str:
 
 
 def _known() -> frozenset[str]:
+    """Every revision of this image's chain, from the first to its head."""
     return frozenset(script.revision for script in ScriptDirectory.from_config(_config()).walk_revisions())
 
 
-async def current(database: Database) -> str | None:
-    """The revision the database holds, or ``None`` before the first migration.
+async def state(database: Database) -> SchemaState:
+    """The revision the database holds and its floor, each ``None`` before the revision that records it.
 
     Raises:
         ServiceUnavailableError: The database did not answer.
@@ -201,63 +234,77 @@ async def current(database: Database) -> str | None:
         return await _held(await session.connection())
 
 
-async def _held(connection: AsyncConnection) -> str | None:
-    """The revision the database ``connection`` reaches holds, or ``None`` before the first migration."""
-    found = await connection.execute(select(func.to_regclass(f"{SCHEMA}.alembic_version").is_not(None)))
+async def _held(connection: AsyncConnection) -> SchemaState:
+    """What the database ``connection`` reaches records of its schema."""
+    return SchemaState(
+        revision=await _one_value(connection, "alembic_version", "version_num"),
+        serves_from=await _one_value(connection, _FLOOR_TABLE, _FLOOR_COLUMN),
+    )
+
+
+async def _one_value(connection: AsyncConnection, table_name: str, column_name: str) -> str | None:
+    """The one value of ``column_name`` in the one-row table ``table_name``, or ``None`` before a revision made it."""
+    found = await connection.execute(select(func.to_regclass(f"{SCHEMA}.{table_name}").is_not(None)))
     if found.scalar_one() is not True:
         return None
-    return (await connection.execute(select(column("version_num")).select_from(table("alembic_version", schema=SCHEMA)))).scalar_one_or_none()
+    return (await connection.execute(select(column(column_name)).select_from(table(table_name, schema=SCHEMA)))).scalar_one_or_none()
 
 
-def _ahead(held: str | None, newest: str) -> SchemaAheadError | None:
-    """What refuses a schema at ``held``, a revision this image does not know; ``None`` for one it knows or none."""
-    if held is None or held in _known():
-        return None
+def _judge(held: SchemaState, newest: str) -> str | SchemaMismatchError:
+    """The revision a schema recorded as ``held`` is at, when an image whose newest revision is ``newest`` is right for
+    it (the image's own, or one ahead of it whose floor is in the image's chain), or what refuses it.
+
+    The chain is linear and every release extends the one before, so a revision on the schema's chain that this image
+    knows is at or below the image's head, and one it does not know is above it: the image judges the floor by its own
+    chain alone.
+    """
+    if held.revision == newest:
+        return newest
+    known = _known()
+    if held.revision is None or held.revision in known:
+        return SchemaMismatchError(
+            f"the catalog's database schema is at revision {held.revision or 'none'} and this image needs {newest}: the migration Job has not applied it"
+        )
+    if held.serves_from in known:
+        return held.revision
     return SchemaAheadError(
-        f"the catalog's database schema is at revision {held}, which this image does not know (its newest is {newest}): "
-        "a newer release migrated this database; run a release at least as new"
+        f"the catalog's database schema is at revision {held.revision}, which this image does not know (its newest is {newest}), "
+        f"and serves images from revision {held.serves_from or 'none recorded'} on: a newer release migrated this database past what "
+        "this image is right for; run a release at least as new as that revision"
     )
 
 
-def _mismatch(held: str | None, newest: str) -> SchemaMismatchError | None:
-    """What refuses a schema at ``held`` for an image whose newest revision is ``newest``; ``None`` when they agree."""
-    if held == newest:
-        return None
-    if (ahead := _ahead(held, newest)) is not None:
-        return ahead
-    return SchemaMismatchError(
-        f"the catalog's database schema is at revision {held or 'none'} and this image needs {newest}: the migration Job has not applied it"
-    )
-
-
-async def _refusal(database: Database, newest: str) -> SchemaMismatchError | ServiceUnavailableError | None:
-    """What refuses the database's schema now: a mismatch, or the database not answering; ``None`` at ``newest``."""
+async def _verdict(database: Database, newest: str) -> str | SchemaMismatchError | ServiceUnavailableError:
+    """The revision the database's schema is at, when this image is right for it, or what refuses it: a mismatch, or
+    the database not answering."""
     try:
-        return _mismatch(await current(database), newest)
+        return _judge(await state(database), newest)
     except ServiceUnavailableError as unanswered:
         return unanswered
 
 
 async def require_schema(database: Database) -> None:
-    """Return when the database holds this image's revision.
+    """Return when this image is right for the database's schema: its own revision, or a newer one whose floor is at or
+    below this image's head.
 
     Raises:
-        SchemaMismatchError: The schema is behind this image's revision, or at one this image does not know.
+        SchemaMismatchError: The schema is behind this image's revision, or ahead of it with a floor above it.
         ServiceUnavailableError: The database did not answer.
         InternalError: The database refused the read (a privilege, a name it does not know).
     """
-    if (mismatch := _mismatch(await current(database), head())) is not None:
-        raise mismatch
+    if isinstance(verdict := _judge(await state(database), head()), SchemaMismatchError):
+        raise verdict
 
 
 async def wait(settings: SchemaSettings) -> str:
-    """Wait until the database holds this image's revision, and return it; a pod's init step. A database that does not
-    answer yet is asked again, as a schema still behind is, and so is a login it refuses, which reaches the catalog as a
-    failed connection (:mod:`lakehouse.database`) and which in development heals once the role is provisioned. A
-    statement the database refuses (a privilege, a name) is not asked again.
+    """Wait until this image is right for the database's schema (:func:`require_schema`), and return the revision the
+    database holds; a pod's init step. A database that does not answer yet is asked again, as a schema still behind is,
+    and so is a login it refuses, which reaches the catalog as a failed connection (:mod:`lakehouse.database`) and which
+    in development heals once the role is provisioned. A statement the database refuses (a privilege, a name) is not
+    asked again.
 
     Raises:
-        SchemaMismatchError: The schema is at a revision this image does not know, at once, or still behind once
+        SchemaMismatchError: The schema is ahead of this image with a floor above it, at once, or still behind once
             ``database_schema_wait_seconds`` have passed.
         ServiceUnavailableError: The database still did not answer once ``database_schema_wait_seconds`` had passed.
         InternalError: The database refused the read (a privilege, a name it does not know), at once.
@@ -266,14 +313,14 @@ async def wait(settings: SchemaSettings) -> str:
     deadline = time.monotonic() + settings.database_schema_wait_seconds
     newest = head()
     try:
-        while (refusal := await _refusal(database, newest)) is not None:
-            # Retrying never makes a newer schema older.
-            if isinstance(refusal, SchemaAheadError) or time.monotonic() >= deadline:
-                raise refusal
+        while not isinstance(verdict := await _verdict(database, newest), str):
+            # Retrying never makes a newer schema older, nor lowers its floor.
+            if isinstance(verdict, SchemaAheadError) or time.monotonic() >= deadline:
+                raise verdict
             await asyncio.sleep(_POLL_SECONDS)
     finally:
         await database.dispose()
-    return newest
+    return verdict
 
 
 def upgrade(connection: Connection, roles: MigrationRoles, revision: str = "head") -> None:
@@ -288,6 +335,54 @@ def upgrade(connection: Connection, roles: MigrationRoles, revision: str = "head
     command.upgrade(config, revision)
 
 
+def record_floor(*, ctx: MigrationContext, step: MigrationInfo) -> None:
+    """Record the floor the revision ``step`` applied declares (:data:`SERVES_FROM`), in the transaction that applied it,
+    from Alembic's ``on_version_apply`` hook, which the migration environment installs. A revision that declares none
+    leaves the floor where it was.
+
+    Raises:
+        TypeError: Alembic hands something other than a catalog revision, or no connection.
+        SchemaFloorError: The revision declares a floor the schema cannot take (:func:`declare_floor`).
+    """
+    if not step.is_upgrade:
+        return
+    script = step.up_revision
+    if not isinstance(script, Script):
+        raise TypeError(f"the catalog's revisions are Alembic scripts, not {type(script).__name__}")
+    connection = ctx.connection
+    if connection is None:
+        raise TypeError("the catalog's revisions run only on the connection catalog.core.schema.upgrade is handed")
+    declare_floor(connection, script.revision, getattr(script.module, SERVES_FROM, None))
+
+
+def declare_floor(connection: Connection, revision: str, declared: object) -> None:
+    """Record ``declared``, the floor revision ``revision`` declares, on ``connection``'s database; ``None`` (no
+    declaration) leaves the floor where it was.
+
+    Raises:
+        SchemaFloorError: ``declared`` is not a revision id, is not a revision at or below ``revision``, or is below the
+            floor the schema records: a schema contracted for an image is never right for it again.
+    """
+    if declared is None:
+        return
+    if not isinstance(declared, str):
+        raise SchemaFloorError(f"revision {revision} declares {SERVES_FROM} as a {type(declared).__name__}, not a revision id")
+    scripts = ScriptDirectory.from_config(_config())
+    if declared not in _chain(scripts, revision):
+        raise SchemaFloorError(f"revision {revision} declares {SERVES_FROM} = {declared!r}, which is not a revision at or below it")
+    floor_table = table(_FLOOR_TABLE, column("singleton"), column(_FLOOR_COLUMN), schema=SCHEMA)
+    recorded = connection.execute(select(floor_table.c[_FLOOR_COLUMN])).scalar_one_or_none()
+    if recorded is not None and recorded not in _chain(scripts, declared):
+        raise SchemaFloorError(f"revision {revision} declares {SERVES_FROM} = {declared!r}, below the floor {recorded} the schema records")
+    upsert = insert(floor_table).values({"singleton": True, _FLOOR_COLUMN: declared})
+    connection.execute(upsert.on_conflict_do_update(index_elements=["singleton"], set_={_FLOOR_COLUMN: declared}))
+
+
+def _chain(scripts: ScriptDirectory, revision: str) -> frozenset[str]:
+    """``revision`` and every revision below it."""
+    return frozenset(script.revision for script in scripts.iterate_revisions(revision, "base"))
+
+
 async def _connect_patiently(engine: AsyncEngine, wait_seconds: float) -> AsyncConnection:
     """A connection, retried while the server refuses it until ``wait_seconds`` pass."""
     deadline = time.monotonic() + wait_seconds
@@ -300,27 +395,36 @@ async def _connect_patiently(engine: AsyncEngine, wait_seconds: float) -> AsyncC
             await asyncio.sleep(_POLL_SECONDS)
 
 
-async def _apply(connection: AsyncConnection, roles: MigrationRoles, *, lock_timeout_seconds: float) -> None:
+async def _apply(connection: AsyncConnection, roles: MigrationRoles, *, lock_timeout_seconds: float) -> str:
     """Every pending revision on ``connection``, in one transaction behind the advisory lock, each change waiting at most
-    ``lock_timeout_seconds`` for a lock another session holds.
+    ``lock_timeout_seconds`` for a lock another session holds, and the revision the database holds after. A schema ahead
+    of this image whose floor it knows is left as it is: a rollback's Job applies nothing.
 
     Raises:
-        SchemaAheadError: The database holds a revision this image does not know; nothing was applied.
+        SchemaAheadError: The database holds a revision this image does not know, with a floor above this image's head;
+            nothing was applied.
     """
     async with connection.begin():
         await connection.execute(select(func.pg_advisory_xact_lock(_MIGRATION_LOCK)))
         await connection.execute(select(func.set_config("lock_timeout", f"{round(lock_timeout_seconds * 1000)}ms", True)))
-        if (ahead := _ahead(await _held(connection), head())) is not None:
-            raise ahead
+        newest = head()
+        verdict = _judge(await _held(connection), newest)
+        if isinstance(verdict, SchemaAheadError):
+            raise verdict
+        if isinstance(verdict, str) and verdict != newest:
+            return verdict
         await connection.run_sync(upgrade, roles)
+    return newest
 
 
 async def migrate(settings: MigrateSettings) -> str:
     """Apply every pending revision as the migrator, in one transaction behind the advisory lock, and return the revision
-    the database holds after: a run that finds the schema at its head applies nothing.
+    the database holds after: a run that finds the schema at its head, or ahead of it with a floor at or below it,
+    applies nothing.
 
     Raises:
-        SchemaAheadError: The database holds a revision this image does not know; nothing was applied.
+        SchemaAheadError: The database holds a revision this image does not know, with a floor above this image's head;
+            nothing was applied.
         ServiceUnavailableError: The store gave the migration no login, or issued it no database credential.
     """
     roles = MigrationRoles(catalog=settings.database_catalog_role, maintenance=settings.database_maintenance_role)
@@ -330,12 +434,11 @@ async def migrate(settings: MigrateSettings) -> str:
         try:
             connection = await _connect_patiently(engine, settings.database_connect_wait_seconds)
             try:
-                await _apply(connection, roles, lock_timeout_seconds=settings.database_lock_timeout_seconds)
+                return await _apply(connection, roles, lock_timeout_seconds=settings.database_lock_timeout_seconds)
             finally:
                 await connection.close()
         finally:
             await engine.dispose()
-    return head()
 
 
 @asynccontextmanager
