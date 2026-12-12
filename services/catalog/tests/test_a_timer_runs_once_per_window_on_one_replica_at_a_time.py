@@ -95,7 +95,9 @@ def _gauge(reader: InMemoryMetricReader) -> float:
 
 
 @pytest.mark.asyncio
-async def test_a_replica_whose_work_runs_holds_every_other_replica_off_until_it_ends(pool: Database, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_replica_whose_work_runs_holds_every_other_replica_off_until_it_ends(
+    pool: Database, postgres_database: PostgresDatabase, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The lock is the database's, held on a login of the holder's own across its work: the next window finds it held and
     runs nothing, and the first turn after the work ended runs the window it is in. A turn held off reports the window the
     row last recorded, so a tick that never ends ages its timer into the stopped alert."""
@@ -113,8 +115,12 @@ async def test_a_replica_whose_work_runs_holds_every_other_replica_off_until_it_
     two = _replica(pool, ran, holder="pod-2")
     running = asyncio.create_task(one.turn())
     await asyncio.wait_for(started.wait(), timeout=10)
-    first = await two.turn()
-    held_off = await _next_window(two, first)
+    # The window the holder claimed, as its row records it before its work starts: a turn of the other replica's would be
+    # no anchor, since one the database did not answer under load names no window.
+    with psycopg.connect(postgres_database.url) as connection:
+        claimed = connection.execute("SELECT window_start FROM rask.timer_windows WHERE timer = 'relay'").fetchone()
+    assert claimed is not None
+    held_off = await _next_window(two, Turn(outcome=Outcome.RAN, window=claimed[0], wait=0))
     served_while_held = _gauge(reader)
 
     release.set()
@@ -279,16 +285,22 @@ async def test_the_loop_takes_turn_after_turn_until_it_is_cancelled(pool: Databa
     reader = InMemoryMetricReader()
     monkeypatch.setattr(timer_windows, "_turns", MeterProvider(metric_readers=[reader]).get_meter("lance.timers").create_counter("timer.turns"))
     ran: list[str] = []
-    loop = asyncio.create_task(_replica(pool, ran, holder="pod-1", period=0.1).run())
+    fourth_run = asyncio.Event()
 
-    deadline = monotonic() + 5
-    while len(ran) < 3 and monotonic() < deadline:
-        await asyncio.sleep(0.02)
+    async def work() -> None:
+        ran.append("pod-1")
+        if len(ran) == 4:
+            fourth_run.set()
+
+    loop = asyncio.create_task(Timer("relay", period=0.1, work=work, database=pool, holder="pod-1").run())
+    # A turn is counted once its work has returned, so the fourth run starting is the loop's own sign that three turns
+    # ended and were counted.
+    await asyncio.wait_for(fourth_run.wait(), timeout=30)
+    still_turning = not loop.done()
     loop.cancel()
     await asyncio.gather(loop, return_exceptions=True)
 
-    assert len(ran) >= 3
-    assert loop.cancelled()
+    assert (still_turning, loop.cancelled()) == (True, True)
     data = reader.get_metrics_data()
     assert data is not None
     turns = {
