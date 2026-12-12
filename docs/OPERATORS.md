@@ -612,6 +612,15 @@ from `deploy/fixtures/postgres/chart/files/provision.sql`, which a DBA can run a
 catalog=... -v maintenance=... -v issuer=... -v ender=... -v database=... -v issuer_password_file=<the issuer's password
 file> -f provision.sql`).
 
+**The server is the newest Postgres major, 19** ([[XC-243]]): the development fixture runs `postgres:19.0`, the newest
+release postgresql.org lists (19.0, 2026-11-19), and every offline suite run and lane runs the catalog on that server
+(`.dagger/postgres.go`, `.dagger/catalog_database.go`, `.dagger/governed.go`). An older major is untested. Postgres 16 is
+the hard floor, read from the statements below: the issuer's `GRANT ... WITH ADMIN TRUE, INHERIT FALSE, SET FALSE` (the
+`INHERIT` and `SET` options of a grant), `createrole_self_grant`, and the rule that a `CREATEROLE` role grants, revokes
+and drops only roles it holds `ADMIN` on all arrived in 16; before 16 the grant is refused as a syntax error, and a
+`CREATEROLE` role could grant itself membership in any role but a superuser, so the issuer would not be bounded to the
+three base roles.
+
 **Every session is a credential the store issues** ([ADR 0230](adr/0230-the-catalogs-governance-records-live-in-postgres.md)
 §8, [[LH-614]]). Nobody logs in as the three base roles: they hold the grants, and each consumer connects with a login role
 of its own that the store's database secrets engine creates as a member of one of them, with a password and a `VALID UNTIL`

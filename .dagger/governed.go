@@ -12,7 +12,7 @@ import (
 const (
 	openfgaImage  = "openfga/openfga:v1.18.3"
 	dexImage      = "ghcr.io/dexidp/dex:v2.46.1"
-	fgaPostgresIm = "postgres:16-alpine"
+	fgaPostgresIm = "postgres:19-alpine"
 )
 
 const (
@@ -93,7 +93,11 @@ func (m *Rask) governedStack(ctx context.Context, src *dagger.Directory) (*gover
 		// fga-postgres to zero references, so it stops and the migration goes with it. OpenFGA then
 		// starts against empty tables and answers `/healthz` with a 500, which reads as "OpenFGA is
 		// broken" rather than "its database was rolled back underneath it".
-		WithMountedCache("/var/lib/postgresql/data", dag.CacheVolume("rask-governed-fga-pg-"+run)).
+		//
+		// Mounted at /var/lib/postgresql, the image's own volume from Postgres 18 on, whose entrypoint keeps its data
+		// directory in `<major>/docker` under it and refuses to start with a mount at /var/lib/postgresql/data, which it
+		// reads as a volume left from a major before 18 (docker-entrypoint.sh of postgres:19-alpine, read 2026-12-12).
+		WithMountedCache("/var/lib/postgresql", dag.CacheVolume("rask-governed-fga-pg-"+run)).
 		WithExposedPort(5432).
 		WithDefaultArgs([]string{"docker-entrypoint.sh", "postgres"}).
 		AsService()

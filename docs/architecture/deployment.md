@@ -208,7 +208,7 @@ Development runs stand-ins from `deploy/fixtures` (ADR 0153), and the chart rend
   into `<release>-secret-store-identities` (a role and a policy for each identity that reads the store), and the
   fixture's pod runs the scripts beside the server and applies the documents.
 - **Postgres** (`deploy/fixtures/postgres`, release `postgres`, StatefulSet and Service `rask-postgres`): stock
-  `postgres:16.13` pinned by digest, holding OpenFGA's database `openfga` (owned by the role `lance`) and the catalog's
+  `postgres:19.0` pinned by digest, holding OpenFGA's database `openfga` (owned by the role `lance`) and the catalog's
   `catalog` with its three base roles and the issuer, which the fixture's provisioning Job (`rask-postgres-provision-r<n>`,
   `files/provision.sql`) converges on every install of the fixture. The superuser's password is the dev store's
   `postgres` secret, delivered by its own ExternalSecret `rask-postgres-auth`, and the issuer's is its `database-issuer`

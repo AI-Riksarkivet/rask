@@ -5,4 +5,4 @@ description: >-
   database OpenFGA keeps its store in, with no backup. A platform runs its own Postgres; rask names it.
 type: application
 version: 0.1.0
-appVersion: "16.13"
+appVersion: "19.0"

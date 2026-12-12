@@ -114,7 +114,10 @@ func (m *Rask) provisionedCatalogDatabase(ctx context.Context, src *dagger.Direc
 		From(image).
 		WithMountedSecret("/run/secrets/postgres/password", passwords["superuser"], owned).
 		WithEnvVariable("POSTGRES_PASSWORD_FILE", "/run/secrets/postgres/password").
-		WithMountedCache("/var/lib/postgresql/data", dag.CacheVolume("rask-catalog-database-"+run)).
+		// The image's own volume from Postgres 18 on: its entrypoint keeps the data directory in `<major>/docker` under
+		// /var/lib/postgresql and refuses to start with a mount at /var/lib/postgresql/data, which it reads as a volume
+		// left from a major before 18 (docker-entrypoint.sh of the fixture's postgres:19.0, read 2026-12-12).
+		WithMountedCache("/var/lib/postgresql", dag.CacheVolume("rask-catalog-database-"+run)).
 		WithExposedPort(5432).
 		WithDefaultArgs([]string{"docker-entrypoint.sh", "postgres"}).
 		AsService()

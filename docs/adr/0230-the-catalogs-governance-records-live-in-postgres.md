@@ -220,6 +220,10 @@ Lakekeeper writes a drop, its soft-delete mark and its clean-up task in one tran
    each with a role of its own. The chart renders none and names it by host; development gets it from the `postgres`
    fixture. Each service's credential comes from the secret store, is short-lived, and reaches the process as a file,
    never through the environment; connections are recycled within the credential's life.
+   *Amended 2026-12-12 ([[XC-243]]):* the server is the newest Postgres major, 19 (the fixture's `postgres:19.0`, on
+   which the offline suite and every lane run); older majors are untested, and 16 is the floor, since the issuer's grant
+   options `INHERIT` and `SET`, `createrole_self_grant`, and `CREATEROLE` bounded to the roles a role administers (D2)
+   arrived in 16.
    *Amended 2026-11-28 ([[LH-614]]):* the mechanism. (D1) The store's database secrets engine
    (`postgres.catalog.credentials.mount`) issues each consumer a login role of its own, one engine role a consumer
    (`<release>-catalog`, `-migrator`, `-maintenance`), from the statements in `chart/files/database-credential.json`:

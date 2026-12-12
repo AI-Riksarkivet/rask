@@ -103,7 +103,7 @@ def test_the_development_postgres_is_one_stock_server_named_by_digest_whose_pass
     [auth] = [doc for doc in docs if doc.get("kind") == "ExternalSecret" and doc["metadata"]["name"] == "rask-postgres-auth"]
     [server] = [doc for doc in docs if doc.get("kind") == "StatefulSet"]
     mounted = [volume["secret"]["secretName"] for volume in server["spec"]["template"]["spec"]["volumes"] if "secret" in volume]
-    assert [re.fullmatch(r"postgres:16\.\d+@sha256:[0-9a-f]{64}", image) is not None for image in images] == [True], images
+    assert [re.fullmatch(r"postgres:\d+\.\d+@sha256:[0-9a-f]{64}", image) is not None for image in images] == [True], images
     assert (auth["spec"]["secretStoreRef"]["name"], auth["spec"]["data"]) == (
         "rask-vault",
         [{"secretKey": "password", "remoteRef": {"key": "postgres", "property": "password"}}],
