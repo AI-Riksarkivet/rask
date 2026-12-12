@@ -26,11 +26,11 @@ maintenance:
   # and the purge only runs on a tick whose drift report is clean.
   trashPurge: true
 
-  # [[LH-061]]'s repair half, ARMED on local but DRY-RUN: the estate carries 1,033 `ghost_tables`
-  # (residue of the warehouse cascade [[LH-148]] fixed at source), and a first run must be readable
-  # before it is destructive. `driftRepairDryRun: false` is the second, separate act that arms it.
+  # [[LH-061]]'s repair half, armed on local and running for real (owner, 2026-12-12): the dry-run
+  # report of 2026-12-11 named 56 `ghost_tables`, 11 `ghost_namespaces` and 1 ghost project, every
+  # one residue of a deleted test object, and the catalog re-judges each before it ends it.
   driftRepair: true
-  driftRepairDryRun: true
+  driftRepairDryRun: false
 
   # [[LH-061]]'s storage tier, armed on local but DRY-RUN: 989 orphaned trash records name roots no
   # purge tick can reach, and all 989 were measured to point at a bucket holding nothing. The pass
