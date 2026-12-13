@@ -100,8 +100,8 @@ from catalog.core.vending import (
     unsanctioned_bases,
     vend_or_refuse,
 )
-from catalog.schemas import ProtectionResponse, SetProtectionRequest, TrashEntry
-from catalog.services import object_endings, protections, table_bases, table_claims, trash_doors, trashing, warehouses
+from catalog.schemas import LastMaintenancePass, ProtectionResponse, SetProtectionRequest, TableTasks
+from catalog.services import object_endings, object_uuids, protections, table_bases, table_claims, trash_doors, trashing, warehouses
 from catalog.services.announcement_intents import (
     Announcement,
     ControlMessage,
@@ -123,8 +123,8 @@ from lakehouse.governed.door_caller import caller_subject
 from lakehouse.lancekit.features import CREATE_FORMAT, table_file_format
 from lakehouse.naming import uuid_of
 from lakehouse.problems.ns_errors import PartiallyAppliedError
+from lakehouse.records import maintenance_outcomes, trash
 from lakehouse.records import table_rows as lakehouse_table_rows
-from lakehouse.records import trash
 from lakehouse.storage.options import StorageOptions
 
 
@@ -1412,22 +1412,53 @@ async def get_table_protection(id: str, table: ResolvedTableDep, database: Datab
 
 @management_router.get("/{id}/tasks", response_model_exclude_none=True)
 async def table_tasks(
+    *,
     id: str,
     resolver: ResolverDep,
+    context: AuthzContextDep,
+    database: DatabaseDep,
     uuid: TrashedUuidQuery = None,
-) -> list[TrashEntry]:
-    """What is queued for THIS table (#75 brings §2.4). Today that is exactly one thing: a pending
-    trash expiry. It exists the moment expiry does, because an undrop deadline the owner cannot see
-    is not a safety feature — the estate's task surfaces are otherwise all estate-global, so "what is
-    scheduled against my table" was unanswerable. Reader-gated by the router alongside describe.
+) -> TableTasks:
+    """What is pending or last ran for THIS table (#75 brings §2.4): each pending trash expiry under its name, and the
+    last maintenance pass of the table the name holds now. An undrop deadline the owner cannot see is not a safety
+    feature, and a table whose maintenance keeps failing must say so to whoever reads it, since the estate's other task
+    surfaces are estate-global. Reader-gated by the router alongside describe.
 
     `expires_at` is when recovery ends (ADR 0146): past it the undrop is refused, maintenance's reconcile tick revokes
     the table's grants, and the bytes wait for the purge. `expired` says which side of it the drop is on.
 
-    One entry per dropped table that held the name and that the caller may see, each with its uuid, which an undrop
-    names when there are several ([[LH-525]]).
+    One trash entry per dropped table that held the name and that the caller may see, each with its uuid, which an
+    undrop names when there are several ([[LH-525]]). ``maintenance`` is the row maintenance keeps of its last pass
+    (`lakehouse.records.maintenance_outcomes`), its failure told by step, class and a fixed summary, never by the
+    failure's own message; a request naming a dropped table by ``?uuid=`` is about that one, and is answered none.
     """
-    return [trash_doors.entry(record) for record in await resolver.admitted_trash("table", parse_identifier(id))]
+    segments = parse_identifier(id)
+    trashed = [trash_doors.entry(record) for record in await resolver.admitted_trash("table", segments)]
+    last = None if uuid is not None else await _last_maintenance_pass(context, resolver, database, segments=segments)
+    return TableTasks(trash=trashed, maintenance=last)
+
+
+async def _last_maintenance_pass(context: AuthzContext, resolver: Resolver, database: Database, *, segments: list[str]) -> LastMaintenancePass | None:
+    """The last pass of the table ``segments`` names now, to a caller who may describe it; ``None`` otherwise.
+
+    The router asks the door's rung on the trash a name holds when it holds any, so a table standing under the name is
+    judged here then, on its own uuid, and left out for a caller who may not describe it. A table no uuid identifies
+    holds no row maintenance keeps a pass under, so it has none.
+    """
+    try:
+        live = await resolver.object("table", segments)
+    except object_uuids.UnidentifiedObjectError:
+        return None
+    if live is None:
+        return None
+    if await resolver.trashed("table", segments) and (authz := decisions.authorization(context)) is not None:
+        allowed = await decisions.check_recording_outage(authz.client, user=authz.subject, relation="can_get_metadata", obj=live)
+        audit(AuditAction.AUTHZ, AuditOutcome.ALLOW if allowed else AuditOutcome.DENY, relation="can_get_metadata", subject=authz.subject, resource=live)
+        if not allowed:
+            return None
+    async with database.reading() as session:
+        record = await maintenance_outcomes.read_outcome(session, live.partition(":")[2])
+    return None if record is None else LastMaintenancePass.of(record)
 
 
 @management_router.post("/{id}/undrop", response_model_exclude_none=True)

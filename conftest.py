@@ -37,7 +37,7 @@ harness leaked into the run" and "this test is exercising the enabled path".
 
 import os
 import pathlib
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from typing import Final
 
 import pytest
@@ -490,15 +490,26 @@ class DexIssuer(_LoopbackIssuer):
     serves them.
     """
 
-    def mint(self, user_id: str, *, connector: str, audience: str, federated: bool = True, azp: str | None = None, ttl: int = 600) -> str:
+    def mint(
+        self,
+        user_id: str,
+        *,
+        connector: str,
+        audience: str,
+        federated: bool = True,
+        azp: str | None = None,
+        ttl: int = 600,
+        claims: Mapping[str, object] | None = None,
+    ) -> str:
         """The token Dex issues `user_id` of `connector`, with `federated_claims` when the client asked for `federated:id`.
 
-        `azp` names the client a token issued for another audience was asked by, as Dex sets it then.
+        `azp` names the client a token issued for another audience was asked by, as Dex sets it then; `claims` are the
+        profile claims the upstream connector reports (`name`, `email`, ...), over the ones it reports by default.
         """
         import time
 
         now = int(time.time())
-        claims: dict[str, object] = {
+        signed: dict[str, object] = {
             "iss": self.issuer,
             "sub": dex_subject(user_id, connector),
             "aud": audience,
@@ -506,12 +517,13 @@ class DexIssuer(_LoopbackIssuer):
             "exp": now + ttl,
             "email": f"{user_id}@example.com",
             "email_verified": True,
+            **(claims or {}),
         }
         if federated:
-            claims["federated_claims"] = {"connector_id": connector, "user_id": user_id}
+            signed["federated_claims"] = {"connector_id": connector, "user_id": user_id}
         if azp is not None:
-            claims["azp"] = azp
-        return self.sign(claims)
+            signed["azp"] = azp
+        return self.sign(signed)
 
     def mint_client(self, client_id: str, *, audience: str, ttl: int = 600) -> str:
         """The token Dex v2.46 issues a confidential client signing in for itself with the client-credentials grant.

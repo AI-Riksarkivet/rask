@@ -747,6 +747,9 @@ export interface paths {
          *     parity). With FGA on, the lookups are display-only and DEGRADE per relation on an OpenFGA
          *     outage/brownout — this endpoint never 5xxes over authz-lookup health, and names each lookup that did not answer in
          *     ``unanswered``.
+         *
+         *     It is the one door that writes the caller's profile, from its own verified token, which a granter finds it by
+         *     (`POST /management/v1/principals/search`); a profile not written never fails the self-describe.
          */
         get: operations["get_me_management_v1_me_get"];
         put?: never;
@@ -1171,6 +1174,33 @@ export interface paths {
          *     and dropped again.
          */
         post: operations["undrop_namespace_management_v1_namespace__id__undrop_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/management/v1/principals/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Search Principals
+         * @description The principals whose key, name or email holds the text searched, a page at a time, to a caller who may grant somewhere.
+         *
+         *     Each name and email is what that principal's own verified token said when it last opened the console; a principal
+         *     that never did is found by nothing here. The page token is opaque; one this door did not give is refused 400.
+         *
+         *     Raises:
+         *         InvalidInputError: The text searched holds a NUL, which no profile holds, or ``page_token`` is no token this door gave.
+         *         PermissionDeniedError: The caller may grant nowhere.
+         */
+        post: operations["search_principals_management_v1_principals_search_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2694,16 +2724,18 @@ export interface paths {
         };
         /**
          * Table Tasks
-         * @description What is queued for THIS table (#75 brings §2.4). Today that is exactly one thing: a pending
-         *     trash expiry. It exists the moment expiry does, because an undrop deadline the owner cannot see
-         *     is not a safety feature — the estate's task surfaces are otherwise all estate-global, so "what is
-         *     scheduled against my table" was unanswerable. Reader-gated by the router alongside describe.
+         * @description What is pending or last ran for THIS table (#75 brings §2.4): each pending trash expiry under its name, and the
+         *     last maintenance pass of the table the name holds now. An undrop deadline the owner cannot see is not a safety
+         *     feature, and a table whose maintenance keeps failing must say so to whoever reads it, since the estate's other task
+         *     surfaces are estate-global. Reader-gated by the router alongside describe.
          *
          *     `expires_at` is when recovery ends (ADR 0146): past it the undrop is refused, maintenance's reconcile tick revokes
          *     the table's grants, and the bytes wait for the purge. `expired` says which side of it the drop is on.
          *
-         *     One entry per dropped table that held the name and that the caller may see, each with its uuid, which an undrop
-         *     names when there are several ([[LH-525]]).
+         *     One trash entry per dropped table that held the name and that the caller may see, each with its uuid, which an
+         *     undrop names when there are several ([[LH-525]]). ``maintenance`` is the row maintenance keeps of its last pass
+         *     (`lakehouse.records.maintenance_outcomes`), its failure told by step, class and a fixed summary, never by the
+         *     failure's own message; a request naming a dropped table by ``?uuid=`` is about that one, and is answered none.
          */
         get: operations["table_tasks_management_v1_table__id__tasks_get"];
         put?: never;
@@ -8159,6 +8191,8 @@ export interface components {
              */
             verbose?: boolean | null;
         };
+        /** @enum {string} */
+        FailedStep: "open" | "refs" | "maintain" | "auto_cleanup" | "committed files" | "pass";
         /**
          * FloorRaiseRequest
          * @description A raise of a table's listing floor, or its dry run. A field it does not name is refused, since a misnamed
@@ -8721,6 +8755,30 @@ export interface components {
             page_token?: string | null;
             /** Project */
             project: string;
+        };
+        /**
+         * LastMaintenancePass
+         * @description The table's last maintenance pass: when it ran and whether it failed. A failure is named by its step and the class
+         *     of what failed it, with a fixed summary; the cause itself is in maintenance's log, for the operator.
+         */
+        LastMaintenancePass: {
+            /**
+             * Attempted At
+             * Format: date-time
+             */
+            attempted_at: string;
+            /** Consecutive Failures */
+            consecutive_failures: number;
+            /** Error Class */
+            error_class?: string | null;
+            failed_at?: components["schemas"]["FailedStep"] | null;
+            /**
+             * Outcome
+             * @enum {string}
+             */
+            outcome: "ok" | "failed";
+            /** Summary */
+            summary: string;
         };
         /**
          * LineageLink
@@ -9576,6 +9634,23 @@ export interface components {
             revoked: number;
         };
         /**
+         * PrincipalProfile
+         * @description A principal a search found: its key, which a grant names, and what its own token last said of it.
+         */
+        PrincipalProfile: {
+            /** Display Name */
+            display_name?: string | null;
+            /** Email */
+            email?: string | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "person" | "machine";
+            /** Principal */
+            principal: string;
+        };
+        /**
          * PrincipalRecord
          * @description A principal the estate admin offboarded ([[LH-233]]): who it was, who removed it and when.
          */
@@ -9594,6 +9669,38 @@ export interface components {
             kind: "person" | "service";
             /** Principal */
             principal: string;
+        };
+        /**
+         * PrincipalSearch
+         * @description A search of the principals: the text a key, a name or an email holds, and the page asked for.
+         */
+        PrincipalSearch: {
+            /**
+             * Limit
+             * @description At most this many principals; absent or above 1000, 1000.
+             */
+            limit?: number | null;
+            /**
+             * Page Token
+             * @description Continue after the last principal of the page that answered it.
+             */
+            page_token?: string | null;
+            /**
+             * Search
+             * @description Text a principal's key, display name or email holds, whatever its case; a principal whose key it spells exactly is answered first. At most 512 characters.
+             */
+            search: string;
+        };
+        /**
+         * PrincipalSearchPage
+         * @description A page of the principals found, the one whose key the search spelled exactly first, and the token that resumes
+         *     after it (absent at the end).
+         */
+        PrincipalSearchPage: {
+            /** Page Token */
+            page_token?: string | null;
+            /** Principals */
+            principals: components["schemas"]["PrincipalProfile"][];
         };
         /**
          * ProbeCheck
@@ -10567,6 +10674,16 @@ export interface components {
             page_token?: string | null;
             /** Tables */
             tables: components["schemas"]["FoundTableAnswer"][];
+        };
+        /**
+         * TableTasks
+         * @description What is pending or last ran for a table: each recoverable drop under its name its caller may see, and the last
+         *     maintenance pass of the table its name holds now, absent when none ran or the caller may not describe it.
+         */
+        TableTasks: {
+            maintenance?: components["schemas"]["LastMaintenancePass"] | null;
+            /** Trash */
+            trash: components["schemas"]["TrashEntry"][];
         };
         /**
          * TableVersion
@@ -13885,6 +14002,62 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CreateNamespaceResponse"];
+                };
+            };
+            /** @description Validation Error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    /** @description How many seconds to wait before retrying. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    search_principals_management_v1_principals_search_post: {
+        parameters: {
+            query?: {
+                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                delimiter?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PrincipalSearch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrincipalSearchPage"];
                 };
             };
             /** @description Validation Error */
@@ -17536,7 +17709,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TrashEntry"][];
+                    "application/json": components["schemas"]["TableTasks"];
                 };
             };
             /** @description Validation Error */

@@ -809,7 +809,8 @@ tuples both declarations ask for held). `docs/OPERATORS.md` § 2 is the operator
 | a table's location, its data directories, its base record | a table's location (`claimed_path`, one row per place, none containing or beneath another) and the name step a door owes (`owed_step`) are columns of its `rask.governed_objects` row (`lakehouse.records.table_rows.TableRow`); each data directory it registered is a row of `rask.data_directories` (`DataDirectoryRow`); its base record, the foreign bases it may declare keyed by its location, is `rask.base_records` with `rask.base_entries` (`lakehouse.records.base_registry.BaseRecordRow`, `BaseEntryRow`) |
 | hidden branches, clone endings, labels | rows of `rask.hidden_branches`, `rask.clone_endings`, `rask.label_definitions` and `rask.labels` (`catalog.core.rows.HiddenBranchRow`, `CloneEndingRow`, `LabelDefinitionRow`, `LabelRow`) |
 | erasure obligations and their releases | rows of `rask.erasure_obligations` (kept past the table's end, as the record of a request) and `rask.erasure_releases` (`catalog.core.rows.ErasureObligationRow`, `ErasureReleaseRow`) |
-| maintenance's due list and cadence stamps | rows of `rask.maintenance_due` and `rask.cadence_stamps` (`lakehouse.records.maintenance_due.DueRow`, `lakehouse.records.maintenance_policies.CadenceStampRow`), maintenance's own, each deleted with its table's row |
+| maintenance's due list, cadence stamps and each table's last pass | rows of `rask.maintenance_due`, `rask.cadence_stamps` and `rask.maintenance_outcomes` (`lakehouse.records.maintenance_due.DueRow`, `lakehouse.records.maintenance_policies.CadenceStampRow`, `lakehouse.records.maintenance_outcomes.OutcomeRow`: when the pass ran, whether it failed, the step and the failure's class, never its message, and how many in a row failed; revision 0036), maintenance's own, each deleted with its table's row; the catalog serves the last pass at the table's tasks door |
+| principals' profiles | rows of `rask.principal_profiles` (`catalog.core.rows.PrincipalProfileRow`, revision 0035): the name and email a principal's own verified token gave at `GET /management/v1/me`, at most once a quarter hour, its kind derived from its idp id; read by `POST /management/v1/principals/search` (the text in the body, off every access log and span) for a caller who may grant somewhere (`door_gates.require_may_grant_somewhere`); the offboarding door nulls the name and email in the transaction that records the deletion, both it and a sighting holding the principal's advisory lock (`principal_profiles.hold_principal`), and the search reads a principal holding a deletion record as having none |
 | timer windows, idempotency keys | rows of `rask.timer_windows` and `rask.idempotency_keys` (`catalog.core.rows.TimerWindowRow`, `IdempotencyKeyRow`) |
 | the records about a commit | JSON objects on the control root, the second phase of the move (ADR 0230): the records a backup copies (`lakehouse.records.control_prefixes.RECORD_PREFIXES`: `_commit_authors/`, `_commit_marks/`, `_file_identities/`, maintenance's `_maintenance_files/`) and the leases, which lapse and are never restored (`LEASE_PREFIXES`: `_commit_turns/`, `_commit_pending/`, `_history_fences/`) |
 | authz | OpenFGA, on the platform's Postgres (the `postgres` fixture in development) |
@@ -970,7 +971,8 @@ governing their data. The project-scoped surface is the console's project page, 
   `services/catalog/tests/test_a_recoverable_drop_and_its_undrop.py` and
   `services/catalog/tests/test_a_door_that_stopped_after_its_change_is_announced_by_the_relay.py`.
   `POST /management/v1/table/{id}/undrop` re-registers from the row;
-  `GET /management/v1/table/{id}/tasks` shows the pending deadline (§2.4 per-object task visibility). `purge=true` is the explicit
+  `GET /management/v1/table/{id}/tasks` shows the pending deadline (§2.4 per-object task visibility), beside the table's
+  last maintenance pass (`rask.maintenance_outcomes`). `purge=true` is the explicit
   opt-out — a caller who means "destroy the bytes, no undrop" says so, and maintenance's task deletes them. A recoverable drop **does not revoke
   the table's FGA tuples**: the owner is the one person who needs to undrop it, and revoking made
   undrop unreachable for exactly that caller (found by driving the deployed catalog — the unit tests
@@ -1094,7 +1096,9 @@ governing their data. The project-scoped surface is the console's project page, 
   cascade coverage the code did not have. Each child is marked in the trash with the cascade (#96) — see the
   recoverable-drops bullet.
 - **NO EXISTENCE ORACLE on destructive doors (audit #4).** `delete_warehouse`, `delete_project` and
-  `_set_warehouse_status` all collapse `PermissionDenied → TableNotFound`, so "not yours" and "does
+  `_set_warehouse_status` all collapse `PermissionDenied` into the missing object's not-found
+  (`catalog.core.not_found`: `ProjectNotFoundError`, `WarehouseNotFoundError`, `RoleNotFoundError`, each the spec's
+  `NamespaceNotFound`, 404 code 1, ADR 0226 §2), so "not yours" and "does
   not exist" are byte-identical and the door cannot enumerate ids. CREATE doors deliberately do the
   opposite (`require_project_exists` 404s naming `POST /management/v1/projects`) because that 404 is a fix the
   caller needs. Class rule, not a per-endpoint judgement call. **A refusal over a held location names no holder**

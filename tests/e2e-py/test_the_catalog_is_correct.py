@@ -103,7 +103,7 @@ TENANT_B_ADMIN_USER = os.environ.get("LANCE_E2E_TENANT_B_ADMIN_USER", "bob@examp
 #: the launcher.
 SERVICE_TOKEN = credential(Credential.SERVICE_TOKEN)
 #: The spec's error codes this module reads (spec.yaml, `ErrorResponse.code`).
-UNSUPPORTED, NAMESPACE_NOT_EMPTY, TABLE_NOT_FOUND, TABLE_TAG_NOT_FOUND, INVALID_INPUT, PERMISSION_DENIED, INVALID_TABLE_STATE = 0, 3, 4, 8, 13, 15, 19
+UNSUPPORTED, NAMESPACE_NOT_FOUND, NAMESPACE_NOT_EMPTY, TABLE_TAG_NOT_FOUND, INVALID_INPUT, PERMISSION_DENIED, INVALID_TABLE_STATE = 0, 1, 3, 8, 13, 15, 19
 
 pytestmark = [
     pytest.mark.e2e,
@@ -1221,7 +1221,7 @@ MANAGEMENT_DOORS: tuple[Door, ...] = (
     Door(
         operation="DeleteWarehouse",
         rung=Rung.ABOVE,
-        refused=(404, TABLE_NOT_FOUND),
+        refused=(404, NAMESPACE_NOT_FOUND),
         send=lambda s, role, t: s.http(role).delete(f"{CATALOG}/management/v1/warehouses/{s.tenant.project}", timeout=60),
         watch=lambda s, t: s.as_admin(f"/management/v1/warehouses/{s.tenant.project}").status_code,
     ),
@@ -1246,7 +1246,7 @@ MANAGEMENT_DOORS: tuple[Door, ...] = (
     Door(
         operation="DeleteProject",
         rung=Rung.ABOVE,
-        refused=(404, TABLE_NOT_FOUND),
+        refused=(404, NAMESPACE_NOT_FOUND),
         send=lambda s, role, t: s.http(role).delete(f"{CATALOG}/management/v1/projects/{s.tenant.project}", timeout=60),
         watch=lambda s, t: s.as_admin(f"/management/v1/projects/{s.tenant.project}").status_code,
     ),

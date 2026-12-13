@@ -169,7 +169,7 @@ def test_of_two_creates_one_is_refused_and_leaves_nothing(
     ("first", "answers", "holds", "stands"),
     [
         pytest.param("create", {"create": (200, None), "delete": (409, 3)}, ["acme-wh"], (True, True), id="the-create-first"),
-        pytest.param("delete", {"delete": (200, None), "create": (404, 4)}, None, (False, False), id="the-delete-first"),
+        pytest.param("delete", {"delete": (200, None), "create": (404, 1)}, None, (False, False), id="the-delete-first"),
     ],
 )
 def test_a_project_delete_racing_a_warehouse_create_leaves_no_warehouse_without_its_project(  # noqa: PLR0913 — the fixtures and the case

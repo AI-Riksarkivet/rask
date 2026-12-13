@@ -7,13 +7,13 @@ from lance_namespace import (
     NamespaceExistsRequest,
     NamespaceNotEmptyError,
     NamespaceNotFoundError,
-    TableNotFoundError,
     UnsupportedOperationError,
 )
 
 from catalog.api.authz.objects import GovernedObject
 from catalog.core import native
 from catalog.core.identifiers import MAX_NAMESPACE_DEPTH
+from catalog.core.not_found import ProjectNotFoundError
 from catalog.services import object_uuids, protections
 from catalog.services import projects as project_registry
 from catalog.services.protections import ProtectedContainerError, ProtectedTableError, require_not_protected
@@ -226,7 +226,7 @@ async def require_project_exists(database: Database, project: str) -> None:
     authz on purpose — the answer is the same for every caller, discloses nothing, and a 404 here
     tells an authorized admin the actual fix (create the project) instead of a misleading 403.
 
-    Raises the same ``TableNotFoundError`` (spec code 4 → HTTP 404 problem body) the project detail
+    Raises the same ``ProjectNotFoundError`` (spec code 1 → HTTP 404 problem body) the project detail
     route already answers for an unknown tenant, so one client error path covers both.
     """
     async with database.reading() as session:
@@ -235,9 +235,9 @@ async def require_project_exists(database: Database, project: str) -> None:
         raise project_not_found(project)
 
 
-def project_not_found(project: str) -> TableNotFoundError:
+def project_not_found(project: str) -> ProjectNotFoundError:
     """The refusal of a warehouse naming a project the registry does not know, naming the door that makes one."""
-    return TableNotFoundError(
+    return ProjectNotFoundError(
         f"project not found: {project}. A warehouse must belong to an existing project "
         f"(project > warehouse > namespace > table) — create it first: POST /management/v1/projects "
         f'with {{"id": "{project}"}}.'

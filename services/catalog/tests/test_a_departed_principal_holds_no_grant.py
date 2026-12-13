@@ -74,8 +74,13 @@ def _naming(catalog: Any, principal: str) -> set[tuple[str, str, str]]:  # noqa:
     return {t for t in catalog.store.tuples() if t[0] == fga_ids.user_object(principal)}
 
 
-def test_the_door_revokes_every_grant_naming_the_principal_and_records_it_deleted(estate: tuple[Any, ControlEmitterDouble]) -> None:
+def test_the_door_revokes_every_grant_naming_the_principal_and_records_it_deleted(
+    estate: tuple[Any, ControlEmitterDouble], catalog_database: PostgresDatabase
+) -> None:
+    """Every grant naming alice goes, her deletion is recorded and announced, and her profile keeps its key and kind and
+    no longer her name or email, which the record's own transaction erased and no later sign-in of hers writes back."""
     catalog, recorder = estate
+    assert catalog.client.get("/management/v1/me", headers=catalog.bearer("alice", name="Alice Andersson")).status_code == 200
     before = catalog.store.tuples()
     assert _naming(catalog, ALICE) == {
         (fga_ids.user_object(ALICE), "admin", "project:acme"),
@@ -94,6 +99,23 @@ def test_the_door_revokes_every_grant_naming_the_principal_and_records_it_delete
     assert [(e.action, e.object_type, e.object_id, e.extra["subject"]) for e in recorder.events if e.action == "principal_deleted"] == [
         ("principal_deleted", "principal", fga_ids.user_object(ALICE), fga_ids.user_object(ALICE))
     ]
+    with psycopg.connect(catalog_database.url) as connection:
+        profile = connection.execute("SELECT display_name, email, kind FROM rask.principal_profiles WHERE principal = %s", (ALICE,)).fetchone()
+    assert profile == (None, None, "person")
+    # Her IdP still signs her in: past the interval a profile is written once in, her sign-in moves when she was last
+    # seen and writes neither her name nor her email back.
+    with psycopg.connect(catalog_database.url) as connection:
+        connection.execute(
+            "UPDATE rask.principal_profiles SET first_seen = first_seen - interval '16 minutes', last_seen = last_seen - interval '16 minutes'"
+            " WHERE principal = %s",
+            (ALICE,),
+        )
+        before = connection.execute("SELECT last_seen FROM rask.principal_profiles WHERE principal = %s", (ALICE,)).fetchone()
+    assert catalog.client.get("/management/v1/me", headers=catalog.bearer("alice", name="Alice Andersson")).status_code == 200
+    with psycopg.connect(catalog_database.url) as connection:
+        signed_in = connection.execute("SELECT display_name, email, last_seen FROM rask.principal_profiles WHERE principal = %s", (ALICE,)).fetchone()
+    assert signed_in is not None and before is not None
+    assert (signed_in[0], signed_in[1], signed_in[2] > before[0]) == (None, None, True)
 
 
 @pytest.mark.parametrize(
@@ -166,7 +188,8 @@ def test_a_deletion_that_would_strand_an_administration_or_undo_git_is_refused_w
 
     assert (refused.status_code, refused.json()["code"]) == answer, refused.text
     assert catalog.store.tuples() == before
-    assert catalog.client.get(f"{PRINCIPALS}/{principal}", headers=catalog.bearer("root")).status_code == 404
+    unrecorded = catalog.client.get(f"{PRINCIPALS}/{principal}", headers=catalog.bearer("root"))
+    assert (unrecorded.status_code, unrecorded.json()["code"], unrecorded.json()["title"]) == (404, 1, "PrincipalRecordNotFoundError")
     assert [e.action for e in recorder.events if e.action == "principal_deleted"] == []
 
 
@@ -271,6 +294,42 @@ def test_an_offboarding_the_database_stops_answering_is_retryable_only_before_it
         _naming(catalog, ALICE),
         standing,
     ) == (("application/problem+json", answer), set(), ["delete_principal"])
+
+
+def _profile(database: PostgresDatabase, principal: str) -> tuple[Any, ...] | None:
+    with psycopg.connect(database.url) as connection:
+        return connection.execute("SELECT display_name, email FROM rask.principal_profiles WHERE principal = %s", (principal,)).fetchone()
+
+
+@pytest.mark.parametrize("standing", [pytest.param(True, id="a-standing-profile"), pytest.param(False, id="no-profile-yet")])
+def test_a_sign_in_racing_an_offboarding_writes_no_name_back(
+    two_connections: PostgresDatabase, estate: tuple[Any, ControlEmitterDouble], *, standing: bool
+) -> None:
+    """alice's offboarding is held at its commit, its deletion record and erasure written and not committed, while her
+    IdP still signs her in and her ``/me`` writes her profile. The sighting waits for the offboarding, on the principal's
+    profile lock both take, and then reads its record, so her name and email are written nowhere: over a profile she
+    held, last seen past the interval a profile is written once in, or as her first one."""
+    catalog, _ = estate
+    if standing:
+        assert catalog.client.get("/management/v1/me", headers=catalog.bearer("alice", name="Alice Andersson")).status_code == 200
+        with psycopg.connect(two_connections.url) as connection:
+            connection.execute(
+                "UPDATE rask.principal_profiles SET first_seen = first_seen - interval '16 minutes', last_seen = last_seen - interval '16 minutes'"
+                " WHERE principal = %s",
+                (ALICE,),
+            )
+    _checked_at_the_commit(two_connections, _WAITS)
+    with psycopg.connect(two_connections.url) as holder, ThreadPoolExecutor(max_workers=2) as pool:
+        holder.execute("SELECT pg_advisory_xact_lock(%s)", (_COMMIT_LOCK,))
+        offboarding = pool.submit(catalog.client.delete, f"{PRINCIPALS}/{ALICE}", headers=catalog.bearer("root"))
+        until_waiting_on_a_lock(two_connections, 1)
+        sighting = pool.submit(catalog.client.get, "/management/v1/me", headers=catalog.bearer("alice", name="Alice Andersson"))
+        # The sighting waits on the offboarding, or, where nothing orders the two, answers at once.
+        until_waiting_on_a_lock(two_connections, 2, unless=sighting.done)
+        holder.commit()
+        answers = (offboarding.result(timeout=30).status_code, sighting.result(timeout=30).status_code)
+
+    assert (answers, _profile(two_connections, ALICE)) == ((200, 200), (None, None))
 
 
 def test_an_offboarding_whose_commit_the_database_refuses_applies_nothing(estate: tuple[Any, ControlEmitterDouble], catalog_database: PostgresDatabase) -> None:

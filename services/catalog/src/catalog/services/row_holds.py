@@ -22,11 +22,12 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Final, Literal
 
-from lance_namespace import ConcurrentModificationError, TableNotFoundError
+from lance_namespace import ConcurrentModificationError
 from openfga_sdk import OpenFgaClient
 from pydantic import BaseModel, ConfigDict, SkipValidation
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from catalog.core.not_found import ProjectNotFoundError, WarehouseNotFoundError
 from catalog.services import projects, warehouses
 from catalog.services.row_locks import waiting_at_most
 from lakehouse.database import Database
@@ -113,7 +114,7 @@ async def standing_while_granted(database: Database, *, kind: HeldKind, object_i
     hold it before the block.
 
     Raises:
-        TableNotFoundError: It does not stand; nothing was granted.
+        ProjectNotFoundError | WarehouseNotFoundError: It does not stand; nothing was granted.
         ConcurrentModificationError: Its delete has started, or a delete held its row past the wait; nothing was granted.
         ServiceUnavailableError: OpenFGA did not answer whether it holds the tuple; nothing was granted.
     """
@@ -143,7 +144,7 @@ async def _held_since(session: AsyncSession, *, kind: HeldKind, object_id: str) 
     """Hold the row of the ``kind`` ``object_id`` in ``session``; when the object it holds was made.
 
     Raises:
-        TableNotFoundError: It does not stand.
+        ProjectNotFoundError | WarehouseNotFoundError: It does not stand.
         ConcurrentModificationError: Its delete has started.
     """
     registry = _REGISTRIES[kind]
@@ -151,7 +152,7 @@ async def _held_since(session: AsyncSession, *, kind: HeldKind, object_id: str) 
     if held is not None:
         return held
     if not await registry.stands(session, object_id):
-        raise TableNotFoundError(f"{kind} not found: {object_id}")
+        raise (ProjectNotFoundError if kind == "project" else WarehouseNotFoundError)(f"{kind} not found: {object_id}")
     raise ConcurrentModificationError(f"{kind} {object_id!r} is being deleted; nothing was granted")
 
 

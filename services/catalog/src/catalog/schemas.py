@@ -19,6 +19,7 @@ from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.events.owed_rows import EventTopic
 from lakehouse.lancekit.features import TableFileFormat
 from lakehouse.records.maintenance_due import CompactionDue, IndexDue, MaintenanceJob
+from lakehouse.records.maintenance_outcomes import FailedStep, PassOutcomeRecord
 from lakehouse.records.warehouse_records import DeleteMode, WarehouseRecord, WarehouseStatus
 
 
@@ -1086,6 +1087,54 @@ class TrashEntry(BaseModel):
     expires_at: StoredInstant
     #: True once `expires_at` has passed: the drop is final, though its bytes may stand until the purge.
     expired: bool = False
+
+
+#: What a table's last maintenance pass is told as: a fixed sentence per step, never the failure's own message, which may
+#: name a location or a store's answer (`lakehouse.records.maintenance_outcomes`).
+_PASS_SUMMARIES: Final[dict[FailedStep | None, str]] = {
+    None: "the last maintenance pass completed",
+    "open": "maintenance could not open the table",
+    "refs": "maintenance could not read the table's tags and branches",
+    "maintain": "maintenance failed reclaiming the table's old versions",
+    "auto_cleanup": "maintenance could not disarm commit-path cleanup on the table",
+    "committed files": "maintenance could not check the files the table's commits added",
+    "pass": "the maintenance pass failed before it had passed every dataset of the table",
+}
+
+
+class LastMaintenancePass(BaseModel):
+    """The table's last maintenance pass: when it ran and whether it failed. A failure is named by its step and the class
+    of what failed it, with a fixed summary; the cause itself is in maintenance's log, for the operator."""
+
+    attempted_at: AwareDatetime
+    outcome: Literal["ok", "failed"]
+    #: The step that failed; absent after a pass that did not.
+    failed_at: FailedStep | None = None
+    #: The class of what failed it (``OSError``, ``ValueError``); absent after a pass that did not.
+    error_class: str | None = None
+    summary: str
+    #: How many passes in a row have failed, this one included.
+    consecutive_failures: int = Field(ge=0)
+
+    @classmethod
+    def of(cls, record: PassOutcomeRecord) -> Self:
+        """``record`` as its table's readers are told it."""
+        return cls(
+            attempted_at=record.attempted_at,
+            outcome="ok" if record.ok else "failed",
+            failed_at=record.failed_at,
+            error_class=record.error_class,
+            summary=_PASS_SUMMARIES[record.failed_at],
+            consecutive_failures=record.consecutive_failures,
+        )
+
+
+class TableTasks(BaseModel):
+    """What is pending or last ran for a table: each recoverable drop under its name its caller may see, and the last
+    maintenance pass of the table its name holds now, absent when none ran or the caller may not describe it."""
+
+    trash: list[TrashEntry]
+    maintenance: LastMaintenancePass | None = None
 
 
 class TrashListing(BaseModel):

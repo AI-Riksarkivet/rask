@@ -29,6 +29,7 @@ from catalog.api.authz.context import AuthzContextDep
 from catalog.api.dependencies import ControlEmitterDep, DatabaseDep, NamespaceDep, ResolvedTableDep, Resolver, ResolverDep
 from catalog.api.security import Caller, CurrentToken, actor_of
 from catalog.core.identifiers import parse_identifier
+from catalog.core.not_found import ProjectNotFoundError
 from catalog.schemas import (
     LabelDefinition,
     LabelDefinitionRequest,
@@ -159,7 +160,7 @@ async def _set(
             await control.send(owed)
             if await _uuid_now(ns, resolver, kind, segments=segments) == uuid:
                 return await _describe(database, resolver, kind=kind, segments=segments, uuid=uuid)
-        raise TableNotFoundError(f"namespace not found: {canonical}")
+        raise NamespaceNotFoundError(f"namespace not found: {canonical}")
     await control.send(owed)
     return await _describe(database, resolver, kind=kind, segments=segments, uuid=uuid)
 
@@ -276,12 +277,12 @@ async def _registered(database: Database, project: str) -> str:
     """``project``, once its gate passed, if the registry holds it.
 
     Raises:
-        TableNotFoundError: It does not.
+        ProjectNotFoundError: It does not.
     """
     async with database.reading() as session:
         registered = await project_registry.get_project(session, project)
     if registered is None:
-        raise TableNotFoundError(f"project not found: {project}")
+        raise ProjectNotFoundError(f"project not found: {project}")
     return project
 
 
@@ -293,7 +294,7 @@ async def _readable_project(id: str, context: AuthzContextDep, database: Databas
     try:
         await door_gates.require_any_relation(context, doors=doors)
     except PermissionDeniedError as exc:
-        raise TableNotFoundError(f"project not found: {project}") from exc
+        raise ProjectNotFoundError(f"project not found: {project}") from exc
     return await _registered(database, project)
 
 

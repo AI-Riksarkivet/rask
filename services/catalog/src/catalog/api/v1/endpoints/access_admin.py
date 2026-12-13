@@ -41,6 +41,7 @@ from catalog.api.dependencies import DatabaseDep, FgaClientDep, Resolver, Resolv
 from catalog.api.security import Caller, CurrentToken, actor_of
 from catalog.core.config import CatalogStore, Settings
 from catalog.core.identifiers import is_spelled_as_a_uuid, parse_identifier
+from catalog.core.not_found import PrincipalRecordNotFoundError
 from catalog.schemas import (
     AccessCheckBody,
     AccessCheckResult,
@@ -897,5 +898,5 @@ async def read_principal(principal: PrincipalPath, database: DatabaseDep) -> Pri
     async with database.reading() as session:
         record = await principals.read_record(session, key)
     if record is None:
-        raise TableNotFoundError(f"no principal {principal[:128]!r} was offboarded")
+        raise PrincipalRecordNotFoundError(f"no principal {principal[:128]!r} was offboarded")
     return record

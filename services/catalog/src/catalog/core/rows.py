@@ -25,6 +25,7 @@ __all__ = [
     "IdempotencyState",
     "LabelDefinitionRow",
     "LabelRow",
+    "PrincipalProfileRow",
     "PrincipalRow",
     "ProvenanceRow",
     "ProvenanceTableRow",
@@ -47,6 +48,22 @@ class PrincipalRow(SQLModel, table=True):
     kind: Literal["person", "service"] = Field(sa_column=Column(Text, nullable=False))
     deleted_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False, server_default=func.now()))
     deleted_by: str = Field(sa_column=Column(Text, nullable=False))
+
+
+class PrincipalProfileRow(SQLModel, table=True):
+    """What a principal's own verified token said of it, written at ``GET /management/v1/me`` and nowhere else (revision
+    0035). ``kind`` is derived from the principal's idp id; ``first_seen`` and ``last_seen`` are the database's clock."""
+
+    __tablename__ = "principal_profiles"
+    __table_args__ = ({"schema": SCHEMA},)
+
+    principal: str = Field(sa_column=Column(Text(collation="C"), primary_key=True))
+    display_name: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    email: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    #: Held to these two by the table's CHECK as well.
+    kind: Literal["person", "machine"] = Field(sa_column=Column(Text, nullable=False))
+    first_seen: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False, server_default=func.now()))
+    last_seen: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False, server_default=func.now()))
 
 
 class RoleRow(SQLModel, table=True):

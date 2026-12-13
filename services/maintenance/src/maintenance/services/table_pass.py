@@ -44,6 +44,7 @@ from lakehouse.lancekit.versions import committed_at
 from lakehouse.records import base_registry, data_directories, maintenance_policies, warehouse_records
 from lakehouse.records.history_fences import TableHistory
 from lakehouse.records.maintenance_due import delete_due
+from lakehouse.records.maintenance_outcomes import RAISED_STEP, READINGS_UNREAD, PassFailure, record_outcome
 from lakehouse.records.table_rows import TableRow
 from lakehouse.storage import objectfs
 from lakehouse.storage.options import StorageOptions, on_s3
@@ -807,10 +808,33 @@ def _forget_due(database: Database, table_uuid: str) -> None:
         log.warning("maintenance_due_not_cleared", extra={"uuid": table_uuid, "error": f"{type(exc).__name__}: {exc}"[:300]})
 
 
+def _failure_of(results: list[DatasetResult]) -> PassFailure | None:
+    """The first failure among a pass's ``results``: its step and the class of what failed it; ``None`` when none failed.
+    A refusal, a skip and a park are no failure: each is a pass declining, which its own counters report."""
+    for result in results:
+        if result.failed_at is not None:
+            return PassFailure(step=result.failed_at.value, error_class=result.error_type or "Error")
+    return None
+
+
+def _record_outcome(database: Database, table_uuid: str, failure: PassFailure | None) -> None:
+    """Keep the pass's outcome as the table's last (`maintenance_outcomes.record_outcome`), which the catalog serves at
+    the table's tasks door. Never raises: an outcome not written leaves the last one standing until the next pass."""
+    try:
+        database.write_blocking(partial(record_outcome, table_uuid=table_uuid, failure=failure))
+    except LanceNamespaceError as exc:
+        log.warning("maintenance_outcome_not_recorded", extra={"uuid": table_uuid, "error": f"{type(exc).__name__}: {exc}"[:300]})
+
+
 def run_table_pass(task: TableTask, settings: MaintenanceSettings, *, database: Database, now: datetime | None = None) -> PassOutcome:
     """One table's pass: the table and each branch, then when it next needs one. Never raises for one dataset's failure,
     which its result carries; a catalog database that does not answer whether the task's table still stands decides
-    nothing, and the pass is held a retry out."""
+    nothing, and the pass is held a retry out.
+
+    A pass that ran on the table's datasets keeps its outcome as the table's last, failed where a dataset failed; one
+    that raised, or could not read what governs its table, keeps its failure, as the pass's, before the worker hands its
+    task back or holds the next try. One that could not read whether its table stands writes nothing: the database it
+    would write to did not answer."""
     now = now or datetime.now(UTC)
     try:
         held = row_at(database, task.location)
@@ -836,14 +860,26 @@ def run_table_pass(task: TableTask, settings: MaintenanceSettings, *, database: 
         log.warning("maintenance_task_outside_the_estate", extra={"uuid": task.uuid, "location": task.location})
         return PassOutcome(next_due=now + timedelta(hours=settings.recheck_hours))
     location = held_location(task.location)
-    datasets = _datasets_of(location, settings)
+    try:
+        datasets = _datasets_of(location, settings)
+    except OSError as exc:
+        _record_outcome(database, task.uuid, PassFailure(step=RAISED_STEP, error_class=type(exc).__name__))
+        raise
     if datasets is None:
         log.info("maintenance_task_table_unwritten", extra={"uuid": task.uuid, "table": held.name})
         return PassOutcome(next_due=now + timedelta(hours=settings.recheck_hours))
     readings = read_for(task.location, held, settings, database=database, now=now)
     if readings is None:
+        # What governs the table could not be read, so no dataset was passed: a pass the table's readers are told failed,
+        # or they would read an older outcome for as long as the read keeps failing.
+        _record_outcome(database, task.uuid, PassFailure(step=RAISED_STEP, error_class=READINGS_UNREAD))
         return PassOutcome(next_due=now + timedelta(seconds=settings.retry_seconds))
-    results = [maintain_dataset(uri, readings=readings, settings=settings) for uri in datasets]
+    try:
+        results = [maintain_dataset(uri, readings=readings, settings=settings) for uri in datasets]
+    except Exception as exc:
+        _record_outcome(database, task.uuid, PassFailure(step=RAISED_STEP, error_class=type(exc).__name__))
+        raise
+    _record_outcome(database, task.uuid, _failure_of(results))
     due = next_due(results, readings=readings, settings=settings)
     log.info("maintenance_table_pass", extra={"uuid": task.uuid, "table": held.name, "next_due": due.isoformat(), **memory_readings()})
     return PassOutcome(results=results, next_due=due)

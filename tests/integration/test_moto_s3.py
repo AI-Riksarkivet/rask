@@ -262,7 +262,7 @@ def test_an_undrop_that_ended_before_its_row_was_deleted_is_finished_by_its_retr
 
     retried = moto_client_recoverable.post("/management/v1/table/lance_catalog$f3c$t/undrop", json={})
     assert retried.status_code == 200, retried.text
-    assert moto_client_recoverable.get("/management/v1/table/lance_catalog$f3c$t/tasks").json() == [], "the row still says dropped"
+    assert moto_client_recoverable.get("/management/v1/table/lance_catalog$f3c$t/tasks").json() == {"trash": []}, "the row still says dropped"
     assert int(moto_client_recoverable.post("/v1/table/lance_catalog$f3c$t/count_rows", json={}).text) == 1
 
 
@@ -587,7 +587,7 @@ def test_an_expired_drop_does_not_undrop_while_its_bytes_await_the_purge(moto_cl
 
     seeding.age_trash(catalog_database.url, dropped, by=timedelta(days=30))
 
-    tasks = moto_client_recoverable.get("/management/v1/table/lance_catalog$exp$t/tasks").json()
+    tasks = moto_client_recoverable.get("/management/v1/table/lance_catalog$exp$t/tasks").json()["trash"]
     assert tasks and tasks[0]["expired"] is True
     undropped = moto_client_recoverable.post("/management/v1/table/lance_catalog$exp$t/undrop", json={})
     assert undropped.status_code == 409, undropped.text
@@ -602,6 +602,6 @@ def test_a_live_deadline_is_not_reported_as_expired(moto_client_recoverable: Tes
     assert _create(moto_client_recoverable, "lance_catalog$live$t", rows).status_code == 200
     assert moto_client_recoverable.post("/v1/table/lance_catalog$live$t/drop", json={}).status_code == 200
 
-    tasks = moto_client_recoverable.get("/management/v1/table/lance_catalog$live$t/tasks").json()
+    tasks = moto_client_recoverable.get("/management/v1/table/lance_catalog$live$t/tasks").json()["trash"]
     assert tasks and tasks[0]["expired"] is False
     assert tasks[0]["expires_at"]

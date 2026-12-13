@@ -19,6 +19,7 @@ from catalog.api.authz import decisions, door_gates, visible_pages
 from catalog.api.authz.context import AuthzContextDep
 from catalog.api.dependencies import DatabaseDep
 from catalog.core.config import shared_lance_session
+from catalog.core.not_found import WarehouseNotFoundError
 from catalog.services import table_search
 from lakehouse.governed import fga_ids
 from lakehouse.naming import CATALOG_DELIMITER
@@ -85,7 +86,7 @@ async def warehouse_statistics(
         async with database.reading() as session:
             record = await warehouse_records.get_warehouse(session, warehouse_id)
         if record is None:
-            raise NamespaceNotFoundError(f"warehouse not found: {warehouse_id}")
+            raise WarehouseNotFoundError(f"warehouse not found: {warehouse_id}")
         root = record.root_uri
     place = namespace or warehouse_id
     if place != warehouse_id and not place.startswith(f"{warehouse_id}{CATALOG_DELIMITER}"):

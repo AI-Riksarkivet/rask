@@ -164,12 +164,16 @@ test('each warehouse the hierarchy draws links to its catalog page', async ({ pa
 test('a project the reader cannot see reads as missing or not theirs, never as an empty project', async ({
 	page,
 }) => {
-	// The catalog answers a non-member exactly as it answers a missing project: 404, code 4.
+	// The catalog answers a non-member exactly as it answers a missing project: 404, code 1.
 	await page.route('**/api/catalog/management/v1/projects/secret', (route) =>
 		route.fulfill({
 			status: 404,
 			contentType: 'application/problem+json',
-			body: JSON.stringify({ code: 4, detail: 'project not found: secret' }),
+			body: JSON.stringify({
+				code: 1,
+				title: 'ProjectNotFoundError',
+				detail: 'project not found: secret',
+			}),
 		}),
 	);
 	const sent: string[] = [];

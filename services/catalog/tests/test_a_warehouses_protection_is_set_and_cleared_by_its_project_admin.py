@@ -19,7 +19,7 @@ PROJECT, WAREHOUSE = "acme", "wh-acme"
 #: acme's admin, who made it; a second admin of acme; the warehouse's direct owner; a member of acme.
 ADMIN, CO_ADMIN, OWNER, MEMBER = "alice", "dave", "bob", "carol"
 #: What a missing warehouse is answered: its status, media type and spec code (`lance_docs/ns_catalog/namespace/operations/errors.md`).
-NOT_FOUND = (404, "application/problem+json", 4)
+NOT_FOUND = (404, "application/problem+json", 1)
 
 
 @pytest.fixture

@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter, Depends
 
+from catalog.api.audited_route import name_the_door
 from catalog.api.authz.request_reads import require_request_names
 from catalog.api.authz.route_guard import authorize
 from catalog.api.security import authenticate
@@ -27,6 +28,7 @@ from catalog.api.v1.endpoints import (
     members,
     namespaces,
     policies,
+    principals,
     projects,
     roles,
     table_lineage,
@@ -44,9 +46,10 @@ from catalog.api.v1.endpoints import (
 
 # Every route passes three rungs before its door runs, in the order every door judges a request: who is asking (401,
 # `authenticate`), whether the request names only what a door can read (400, `require_request_names`), and whether the
-# caller may make it (403, `authorize`; a no-op when authentication and authorization are both off). Router-level, so
-# the next route added inherits all three.
-api_router = APIRouter(dependencies=[Depends(authenticate), Depends(require_request_names), Depends(authorize)])
+# caller may make it (403, `authorize`; a no-op when authentication and authorization are both off). Before them, the
+# door is named on every audit record the request makes (`name_the_door`). Router-level, so the next route added
+# inherits all four.
+api_router = APIRouter(dependencies=[Depends(name_the_door), Depends(authenticate), Depends(require_request_names), Depends(authorize)])
 #
 # One rule for every endpoint module: it exports its routers by name, each carrying its own prefix, and this list mounts
 # them. A `spec_router` serves the Lance Namespace spec's doors under `/v1`; every other router serves rask's own under
@@ -96,6 +99,7 @@ for _router in (
     commit_events.management_router,
     projects.management_router,
     me.management_router,
+    principals.management_router,
     maintenance.table_router,
     maintenance.due_router,
     members.management_router,

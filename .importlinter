@@ -253,6 +253,7 @@ ignore_imports =
     lakehouse.records.history_fences -> lakehouse.storage.conditional_records
     lakehouse.records.history_fences -> lakehouse.storage.options
     lakehouse.records.maintenance_due -> lakehouse.database
+    lakehouse.records.maintenance_outcomes -> lakehouse.database
     lakehouse.records.maintenance_policies -> lakehouse.database
     lakehouse.records.maintenance_policies -> lakehouse.storage.options
     lakehouse.records.maintenance_policies -> lakehouse.storage.uri

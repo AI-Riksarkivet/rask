@@ -18,6 +18,7 @@ as were counted for it.
 
 import logging
 from collections.abc import Sequence
+from contextvars import ContextVar
 from enum import StrEnum
 from typing import Final
 
@@ -43,9 +44,31 @@ _records = metrics.get_meter("lance.audit").create_counter(
 )
 
 #: The record's format version, stamped on every record as ``audit.format``. A compliance query names the fields of
-#: one format; a renamed or retyped field is a new format, so the query that read the old one can tell it is reading
-#: records it was not written for instead of silently matching nothing.
-AUDIT_FORMAT: Final = "2.0"
+#: one format; a renamed, retyped or dropped field is a new major format, so the query that read the old one can tell it
+#: is reading records it was not written for instead of silently matching nothing. A field added to every record is a
+#: new minor format: a query of the format before it still reads every field it named, and one naming the new field
+#: tells the records that cannot carry it apart by their format. Format 2.1 is 2.0 with ``audit.route`` on every record.
+AUDIT_FORMAT: Final = "2.1"
+
+#: How a record made outside a request to a door (a timer's tick, a maintenance task), or before its request was routed
+#: (the authentication judged before a body is read), names its door: a visible placeholder, as
+#: :data:`lakehouse.process.correlation.NO_TRACE` is for the trace.
+NO_ROUTE: Final = "-"
+
+#: The door the request being served came through, as its service names it (`serving_route`), for every record it makes.
+_route: ContextVar[str] = ContextVar("audit_route", default=NO_ROUTE)
+
+
+def serving_route(route: str) -> None:
+    """Name ``route``, the door this request came through, on every record the rest of it makes: its method and the route
+    template it matched (``POST /v1/table/{id}/drop``), never the path it was sent, which carries the caller's names. A
+    door's own name for itself a record carries (a vend's ``audit.door``) is another field.
+
+    A service sets it once a request is routed, from the request's own task: each request runs in a task of its own and
+    every task copies its context when it starts, so the name reaches the threads the request hands work to and no
+    other request.
+    """
+    _route.set(route)
 
 
 class AuditOutcome(StrEnum):
@@ -94,6 +117,7 @@ class AuditAction(StrEnum):
     PROJECT_MEMBER_GRANT = "project_member_grant"
     PROJECT_MEMBER_REVOKE = "project_member_revoke"
     PRINCIPAL_DELETE = "principal_delete"
+    PRINCIPAL_SEARCH = "principal_search"
     ROLE_CREATE = "role_create"
     ROLE_DELETE = "role_delete"
     ROLE_ASSIGN = "role_assign"
@@ -183,8 +207,10 @@ def audit(
     are held by (`fga_ids`; a table with its name beside it, :func:`about_table`), or, for a judgement made on an address
     before or without an object (a write judged by its name, a refusal of a name that holds nothing), the address's label
     (`fga_ids.addressed_object`). One spelling per object is what lets a query join every act on it. Every record carries
-    ``audit.format`` (:data:`AUDIT_FORMAT`) and the id of the trace it was made under (``audit.trace_id``, ``-`` outside
-    one, ADR 0209), so the records one request made are one filter, and the same id finds its log lines and its trace.
+    ``audit.format`` (:data:`AUDIT_FORMAT`), the id of the trace it was made under (``audit.trace_id``, ``-`` outside
+    one, ADR 0209), so the records one request made are one filter, and the same id finds its log lines and its trace,
+    and the door the request came through (``audit.route``, :func:`serving_route`; :data:`NO_ROUTE` outside one), so a verdict on a
+    relation several doors ask (``can_drop`` asks a drop, an undrop and a retention change alike) says which door asked.
     Extra ``fields`` (relation, tier, reason) ride the same record under an ``audit.`` prefix so a compliance query sees a
     flat, consistent schema.
     """
@@ -198,6 +224,7 @@ def audit(
             "audit.action": action.value,
             "audit.outcome": outcome.value,
             "audit.trace_id": current_trace_id() or NO_TRACE,
+            "audit.route": _route.get(),
             "audit.subject": subject or "",
             "audit.resource": resource or "",
             **{f"audit.{key}": value for key, value in fields.items()},
@@ -209,10 +236,12 @@ __all__ = [
     "ALL_COLUMNS",
     "AUDIT_FORMAT",
     "AUDIT_LOGGER",
+    "NO_ROUTE",
     "AuditAction",
     "AuditOutcome",
     "about_table",
     "audit",
     "audit_read",
     "configure_audit",
+    "serving_route",
 ]

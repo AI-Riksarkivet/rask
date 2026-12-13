@@ -322,7 +322,7 @@ def test_the_operator_makes_a_role_git_declares_and_fills_it_and_is_granted_noth
     read = estate.client.get(f"{ROLES}/{role['id']}", headers=estate.bearer(OPERATOR))
 
     assert _refusal(by_root) == (403, 15, "can_declare_roles on estate:rask is required to declare a role as git's")
-    assert (plain.status_code, plain.json()["code"]) == (404, 4)
+    assert (plain.status_code, plain.json()["code"]) == (404, 1)
     assert (made.status_code, role["name"], role["managed_by"], role["assignees"]) == (201, "analysts", "git", [])
     assert (filled.status_code, filled.json()["assignees"]) == (200, [estate.person("dave")])
     as_filled = role | {"description": "reads the lake", "assignees": [estate.person("dave")]}

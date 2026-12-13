@@ -102,13 +102,18 @@ def _code(resp: httpx2.Response) -> tuple[int, int]:
 
 DOMAIN = {"name": "domain", "scope": ["table"], "kind": "enumerated", "allowed_values": ["finance", "ops"]}
 PII = {"name": "pii", "scope": ["namespace", "table"], "kind": "marker"}
+NOTE = {"name": "note", "scope": ["table"], "kind": "free_text"}
+#: Text no reader can be shown as written: a newline (a control character), a right-to-left override, and an `e` with
+#: a combining acute accent, which Unicode NFC writes as one character.
+UNSHOWABLE = ["ops\nfinance", "ops\u202eecnanif", "cafe\u0301"]
 
 
 def test_only_the_projects_admin_defines_a_label_and_a_definition_only_grows(estate: GovernedCatalog) -> None:
     """bob, a member, is refused PermissionDenied (15); alice defines ``domain``, and applying it again as it stands
     announces nothing, as a producer declaring its labels on every reconcile does. Evolving it may add a value and a kind
-    of object, never drop one or change its kind (13); every member reads the definitions, and an outsider is answered
-    the missing project's 404."""
+    of object, never drop one or change its kind, and no description or allowed value holds text a reader cannot be
+    shown as written (13); every member reads the definitions, and an outsider is answered the missing project's 404,
+    code 1 (``ProjectNotFoundError``)."""
     client = estate.client
     estate.act_as("bob")
     assert _code(_define(client, DOMAIN)) == (403, 15)
@@ -130,23 +135,30 @@ def test_only_the_projects_admin_defines_a_label_and_a_definition_only_grows(est
     assert _code(_define(client, {**DOMAIN, "scope": ["table"], "allowed_values": ["finance", "ops", "hr"]})) == (400, 13)
     assert _code(_define(client, {**DOMAIN, "kind": "free_text", "allowed_values": None})) == (400, 13)
     assert _code(_define(client, {**PII, "name": "rask.tier"})) == (400, 13)
+    standing = {**DOMAIN, "scope": ["namespace", "table"], "allowed_values": ["finance", "ops", "hr"]}
+    for text in UNSHOWABLE:
+        assert _code(_define(client, {**standing, "description": text})) == (400, 13), text
+        assert _code(_define(client, {**standing, "allowed_values": ["finance", "ops", "hr", text]})) == (400, 13), text
+    assert _define(client, {**standing, "description": "the business domain"}).status_code == 200
 
     estate.act_as("carol")
     assert [d["name"] for d in client.get(f"/management/v1/projects/{PROJECT}/labels").json()] == ["domain"]
     estate.act_as("dave")
-    assert _code(client.get(f"/management/v1/projects/{PROJECT}/labels")) == (404, 4)
+    missing = client.get(f"/management/v1/projects/{PROJECT}/labels")
+    assert (_code(missing), missing.json()["title"]) == ((404, 1), "ProjectNotFoundError")
 
 
 def test_an_owner_attaches_a_label_the_project_defines_with_a_value_it_allows(
     estate: GovernedCatalog, warehouse: WarehouseRecord, catalog_database: PostgresDatabase
 ) -> None:
     """bob owns ``orders``: he attaches ``domain=finance``, is refused a value the label does not allow, a label the
-    project does not define and a marker with a value (13), and ``refunds``, which he does not own (15). A rename keeps
-    the labels, since they are kept under the table's uuid."""
+    project does not define, a marker with a value and a free-text value no reader can be shown as written (13), and
+    ``refunds``, which he does not own (15). A rename keeps the labels, since they are kept under the table's uuid."""
     client = estate.client
     estate.act_as("alice")
     assert _define(client, DOMAIN).status_code == 200
     assert _define(client, PII).status_code == 200
+    assert _define(client, NOTE).status_code == 200
 
     estate.act_as("bob")
     attached = _set(client, "table", ORDERS, "domain", "finance")
@@ -154,6 +166,8 @@ def test_an_owner_attaches_a_label_the_project_defines_with_a_value_it_allows(
     assert _code(_set(client, "table", ORDERS, "domain", "legal")) == (400, 13)
     assert _code(_set(client, "table", ORDERS, "tier", "cleaned")) == (400, 13)
     assert _code(_set(client, "table", ORDERS, "pii", "yes")) == (400, 13)
+    for text in UNSHOWABLE:
+        assert _code(_set(client, "table", ORDERS, "note", text)) == (400, 13), text
     assert _code(_set(client, "table", REFUNDS, "pii")) == (403, 15)
     assert _set(client, "table", ORDERS, "pii").json()["labels"] == {"domain": "finance", "pii": None}
 
@@ -166,7 +180,7 @@ def test_an_owner_attaches_a_label_the_project_defines_with_a_value_it_allows(
     estate.store.write((estate.person("erin"), "owner", _table_object(warehouse, f"{SALES}$ledger", catalog_database.url)))
     estate.act_as("erin")
     offered = client.post(f"/management/v1/table/{SALES}$ledger/labels/describe", json={}).json()["available"]
-    assert sorted(d["name"] for d in offered) == ["domain", "pii"]
+    assert sorted(d["name"] for d in offered) == ["domain", "note", "pii"]
 
 
 def test_a_member_finds_the_objects_carrying_a_label_among_those_it_may_see(
@@ -271,7 +285,7 @@ def test_a_label_attached_as_its_namespace_ended_is_taken_back_and_a_tables_is_k
     estate: GovernedCatalog, catalog_database: PostgresDatabase, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The name read after an attach's write no longer holds its object, as when a drop lands between the door's resolve
-    and its write (staged by answering that read with no object). A namespace's attach then answers 404 (4) and leaves
+    and its write (staged by answering that read with no object). A namespace's attach then answers 404 (1) and leaves
     neither its label nor the row it wrote, unless a drop marked the namespace meanwhile: it is then in the trash, where
     it keeps its labels for an undrop. A namespace dropped and undropped between the write and the read carries the
     label its undrop restored, so the attach answers it set. A table's row was held for the write and a rename or a drop
@@ -305,10 +319,10 @@ def test_a_label_attached_as_its_namespace_ended_is_taken_back_and_a_tables_is_k
         return None
 
     monkeypatch.setattr(label_doors, "_uuid_now", name_holds_nothing)
-    assert _code(_set(client, "namespace", SALES, "pii")) == (404, 4)
+    assert _code(_set(client, "namespace", SALES, "pii")) == (404, 1)
     assert [held for held, _, _ in seeding.labels(catalog_database.url) if held == sales] == []
     assert seeding.object_row(catalog_database.url, sales) is None
-    assert _code(_set(client, "namespace", HR, "pii")) == (404, 4)
+    assert _code(_set(client, "namespace", HR, "pii")) == (404, 1)
     assert [(held, name) for held, name, _ in seeding.labels(catalog_database.url) if held == hr] == [(hr, "pii")]
     relabelled = _set(client, "table", ORDERS, "domain", "ops")
     assert relabelled.status_code == 200, relabelled.text

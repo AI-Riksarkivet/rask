@@ -812,14 +812,14 @@ def test_project_policy_crud_round_trips(client: TestClient, tmp_path: object, c
 
 def test_project_policy_describe_of_a_project_with_no_record_is_not_found(client: TestClient, tmp_path: object) -> None:
     # [[LH-589]]: a project exists when its registry record does, so a policy read of one without a record answers
-    # the missing project's 404 code 4, never that it holds no policy.
+    # the missing project's 404 code 1, never that it holds no policy.
     from catalog.api.dependencies import request_settings
 
     app_of(client).dependency_overrides[request_settings] = lambda: _project_policy_settings(tmp_path)
 
     resp = client.post("/management/v1/project/ghost/policy/describe")
 
-    assert (resp.status_code, resp.json()["code"]) == (404, 4)
+    assert (resp.status_code, resp.json()["code"]) == (404, 1)
 
 
 def test_project_policy_set_refused_without_an_active_warehouse(client: TestClient, tmp_path: object) -> None:

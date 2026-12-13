@@ -53,7 +53,6 @@ from lance_namespace import (
     InvalidInputError,
     PermissionDeniedError,
     ServiceUnavailableError,
-    TableNotFoundError,
 )
 from openfga_sdk import OpenFgaClient
 from pydantic import BaseModel, ConfigDict, Field, SkipValidation
@@ -69,6 +68,7 @@ from catalog.api.dependencies import ControlEmitterDep, DatabaseDep
 from catalog.api.pagination import ListLimit, listing_token, read_listing_token
 from catalog.api.security import CurrentToken, actor_of, record_actor_of
 from catalog.core.config import CatalogStore, Settings
+from catalog.core.not_found import ProjectNotFoundError
 from catalog.schemas import (
     CreateProjectRequest,
     DeleteProjectResponse,
@@ -430,9 +430,9 @@ async def get_project(*, project_id: str, context: AuthzContextDep, database: Da
     async with database.reading() as session:
         record = await project_registry.get_project(session, project_id)
     if refused is not None and not (record is not None and record.managed_by == GIT and await declares(context, verb=_DECLARES)):
-        raise TableNotFoundError(f"project not found: {project_id}") from refused
+        raise ProjectNotFoundError(f"project not found: {project_id}") from refused
     if record is None:
-        raise TableNotFoundError(f"project not found: {project_id}")
+        raise ProjectNotFoundError(f"project not found: {project_id}")
     (tenant,) = await _tenants(database, [record])
     return tenant.response(await _admins_for(context.client, context.settings, project_id))
 
@@ -460,7 +460,7 @@ async def administered_project(project_id: str, context: AuthzContextDep, databa
 
     Raises:
         InvalidInputError: The id is not a project id.
-        TableNotFoundError: The project is absent, or its caller does not administer it.
+        ProjectNotFoundError: The project is absent, or its caller does not administer it.
         PermissionDeniedError: Git declares the project, and its caller administers it without being the identity that
             reconciles the declaration.
     """
@@ -469,14 +469,14 @@ async def administered_project(project_id: str, context: AuthzContextDep, databa
     async with database.reading() as session:
         record = await project_registry.get_project(session, project_id)
     if record is None:
-        raise TableNotFoundError(f"project not found: {project_id}")
+        raise ProjectNotFoundError(f"project not found: {project_id}")
     obj = fga_ids.project_object(project_id)
 
     async def administers() -> None:
         try:
             await door_gates.require_relation(context, relation="can_administer", obj=obj)
         except PermissionDeniedError as exc:
-            raise TableNotFoundError(f"project not found: {project_id}") from exc
+            raise ProjectNotFoundError(f"project not found: {project_id}") from exc
 
     await admit_change(context, manager=record.managed_by, obj=obj, verb=_DECLARES, at_its_door=administers)
     return record
@@ -502,7 +502,7 @@ async def project_to_delete(project_id: str, context: AuthzContextDep, database:
 
     Raises:
         InvalidInputError: The id is not a project id.
-        TableNotFoundError: The project is absent, or its caller may not delete it.
+        ProjectNotFoundError: The project is absent, or its caller may not delete it.
         PermissionDeniedError: Git declares the project, and its caller could delete it were it not.
     """
     if not _ID_RE.match(project_id):
@@ -510,7 +510,7 @@ async def project_to_delete(project_id: str, context: AuthzContextDep, database:
     async with database.reading() as session:
         record = await project_registry.get_project_record(session, project_id)
     if record is None:
-        raise TableNotFoundError(f"project not found: {project_id}")
+        raise ProjectNotFoundError(f"project not found: {project_id}")
     obj = fga_ids.project_object(project_id)
     starter = record.deleting_by
     if starter is not None and starter == caller_subject(context.token):
@@ -524,7 +524,7 @@ async def project_to_delete(project_id: str, context: AuthzContextDep, database:
         try:
             await door_gates.require_any_relation(context, doors=doors)
         except PermissionDeniedError as exc:
-            raise TableNotFoundError(f"project not found: {project_id}") from exc
+            raise ProjectNotFoundError(f"project not found: {project_id}") from exc
 
     await admit_change(context, manager=record.managed_by, obj=obj, verb=_DECLARES, at_its_door=may_delete)
     return record
@@ -549,7 +549,7 @@ async def release_project(record: Annotated[ProjectRecord, Depends(administered_
         The project as it stands.
 
     Raises:
-        TableNotFoundError: The project is absent, its caller may not change it, or it was deleted before the write.
+        ProjectNotFoundError: The project is absent, its caller may not change it, or it was deleted before the write.
         PermissionDeniedError: Git declares the project, and its caller is not the identity that reconciles it.
         ContainerHoldsError: The project holds a role git declares; it stays git's.
     """
@@ -564,7 +564,7 @@ async def release_project(record: Annotated[ProjectRecord, Depends(administered_
                 )
             await declaration.forget_grants_on(session, fga_ids.project_object(record.id))
         if released is None:
-            raise TableNotFoundError(f"project not found: {record.id}")
+            raise ProjectNotFoundError(f"project not found: {record.id}")
         log.info("project_released", extra={"project": record.id, "by": caller_subject(context.token)})
         record = released
     (tenant,) = await _tenants(database, [record])
@@ -600,7 +600,7 @@ async def set_project_protection(
         The project's id and the protection now set.
 
     Raises:
-        TableNotFoundError: The project is absent, its caller does not administer it, or it was deleted before the write.
+        ProjectNotFoundError: The project is absent, its caller does not administer it, or it was deleted before the write.
     """
     actor = actor_of(token)
     change = ProtectionChange(protected=body.protected, by=record_actor_of(token))
@@ -617,7 +617,7 @@ async def protect_project(  # noqa: PLR0913 — the project, the change, who mak
     protection drifted from what git declares ([[XC-213]]).
 
     Raises:
-        TableNotFoundError: The project's row is gone.
+        ProjectNotFoundError: The project's row is gone.
     """
     async with database.writing() as session:
         written = await project_registry.set_protection(session, project_id, change=change, judged=judged)
@@ -634,7 +634,7 @@ async def protect_project(  # noqa: PLR0913 — the project, the change, who mak
             else None
         )
     if written is None:
-        raise TableNotFoundError(f"project not found: {project_id}")
+        raise ProjectNotFoundError(f"project not found: {project_id}")
     log.info("project_protection_set", extra={"project": project_id, "protected": change.protected})
     await control.send(owed)
 
@@ -652,7 +652,7 @@ async def _start_delete(record: ProjectRecord, database: Database, *, token: Cur
         ProtectedContainerError: It is protected and ``force`` is false.
         ContainerHoldsError: Warehouses name it, a warehouse deleted with its bucket's bytes kept included, which the
             problem's ``holds`` names.
-        TableNotFoundError: Its row went meanwhile.
+        ProjectNotFoundError: Its row went meanwhile.
         ConcurrentModificationError: Its row changed since the delete read it, made again, protected or declared in git,
             or another delete of it runs (``delete_runs``); retry.
     """
@@ -665,7 +665,7 @@ async def _start_delete(record: ProjectRecord, database: Database, *, token: Cur
         # Recorded before the first destructive step, so whichever step fails, the retry finds the delete and who started it.
         if await project_registry.mark_deleting(session, record, by=caller_subject(token), attempt=attempt) is None:
             if await project_registry.get_project_record(session, project_id) is None:
-                raise TableNotFoundError(f"project not found: {project_id}")
+                raise ProjectNotFoundError(f"project not found: {project_id}")
             raise ConcurrentModificationError(f"project {project_id!r} changed while it was deleted, or another delete of it runs; retry")
         held = await warehouses.named_by(session, project_id)
         if held:

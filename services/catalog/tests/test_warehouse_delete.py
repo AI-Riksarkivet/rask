@@ -31,7 +31,6 @@ from lance_namespace import (
     ListTablesResponse,
     NamespaceNotEmptyError,
     NamespaceNotFoundError,
-    TableNotFoundError,
 )
 from unfiled_announcer import unfiled
 
@@ -39,6 +38,7 @@ from catalog.api.authz.context import AuthzContext
 from catalog.api.authz.hierarchy import ContainerHoldsError
 from catalog.api.idempotency import KeyedDoor
 from catalog.core.config import Settings
+from catalog.core.not_found import WarehouseNotFoundError
 from catalog.services import warehouses
 from lakehouse.events.control_emit import NoopControlEmitter
 from lakehouse.governed.idp_identity import PersonPrincipal
@@ -160,7 +160,7 @@ def _delete(
 
 
 def test_deleting_a_warehouse_the_registry_never_heard_of_is_a_404(tmp_path: Any) -> None:
-    with pytest.raises(TableNotFoundError):
+    with pytest.raises(WarehouseNotFoundError):
         _delete(_settings(tmp_path), _request(), warehouse_id="ghost-wh")
 
 

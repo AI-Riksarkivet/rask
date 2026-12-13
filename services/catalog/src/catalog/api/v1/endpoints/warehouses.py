@@ -40,7 +40,6 @@ from lance_namespace import (
     NamespaceNotFoundError,
     PermissionDeniedError,
     ServiceUnavailableError,
-    TableNotFoundError,
 )
 from pydantic import BaseModel, ConfigDict, SkipValidation
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -64,6 +63,7 @@ from catalog.core import native
 from catalog.core.config import CatalogStorageSettings, CatalogStore, Settings
 from catalog.core.identifiers import parse_identifier
 from catalog.core.lineage_emit import DEREGISTER_TABLE
+from catalog.core.not_found import WarehouseNotFoundError
 from catalog.core.store_endpoint import names_the_estate_store, require_estate_store
 from catalog.core.vending import CredentialVendor, role_session_name
 from catalog.schemas import (
@@ -260,7 +260,7 @@ async def establish_warehouse(
     Raises:
         NamespaceAlreadyExistsError: The id or the bucket is another warehouse's, or the id is this one's on another
             bucket, or the bucket stands in the store without this warehouse's mark and is not adopted.
-        TableNotFoundError: The project is gone, or its delete has started.
+        ProjectNotFoundError: The project is gone, or its delete has started.
         PermissionDeniedError: Git declares the warehouse and the create does not claim it.
         NotDeclaredByGitError: The create claims the warehouse without adopting it, and it stands unmarked or is kept
             deleted.
@@ -389,7 +389,7 @@ async def _refuse_a_taken_id_or_bucket(database: Database, wanted: WantedWarehou
             deleted.
         InvalidInputError: The bucket is reserved platform storage.
         UnsupportedOperationError: A re-POST naming no endpoint keeps a standing row that names another store.
-        TableNotFoundError: The project is gone, or its delete has started.
+        ProjectNotFoundError: The project is gone, or its delete has started.
         ConcurrentModificationError: The warehouse is being deleted, another create of it holds its row, another write
             held its row past the wait, or the row the claim met went before it was read; retry.
 
@@ -546,7 +546,7 @@ async def _write(  # noqa: PLR0913 — the warehouse, who writes it, what stood,
     same write.
 
     Raises:
-        TableNotFoundError: The project is gone, or its delete has started.
+        ProjectNotFoundError: The project is gone, or its delete has started.
         ConcurrentModificationError: Another write held the warehouse's row or bucket past the wait, or the create's hold
             lapsed and was taken over or withdrawn; retry.
     """
@@ -593,7 +593,7 @@ async def _put_row(session: AsyncSession, wanted: WantedWarehouse, *, judged: Wa
     meanwhile waits for this transaction and then finds the warehouse.
 
     Raises:
-        TableNotFoundError: The project is gone, or its delete has started.
+        ProjectNotFoundError: The project is gone, or its delete has started.
         NotDeclaredByGitError: The create claims, without adopting it, a warehouse that stands unmarked or is kept deleted.
         PermissionDeniedError: The create claims nothing, and git has declared the warehouse since the create's reads.
         ConcurrentModificationError: This create's hold on the row lapsed and was taken over or withdrawn; retry.
@@ -662,7 +662,7 @@ async def get_warehouse(*, warehouse_id: str, context: AuthzContextDep, database
     if refused is not None and not (record is not None and record.managed_by == GIT and await declares(context, verb=_DECLARES)):
         raise refused
     if record is None:
-        raise TableNotFoundError(f"warehouse not found: {warehouse_id}")
+        raise WarehouseNotFoundError(f"warehouse not found: {warehouse_id}")
     return WarehouseResponse.of(record)
 
 
@@ -695,7 +695,7 @@ async def list_warehouse_trash(
     async with database.reading() as session:
         record = await warehouse_records.get_warehouse(session, warehouse_id)
     if record is None:
-        raise TableNotFoundError(f"warehouse not found: {warehouse_id}")
+        raise WarehouseNotFoundError(f"warehouse not found: {warehouse_id}")
     beneath = namespace or warehouse_id
     # A namespace outside the warehouse holds none of its drops, and no name holds a NUL (nor can Postgres text carry one).
     if (beneath != warehouse_id and not beneath.startswith(f"{warehouse_id}{CATALOG_DELIMITER}")) or "\x00" in beneath:
@@ -739,7 +739,7 @@ async def _set_warehouse_status(
     async with database.reading() as session:
         record = await warehouse_records.get_warehouse(session, warehouse_id)
     if record is None:
-        raise TableNotFoundError(f"warehouse not found: {warehouse_id}")
+        raise WarehouseNotFoundError(f"warehouse not found: {warehouse_id}")
 
     async def may_create() -> None:
         try:
@@ -747,7 +747,7 @@ async def _set_warehouse_status(
         except PermissionDeniedError as exc:
             # Collapse denied → not-found so existence is not disclosed to a non-admin (audit #4). A legitimate
             # admin of the warehouse's own project still passes; anyone else sees exactly a missing-warehouse 404.
-            raise TableNotFoundError(f"warehouse not found: {warehouse_id}") from exc
+            raise WarehouseNotFoundError(f"warehouse not found: {warehouse_id}") from exc
 
     await admit_change(context, manager=record.managed_by, obj=fga_ids.warehouse_object(warehouse_id), verb=_DECLARES, at_its_door=may_create)
     updated = await change_warehouse_status(database, control, warehouse_id, status=status, actor=actor_of(context.token), judged=record)
@@ -763,7 +763,7 @@ async def change_warehouse_status(  # noqa: PLR0913 — the warehouse, the statu
     drifted from what git declares ([[XC-213]]).
 
     Raises:
-        TableNotFoundError: The warehouse does not stand.
+        WarehouseNotFoundError: The warehouse does not stand.
     """
     async with database.writing() as session:
         updated = await warehouses.set_status(session, warehouse_id, status=status, judged=judged)
@@ -780,7 +780,7 @@ async def change_warehouse_status(  # noqa: PLR0913 — the warehouse, the statu
             else None
         )
     if updated is None:
-        raise TableNotFoundError(f"warehouse not found: {warehouse_id}")
+        raise WarehouseNotFoundError(f"warehouse not found: {warehouse_id}")
     log.info("warehouse_status_changed", extra={"warehouse": warehouse_id, "status": status})
     await control.send(owed)
     return updated
@@ -838,7 +838,7 @@ async def changeable_warehouse(warehouse_id: str, context: AuthzContextDep, data
 
     Raises:
         InvalidInputError: The id is not a warehouse id.
-        TableNotFoundError: The warehouse is absent, or its caller does not administer its project.
+        WarehouseNotFoundError: The warehouse is absent, or its caller does not administer its project.
         PermissionDeniedError: Git declares the warehouse, and its caller administers its project without being the
             identity that reconciles the declaration.
     """
@@ -852,13 +852,13 @@ async def _changeable(record: WarehouseRecord | None, warehouse_id: str, context
     """``record`` for a caller who may change it (:func:`changeable_warehouse`), answered the missing warehouse's 404
     where it is absent or its own door refuses the caller."""
     if record is None:
-        raise TableNotFoundError(f"warehouse not found: {warehouse_id}")
+        raise WarehouseNotFoundError(f"warehouse not found: {warehouse_id}")
 
     async def administers() -> None:
         try:
             await _require_project_admin(context, project=record.project)
         except PermissionDeniedError as exc:
-            raise TableNotFoundError(f"warehouse not found: {warehouse_id}") from exc
+            raise WarehouseNotFoundError(f"warehouse not found: {warehouse_id}") from exc
 
     await admit_change(context, manager=record.managed_by, obj=fga_ids.warehouse_object(warehouse_id), verb=_DECLARES, at_its_door=administers)
     return record
@@ -889,7 +889,7 @@ async def release_warehouse(
         The warehouse as it stands.
 
     Raises:
-        TableNotFoundError: The warehouse is absent, its caller may not change it, or it was deleted before the write.
+        WarehouseNotFoundError: The warehouse is absent, its caller may not change it, or it was deleted before the write.
         PermissionDeniedError: Git declares the warehouse, and its caller is not the identity that reconciles it.
         ConcurrentModificationError: A delete of the warehouse is running; retry.
     """
@@ -899,7 +899,7 @@ async def release_warehouse(
         released = await warehouses.release(session, record.id)
         await declaration.forget_grants_on(session, fga_ids.warehouse_object(record.id))
     if released is None:
-        raise TableNotFoundError(f"warehouse not found: {record.id}")
+        raise WarehouseNotFoundError(f"warehouse not found: {record.id}")
     log.info("warehouse_released", extra={"warehouse": record.id, "by": caller_subject(context.token)})
     return WarehouseResponse.of(released)
 
@@ -936,7 +936,7 @@ async def set_warehouse_protection(
         The warehouse's id and the protection now set.
 
     Raises:
-        TableNotFoundError: The warehouse is absent, its caller does not administer its project, or it moved to
+        WarehouseNotFoundError: The warehouse is absent, its caller does not administer its project, or it moved to
             another project before the write.
     """
     actor = actor_of(token)
@@ -961,13 +961,13 @@ async def protect_warehouse(  # noqa: PLR0913 — the warehouse, the change, who
     protection drifted from what git declares ([[XC-213]]).
 
     Raises:
-        TableNotFoundError: No such warehouse of ``project`` stands.
+        WarehouseNotFoundError: No such warehouse of ``project`` stands.
     """
     async with database.writing() as session:
         written = await warehouses.set_protection(session, warehouse_id, project=project, change=change, judged=judged)
         owed = await _owe_protection(control, session, warehouse_id=warehouse_id, actor=actor, protected=change.protected) if written is not None else None
     if written is None:
-        raise TableNotFoundError(f"warehouse not found: {warehouse_id}")
+        raise WarehouseNotFoundError(f"warehouse not found: {warehouse_id}")
     log.info("warehouse_protection_set", extra={"warehouse": warehouse_id, "protected": change.protected})
     await control.send(owed)
 
@@ -1202,7 +1202,7 @@ async def _to_delete(warehouse_id: str, context: AuthzContext, database: Databas
 
     Raises:
         InvalidInputError: The id is not a warehouse id.
-        TableNotFoundError: No such warehouse, or its caller does not administer its project.
+        WarehouseNotFoundError: No such warehouse, or its caller does not administer its project.
         PermissionDeniedError: Git declares the warehouse, and its caller is not the identity that reconciles it.
     """
     _validate_id(warehouse_id, what="warehouse id")
@@ -1699,11 +1699,11 @@ async def validate_warehouse_credentials(
     async with database.reading() as session:
         record = await warehouse_records.get_warehouse(session, warehouse_id)
     if record is None:
-        raise TableNotFoundError(f"warehouse not found: {warehouse_id}")
+        raise WarehouseNotFoundError(f"warehouse not found: {warehouse_id}")
     try:
         await door_gates.require_can_create_warehouse(context, project=record.project)
     except PermissionDeniedError as exc:
-        raise TableNotFoundError(f"warehouse not found: {warehouse_id}") from exc
+        raise WarehouseNotFoundError(f"warehouse not found: {warehouse_id}") from exc
     # [[LH-205]] The probe vends through the estate's STS and writes through the estate's client, so for
     # a record naming another store it would vend and write against the wrong store entirely.
     require_estate_store(record.endpoint, estate=context.settings.s3_endpoint, subject=f"warehouse {warehouse_id!r}")

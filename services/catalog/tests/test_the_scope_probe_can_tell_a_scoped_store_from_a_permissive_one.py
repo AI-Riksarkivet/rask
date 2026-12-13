@@ -376,8 +376,7 @@ class TestTheDoorGatesBeforeItWrites:
     ) -> None:
         """Judged on the real model: the gate is ``can_create_warehouse`` on the warehouse's project, its admin's alone, so
         a member, the rung below, is answered exactly what a missing warehouse answers and the probe never writes."""
-        from lance_namespace import TableNotFoundError
-
+        from catalog.core.not_found import WarehouseNotFoundError
         from lakehouse.governed import fga_provision
 
         if held is not None:
@@ -399,7 +398,7 @@ class TestTheDoorGatesBeforeItWrites:
                             warehouse_id=WAREHOUSE,
                             vendor=_Vendor(credentials=None),
                         )
-                    except TableNotFoundError as refused:
+                    except WarehouseNotFoundError as refused:
                         return str(refused)
                     return "probed"
 

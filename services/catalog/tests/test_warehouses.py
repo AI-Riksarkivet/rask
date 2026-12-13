@@ -17,7 +17,7 @@ import botocore.exceptions
 import lance_namespace
 import pytest
 from fastapi import Request
-from lance_namespace import InvalidInputError, LanceNamespace, PermissionDeniedError, ServiceUnavailableError, TableNotFoundError
+from lance_namespace import InvalidInputError, LanceNamespace, PermissionDeniedError, ServiceUnavailableError
 from moto import mock_aws
 from openfga_sdk.client import OpenFgaClient
 from unfiled_announcer import unfiled
@@ -26,6 +26,7 @@ from catalog.api.authz import door_gates, hierarchy
 from catalog.api.authz.context import AuthzContext
 from catalog.api.security import Caller
 from catalog.core.config import Settings
+from catalog.core.not_found import ProjectNotFoundError
 from catalog.core.vending import ModeBVendor
 from catalog.services import warehouses
 from lakehouse.database import Database
@@ -270,7 +271,7 @@ def _create_project_as(settings: Settings, token: Caller, body: Any, store: Any)
 
 
 def test_require_project_exists_refuses_an_unknown_tenant(catalog_database: PostgresDatabase) -> None:
-    """The guard that REPLACED the bootstrap exception: an unknown project is a 404 (spec code 4,
+    """The guard that REPLACED the bootstrap exception: an unknown project is a 404 (spec code 1,
     problem body) whose detail names the fix — POST /management/v1/projects. Existence comes from the project's row,
     identically for every caller, which is why it runs before authz."""
 
@@ -278,7 +279,7 @@ def test_require_project_exists_refuses_an_unknown_tenant(catalog_database: Post
         async with opened_catalog_database() as database:
             await hierarchy.require_project_exists(database, project)
 
-    with pytest.raises(TableNotFoundError) as exc:
+    with pytest.raises(ProjectNotFoundError) as exc:
         asyncio.run(required("ghost"))
     assert "POST /management/v1/projects" in str(exc.value)
     # …and an existing project passes untouched.
@@ -366,7 +367,7 @@ def test_an_ordinary_user_cannot_mint_a_tenant_through_any_door(
 
     with pytest.raises(PermissionDeniedError):
         _create_project_as(settings, person("mallory"), proj_ep.CreateProjectRequest(id="evil"), openfga_store)
-    with pytest.raises(TableNotFoundError):
+    with pytest.raises(ProjectNotFoundError):
         _create_as(settings, "mallory", CreateWarehouseRequest(id="evil-wh", project="evil"), openfga_store)
     assert provisioned == []
     assert (seeding.read_project(catalog_database.url, "evil"), seeding.read_warehouse(catalog_database.url, "evil-wh")) == (None, None)

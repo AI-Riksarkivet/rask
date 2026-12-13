@@ -25,7 +25,7 @@ from lakehouse.problems.ns_errors import DatabaseUnansweredError
 
 
 #: The Lance Namespace spec's error codes a stock client reads (`lance_docs/ns_catalog/spec.yaml`).
-NAMESPACE_ALREADY_EXISTS, TABLE_NOT_FOUND, INVALID_INPUT, CONCURRENT_MODIFICATION, PERMISSION_DENIED = 2, 4, 13, 14, 15
+NAMESPACE_ALREADY_EXISTS, NAMESPACE_NOT_FOUND, INVALID_INPUT, CONCURRENT_MODIFICATION, PERMISSION_DENIED = 2, 1, 13, 14, 15
 ROLES = "/management/v1/projects/acme/roles"
 
 
@@ -54,7 +54,7 @@ def test_a_project_admin_manages_a_role_and_its_grant_reaches_its_assignees(gove
 
     _status(catalog.client.post(ROLES, json={"name": "analysts"}, headers=alice), 409, NAMESPACE_ALREADY_EXISTS)
     assert [listed["name"] for listed in _status(catalog.client.get(ROLES, headers=alice), 200).json()["roles"]] == ["analysts"]
-    _status(catalog.client.get(ROLES, headers=dave), 404, TABLE_NOT_FOUND)
+    _status(catalog.client.get(ROLES, headers=dave), 404, NAMESPACE_NOT_FOUND)
     _status(catalog.client.put(assignees, json={"user": "dex~alice"}, headers=alice), 403, PERMISSION_DENIED)
     elsewhere = f"role:{uuid.uuid4()}"
     catalog.store.write(("project:beta", "project", elsewhere))
@@ -71,7 +71,7 @@ def test_a_project_admin_manages_a_role_and_its_grant_reaches_its_assignees(gove
     deleted = _status(catalog.client.delete(f"{ROLES}/{role['id']}", headers=alice), 200).json()
     assert deleted["tuples_revoked"] == 3, deleted
     _status(catalog.client.post("/v1/namespace/acme-wh$lake/describe", json={}, headers=dave), 403, PERMISSION_DENIED)
-    _status(catalog.client.get(f"{ROLES}/{role['id']}", headers=alice), 404, TABLE_NOT_FOUND)
+    _status(catalog.client.get(f"{ROLES}/{role['id']}", headers=alice), 404, NAMESPACE_NOT_FOUND)
     assert not [t for t in catalog.store.tuples() if f"role:{role['id']}" in (t[0].split("#")[0], t[2])], "a tuple of the deleted role survived"
 
 
@@ -104,9 +104,9 @@ def test_a_role_nested_beneath_an_admin_role_is_filled_and_emptied_as_the_admin_
     before = sorted(catalog.store.tuples())
 
     for role in ("oncall", "admins"):
-        _status(catalog.client.put(assignees[role], json={"user": "dex~dave"}, headers=grace), 404, TABLE_NOT_FOUND)
-    _status(catalog.client.request("DELETE", assignees["oncall"], json={"user": "dex~alice"}, headers=grace), 404, TABLE_NOT_FOUND)
-    _status(catalog.client.delete(f"{ROLES}/{made['oncall']}", headers=grace), 404, TABLE_NOT_FOUND)
+        _status(catalog.client.put(assignees[role], json={"user": "dex~dave"}, headers=grace), 404, NAMESPACE_NOT_FOUND)
+    _status(catalog.client.request("DELETE", assignees["oncall"], json={"user": "dex~alice"}, headers=grace), 404, NAMESPACE_NOT_FOUND)
+    _status(catalog.client.delete(f"{ROLES}/{made['oncall']}", headers=grace), 404, NAMESPACE_NOT_FOUND)
     _status(catalog.client.request("DELETE", assignees["oncall"], json={"user": "dex~alice"}, headers=alice), 409, CONCURRENT_MODIFICATION)
     _status(catalog.client.request("DELETE", assignees["admins"], json={"user": everyone_in["leads"]}, headers=alice), 409, CONCURRENT_MODIFICATION)
     for role in ("oncall", "leads", "admins"):
@@ -162,7 +162,7 @@ def test_an_unassignment_and_an_admin_revoke_at_once_leave_the_project_administe
 
     # The loser judges again on what the winner left: alice finds herself the last administrator (409), and bob finds
     # himself no admin, so the role answers him as a role he may not fill (404).
-    refused = {"alice": (409, CONCURRENT_MODIFICATION), "bob": (404, TABLE_NOT_FOUND)}
+    refused = {"alice": (409, CONCURRENT_MODIFICATION), "bob": (404, NAMESPACE_NOT_FOUND)}
     (winner,) = [caller for (caller, _, _), answer in zip(removals, answers, strict=True) if answer.status_code == 200]
     (loser,) = {"alice", "bob"} - {winner}
     assert [(a.status_code, a.json().get("code")) for a in answers if a.status_code != 200] == [refused[loser]], [a.text for a in answers]
@@ -190,7 +190,7 @@ def test_a_role_made_an_admin_while_it_is_ended_is_emptied_only_by_who_may_unmak
 
     monkeypatch.setattr(subject_tuples, "revoke_naming", revoke_then_the_role_is_made_an_admin)
 
-    _status(catalog.client.delete(f"{ROLES}/{role['id']}", headers=grace), 404, TABLE_NOT_FOUND)
+    _status(catalog.client.delete(f"{ROLES}/{role['id']}", headers=grace), 404, NAMESPACE_NOT_FOUND)
 
     assert (catalog.person("dave"), "assignee", f"role:{role['id']}") in catalog.store.tuples()
 

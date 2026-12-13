@@ -1190,7 +1190,7 @@ const notRegistered: Record<string, unknown> = {
 /** A dropped table whose trash record still exists. */
 const droppedRoutes = (): Record<string, unknown> => ({
 	...notRegistered,
-	[`GET /management/v1/table/${GONE}/tasks`]: [TRASH_ENTRY],
+	[`GET /management/v1/table/${GONE}/tasks`]: { trash: [TRASH_ENTRY] },
 });
 
 test('a dropped-but-recoverable table offers undrop, with the real deadline (#75)', async ({

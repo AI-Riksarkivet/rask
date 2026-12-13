@@ -9,18 +9,24 @@ degrading PER RELATION on an FGA outage — the endpoint never 5xxes over authz-
 """
 
 import asyncio
-from typing import Any
+import logging
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from typing import Any, cast
 
 import pytest
 from lance_namespace import ServiceUnavailableError, UnauthenticatedError
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.api.authz.context import AuthzContext
 from catalog.api.v1.endpoints import me as ep
 from catalog.core.config import Settings
+from lakehouse.database import Database
 from lakehouse.governed import fga_resilience
 from lakehouse.governed.idp_identity import PersonPrincipal
 from lakehouse.governed.oidc import IDToken
 from lakehouse.governed.principal import Principal
+from lakehouse.problems.ns_errors import DatabaseUnansweredError
 from tests.callers import person
 from tests.catalog_settings import catalog_settings, governed_settings
 
@@ -37,8 +43,23 @@ def _token(**claims: Any) -> PersonPrincipal:
     return PersonPrincipal(principal=Principal(idp_id="dex", subject="alice"), claims=IDToken(iss="i", sub="alice", aud="lance", exp=1, iat=1, **claims))
 
 
+#: What a failed write's own text may carry: the statement's bound parameters, the caller's email among them.
+_BOUND = "alice@example.com"
+
+
+class _UnansweredDatabase:
+    """A catalog database that does not answer, with `Database.writing`'s signature: the self-describe answers without
+    the caller's profile, which only an integration test writes. Its failure's text names a bound parameter."""
+
+    @asynccontextmanager
+    async def writing(self) -> AsyncGenerator[AsyncSession]:
+        raise DatabaseUnansweredError(f"the statement's parameters were ({_BOUND!r})")
+        yield
+
+
 def _me(settings: Any, *, token: Any, client: Any = None) -> ep.MeResponse:
-    return asyncio.run(ep.get_me(context=AuthzContext(client=client, settings=settings, token=token)))
+    database = cast(Database, _UnansweredDatabase())
+    return asyncio.run(ep.get_me(context=AuthzContext(client=client, settings=settings, token=token), database=database))
 
 
 # ── the authn floor: anonymous → 401, in every configuration ─────────────────────────────────────────
@@ -55,12 +76,17 @@ def test_anonymous_is_401(fga_enabled: bool) -> None:
 # ── FGA off: dev parity — full standing, no tenant list ──────────────────────────────────────────────
 
 
-def test_fga_off_dev_parity() -> None:
-    result = _me(_settings(), token=_token(name="Alice A", email="alice@example.com"))
+def test_fga_off_dev_parity(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.WARNING, logger=ep.__name__):
+        result = _me(_settings(), token=_token(name="Alice A", email="alice@example.com"))
     assert result.sub == "dex~alice"
     assert result.name == "Alice A" and result.email == "alice@example.com"
     assert (result.estate_admin, result.can_create_project) == (True, True)  # every require_* gate is a no-op there — say so honestly
     assert result.projects == []
+    # The profile not written is logged by the failure's class alone, never its text, which may name the caller's email.
+    (unwritten,) = [r for r in caplog.records if r.getMessage() == "principal_profile_not_written"]
+    assert getattr(unwritten, "error_type", None) == "DatabaseUnansweredError"
+    assert _BOUND not in str(unwritten.__dict__)
 
 
 # ── governed: estate check + admin-first project lists, deduped ──────────────────────────────────────

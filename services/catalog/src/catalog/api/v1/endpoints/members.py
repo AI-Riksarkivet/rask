@@ -170,7 +170,7 @@ async def grant_member(
     Raises:
         PermissionDeniedError: The caller may not grant the rung.
         InvalidInputError: The subject is a role another project owns.
-        TableNotFoundError: The project went since the gate read it; nothing was granted.
+        ProjectNotFoundError: The project went since the gate read it; nothing was granted.
         ConcurrentModificationError: The project's administration changed under both of an ``admin`` grant's reads, or
             the project's delete has started.
         ServiceUnavailableError: OpenFGA did not answer; nothing was granted.

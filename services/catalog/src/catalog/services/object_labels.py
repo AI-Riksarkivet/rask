@@ -33,13 +33,15 @@ import uuid
 from collections.abc import Sequence
 from typing import Final
 
-from lance_namespace import ConcurrentModificationError, InvalidInputError, NamespaceNotEmptyError, TableNotFoundError
+from lance_namespace import ConcurrentModificationError, InvalidInputError, NamespaceNotEmptyError, NamespaceNotFoundError, TableNotFoundError
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import ColumnElement, and_, exists, func, tuple_
 from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import col, delete, select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from catalog.core.display_text import why_not_displayable
+from catalog.core.not_found import LabelNotFoundError
 from catalog.core.rows import LabelDefinitionRow, LabelRow
 from catalog.schemas import LabelDefinition, LabelKind, LabelScope, ObjectLabelsResponse
 from catalog.services import namespace_judgements
@@ -63,6 +65,7 @@ __all__ = [
     "labelled",
     "labels_of",
     "proposed",
+    "require_displayable",
     "require_name",
     "set_label",
     "take_back",
@@ -125,6 +128,17 @@ def require_name(name: str) -> str:
     return name
 
 
+def require_displayable(text: str, *, what: str) -> str:
+    """``text``, ``what`` a label holds, if every reader can be shown it as written (`catalog.core.display_text`).
+
+    Raises:
+        InvalidInputError: It holds a control or bidirectional control character, or is not in Unicode NFC.
+    """
+    if (why := why_not_displayable(text)) is not None:
+        raise InvalidInputError(f"{what} is refused: {why}")
+    return text
+
+
 def proposed(
     *,
     project: str,
@@ -138,11 +152,14 @@ def proposed(
     """The definition a caller asks for, judged on its own (its name, its scope, its values against its kind).
 
     Raises:
-        InvalidInputError: The name cannot name a label, the scope is empty or repeats a kind, or the values do not
-            suit the kind: an ``enumerated`` label names one value at least, each at most ``VALUE_MAX`` characters,
-            and no other kind names any.
+        InvalidInputError: The name cannot name a label, the scope is empty or repeats a kind, the values do not
+            suit the kind (an ``enumerated`` label names one value at least, each at most ``VALUE_MAX`` characters,
+            and no other kind names any), or the description or a value cannot be shown as written
+            (:func:`require_displayable`).
     """
     require_name(name)
+    if description is not None:
+        require_displayable(description, what="a label's description")
     if not scope or len(set(scope)) != len(scope):
         raise InvalidInputError("a label's scope names each object kind it applies to once, and at least one")
     if kind == "enumerated":
@@ -150,6 +167,8 @@ def proposed(
             raise InvalidInputError("an enumerated label names each of its allowed values once, and at least one")
         if any(not value or len(value) > VALUE_MAX for value in allowed_values):
             raise InvalidInputError(f"an allowed value holds 1 to {VALUE_MAX} characters")
+        for value in allowed_values:
+            require_displayable(value, what="an allowed value")
     elif allowed_values is not None:
         raise InvalidInputError(f"a {kind} label names no allowed values")
     return LabelDefinitionRow(
@@ -236,7 +255,8 @@ def judged_value(defined: LabelDefinition, *, kind: LabelScope, value: str | Non
     """``value`` if the label ``defined`` may carry it on an object of ``kind``.
 
     Raises:
-        InvalidInputError: The label does not apply to the kind, or the value does not suit the label's kind.
+        InvalidInputError: The label does not apply to the kind, the value does not suit the label's kind, or it cannot
+            be shown as written (:func:`require_displayable`).
     """
     if kind not in defined.scope:
         raise InvalidInputError(f"label {defined.name!r} applies to {', '.join(defined.scope)}, not to a {kind}")
@@ -246,6 +266,7 @@ def judged_value(defined: LabelDefinition, *, kind: LabelScope, value: str | Non
         return None
     if not value or len(value) > VALUE_MAX:
         raise InvalidInputError(f"label {defined.name!r} carries a value of 1 to {VALUE_MAX} characters")
+    require_displayable(value, what=f"label {defined.name!r}'s value")
     if defined.kind == "enumerated" and value not in (defined.allowed_values or []):
         raise InvalidInputError(f"label {defined.name!r} takes one of {', '.join(defined.allowed_values or [])}")
     return value
@@ -272,6 +293,7 @@ async def set_label(
     Raises:
         InvalidInputError: The project defines no such label, or the value does not suit it (:func:`judged_value`).
         TableNotFoundError: The table's row is gone: the table ended.
+        NamespaceNotFoundError: The namespace's row is gone.
         ConcurrentModificationError: The drift repair is judging the namespace (:func:`_require_unjudged`).
     """
     held = await session.exec(
@@ -290,7 +312,7 @@ async def set_label(
         .with_for_update(key_share=True)
     )
     if (row := standing.first()) is None:
-        raise TableNotFoundError(f"{kind} not found: {object_name}")
+        raise (TableNotFoundError if kind == "table" else NamespaceNotFoundError)(f"{kind} not found: {object_name}")
     revision, owed = row
     _require_unjudged(kind, owed, object_name=object_name)
     values = {
@@ -435,12 +457,12 @@ async def delete_definition(session: AsyncSession, project: str, *, name: str, e
     (:func:`take_back`).
 
     Raises:
-        TableNotFoundError: The project defines no such label.
+        LabelNotFoundError: The project defines no such label.
         NamespaceNotEmptyError: A standing object carries it, each named as it is named now.
     """
     row = await _definition_row(session, project, name, for_update=True)
     if row is None:
-        raise TableNotFoundError(f"label not found: {name}")
+        raise LabelNotFoundError(f"label not found: {name}")
     deleted = _shown(row)
     for carrier in ended:
         await take_back(session, object_uuid=carrier.uuid, definition_uuid=deleted.uuid, revision=carrier.revision)

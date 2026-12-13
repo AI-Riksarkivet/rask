@@ -90,8 +90,8 @@ def test_a_caller_the_list_shows_nothing_is_answered_what_a_missing_project_answ
 
     refused = estate.client.get(f"/management/v1/projects/{PROJECT}", headers=estate.bearer(STRANGER))
 
-    assert _answer(missing) == (404, "application/problem+json", 4, "project not found: ghost")
-    assert _answer(refused) == (404, "application/problem+json", 4, f"project not found: {PROJECT}")
+    assert _answer(missing) == (404, "application/problem+json", 1, "project not found: ghost")
+    assert _answer(refused) == (404, "application/problem+json", 1, f"project not found: {PROJECT}")
     assert _recorded(caplog) == [
         (AuditAction.AUTHZ, AuditOutcome.DENY, "can_list_all_projects", ESTATE),
         (AuditAction.AUTHZ, AuditOutcome.DENY, "member", f"project:{PROJECT}"),

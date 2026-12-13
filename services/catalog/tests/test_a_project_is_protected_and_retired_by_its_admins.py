@@ -44,7 +44,7 @@ ESTATE_ASKED: Final = frozendict(
 )
 #: What a refused request is answered: its status, media type, spec code (`lance_docs/ns_catalog/namespace/operations/errors.md`)
 #: and detail. A caller who may not administer acme is answered exactly what a missing project is.
-NOT_FOUND = (404, "application/problem+json", 4, f"project not found: {PROJECT}")
+NOT_FOUND = (404, "application/problem+json", 1, f"project not found: {PROJECT}")
 #: The problem type of a refused delete of a protected container: what a client dispatches on, since the same door
 #: answers the same code (3) for a project that still holds warehouses.
 PROTECTED = "https://lance.org/problems/protectedcontainererror"
@@ -89,7 +89,7 @@ def _protection_of(estate: Any) -> tuple[bool, str | None]:  # noqa: ANN401 — 
             (False, None),
             id="an-id-no-project-can-hold-is-refused",
         ),
-        pytest.param(False, ADMIN, "ghost", True, (404, "application/problem+json", 4, "project not found: ghost"), (False, None), id="a-missing-project"),
+        pytest.param(False, ADMIN, "ghost", True, (404, "application/problem+json", 1, "project not found: ghost"), (False, None), id="a-missing-project"),
         pytest.param(False, MEMBER, PROJECT, True, NOT_FOUND, (False, None), id="a-member-is-refused"),
         pytest.param(False, ESTATE_OWNER, PROJECT, True, NOT_FOUND, (False, None), id="the-estates-owner-is-refused"),
         pytest.param(False, ADMIN, PROJECT, True, (200, {"id": PROJECT, "protected": True}), (True, ADMIN), id="an-admin-arms-it"),
@@ -162,7 +162,10 @@ def test_a_protected_projects_delete_is_refused_unless_forced(
         deleting = {
             name: estate.client.post(f"/management/v1/projects/{PROJECT}/labels/{name}/delete", headers=estate.bearer(ADMIN)) for name in ("pii", "never")
         }
-        assert [(resp.status_code, resp.json()["code"]) for resp in deleting.values()] == [(404, 4), (404, 4)], deleting["pii"].text
+        assert [(resp.status_code, resp.json()["code"], resp.json()["title"]) for resp in deleting.values()] == [
+            (404, 1, "LabelNotFoundError"),
+            (404, 1, "LabelNotFoundError"),
+        ], deleting["pii"].text
 
 
 @pytest.mark.parametrize(

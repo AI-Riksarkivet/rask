@@ -31,7 +31,6 @@ from fastapi.concurrency import run_in_threadpool
 from lance_namespace import (
     InvalidInputError,
     LanceNamespace,
-    TableNotFoundError,
 )
 
 from catalog.api.authz import door_gates, hierarchy, objects
@@ -39,6 +38,7 @@ from catalog.api.authz.context import AuthzContextDep
 from catalog.api.dependencies import ControlEmitterDep, DatabaseDep, NamespaceDep, ResolvedTableDep, Resolver, ResolverDep
 from catalog.api.security import Caller, CurrentToken, actor_of
 from catalog.core.identifiers import parse_identifier
+from catalog.core.not_found import ProjectNotFoundError
 from catalog.schemas import PolicyDeleteResponse, PolicyKind, PolicyRequest, PolicyResponse, PolicyUnset, ProjectPoliciesResponse
 from catalog.services import maintenance_policies as kept_policies
 from catalog.services import projects as project_registry
@@ -345,7 +345,7 @@ async def describe_project_policy(*, id: str, context: AuthzContextDep, database
     async with database.reading() as session:
         registered = await project_registry.get_project(session, project)
     if registered is None:
-        raise TableNotFoundError(f"project not found: {project}")
+        raise ProjectNotFoundError(f"project not found: {project}")
     return await _describe(database, kind="project", key=project, canonical=project, uuid=None)
 
 

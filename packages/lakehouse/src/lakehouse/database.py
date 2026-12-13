@@ -734,6 +734,13 @@ def open_database(settings: DatabaseSettings, *, application_name: str) -> Datab
         pool_timeout=settings.database_acquire_timeout_seconds,
         pool_recycle=settings.database_recycle_seconds,
         pool_pre_ping=True,
+        # A statement's bound values are a caller's names, emails and searches: a refused statement's error carries them
+        # (`[parameters: ...]`) into every log line that prints it, so the error names the statement alone.
+        hide_parameters=True,
+        # Every statement takes a snapshot of its own, whatever the platform's server defaults to: a principal's profile
+        # lock orders a sighting after an offboarding only because the sighting's upsert, a statement after the lock,
+        # reads what the offboarding committed (`catalog.services.principal_profiles.hold_principal`).
+        isolation_level="READ COMMITTED",
     )
     if not isinstance(engine.pool, QueuePool):
         raise TypeError(f"a pool on the catalog's database must be a QueuePool, got {type(engine.pool).__name__}")

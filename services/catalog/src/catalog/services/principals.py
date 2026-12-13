@@ -12,6 +12,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.core.rows import PrincipalRow
 from catalog.schemas import PrincipalRecord
+from catalog.services import principal_profiles
 from lakehouse.governed.principal import Principal
 
 
@@ -23,7 +24,11 @@ async def read_record(session: AsyncSession, principal: str) -> PrincipalRecord 
 
 async def record_deletion(session: AsyncSession, principal: str, *, deleted_by: str) -> PrincipalRecord:
     """Record ``principal`` deleted by ``deleted_by`` at the database's time, or answer the record an earlier deletion
-    wrote."""
+    wrote, and erase the name and the email its profile holds in the same transaction, so a departed person is no
+    longer found by them (`principal_profiles.erase`)."""
+    # The profile's lock first, so a sighting racing this offboarding writes after it commits and reads its record.
+    await principal_profiles.hold_principal(session, principal)
+    await principal_profiles.erase(session, principal)
     kind = "service" if Principal.parse(principal).is_machine else "person"
     inserted = await session.exec(
         insert(PrincipalRow)

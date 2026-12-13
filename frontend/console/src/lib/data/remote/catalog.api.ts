@@ -121,8 +121,16 @@ export const TrashEntrySchema = mirrors<components['schemas']['TrashEntry']>()(
 );
 export type TrashEntry = v.InferOutput<typeof TrashEntrySchema>;
 
+/** The table's tasks door answers its recoverable drops beside its last maintenance pass; the console
+ *  reads the drops. */
 export const fetchTableTasks = query(v.string(), async (table): Promise<ApiResult<TrashEntry[]>> =>
-	parsed(await catalogJSON(`/management/v1/table/${enc(table)}/tasks`), v.array(TrashEntrySchema)),
+	parsed(
+		await catalogJSON(`/management/v1/table/${enc(table)}/tasks`),
+		v.pipe(
+			v.object({ trash: v.array(TrashEntrySchema) }),
+			v.transform((tasks) => tasks.trash),
+		),
+	),
 );
 
 /** #113 the table's commit log, newest first, held per (table, limit): the Versions tab reads it, and

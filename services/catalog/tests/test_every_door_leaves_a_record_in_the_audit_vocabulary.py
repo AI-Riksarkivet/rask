@@ -237,6 +237,12 @@ def test_every_door_leaves_a_record_in_the_vocabulary_and_every_read_names_what_
     assert unauthenticated == [], "requests whose trail holds no authentication record"
     unverdicted = [rid for rid, records in by_request.items() if not any(r["audit.outcome"] in {"allow", "deny"} for r in records)]
     assert unverdicted == [], "requests whose trail holds no authorization verdict"
+    # Every record made once the request was routed names the door it came through, by its method and route template,
+    # never the path it was sent; its authentication is judged before routing, before its body is read.
+    doors = {door.request_id: f"{door.method} {door.path.split('?')[0].replace(_NAME, '{id}')}" for door in _CORPUS}
+    routed = {rid: {r["audit.route"] for r in records if r["audit.action"] != AuditAction.AUTHN} for rid, records in by_request.items()}
+    misnamed = {rid: sorted(named) for rid, named in routed.items() if named != {doors[rid]}}
+    assert misnamed == {}, "requests whose records do not name the door they came through"
     missing = [
         (door.request_id, expected.action.value, expected.fields)
         for door in _CORPUS

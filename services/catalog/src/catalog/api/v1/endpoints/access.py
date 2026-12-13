@@ -1083,7 +1083,7 @@ async def grant_warehouse_access(
     \f
 
     Raises:
-        TableNotFoundError: The warehouse went since the gate read it; nothing was granted.
+        WarehouseNotFoundError: The warehouse went since the gate read it; nothing was granted.
         ConcurrentModificationError: The warehouse's delete has started, or held its row past the wait; nothing was
             granted.
         ServiceUnavailableError: OpenFGA did not answer.
@@ -1150,7 +1150,7 @@ async def grant_project_access(
 
     Raises:
         InvalidInputError: The rung is no rung this door grants on a project.
-        TableNotFoundError: The project went since the gate read it; nothing was granted.
+        ProjectNotFoundError: The project went since the gate read it; nothing was granted.
         ConcurrentModificationError: The project's delete has started, or held its row past the wait; nothing was
             granted.
         ServiceUnavailableError: OpenFGA did not answer.

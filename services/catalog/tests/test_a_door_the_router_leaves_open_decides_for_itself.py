@@ -56,8 +56,9 @@ ROLE = "00000000-0000-4000-8000-000000000001"
 STRANGER, READER = "mallory", "bob"
 
 #: A refusal's status and the spec code a stock client reads (`lance_docs/ns_catalog/spec.yaml`): PermissionDenied, and
-#: the TableNotFound a door answers in its place where a 403 would tell its caller an id exists.
-_FORBIDDEN, _NOT_FOUND = (403, 15), (404, 4)
+#: the NamespaceNotFound a project, warehouse or role door answers in its place where a 403 would tell its caller an id
+#: exists (`catalog.core.not_found`).
+_FORBIDDEN, _NOT_FOUND = (403, 15), (404, 1)
 
 
 class _Answered(BaseModel):
@@ -134,6 +135,7 @@ _DOORS: list[_Door] = [
     _Refusing(method="POST", route="/management/v1/access/list-users", body={"object": f"project:{PROJECT}", "relation": "admin"}),
     _Refusing(method="POST", route="/management/v1/access/list-objects", body={"user": "user:dex~alice", "relation": "admin", "type": "project"}),
     _Refusing(method="GET", route="/management/v1/access/principals/{principal:path}", params={"principal": "dex~alice"}),
+    _Refusing(method="POST", route="/management/v1/principals/search", body={"search": "alice"}),
     _Refusing(method="DELETE", route="/management/v1/access/principals/{principal:path}", params={"principal": "dex~alice"}),
     # The decision door, each route but `check` behind the role of the service that asks it.
     _Refusing(method="POST", route="/management/v1/decisions/list-users", body={"relation": "member", "object": f"project:{PROJECT}"}),

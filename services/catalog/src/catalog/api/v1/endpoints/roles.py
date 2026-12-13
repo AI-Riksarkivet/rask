@@ -42,7 +42,7 @@ import uuid
 from typing import TYPE_CHECKING, Final
 
 from fastapi import APIRouter, Response, status
-from lance_namespace import InvalidInputError, NamespaceAlreadyExistsError, PermissionDeniedError, TableNotFoundError
+from lance_namespace import InvalidInputError, NamespaceAlreadyExistsError, PermissionDeniedError
 
 from catalog.api import announcing
 from catalog.api.announcing import AnnouncerDep
@@ -54,6 +54,7 @@ from catalog.api.dependencies import ControlEmitterDep, DatabaseDep
 from catalog.api.security import actor_of
 from catalog.api.v1.endpoints.members import ProjectId
 from catalog.core.identifiers import require_names
+from catalog.core.not_found import ProjectNotFoundError, RoleNotFoundError
 from catalog.schemas import AssigneeRequest, Role, RoleCreateRequest, RoleDeleted, RoleList, RoleRecord
 from catalog.services import project_admins, role_grants, roles, subject_tuples
 from catalog.services import projects as project_registry
@@ -86,11 +87,11 @@ async def _project_gate(*, context: AuthzContext, database: Database, project_id
     try:
         await door_gates.require_relation(context, relation=relation, obj=fga_ids.project_object(project_id))
     except PermissionDeniedError as exc:
-        raise TableNotFoundError(f"project not found: {project_id}") from exc
+        raise ProjectNotFoundError(f"project not found: {project_id}") from exc
     async with database.reading() as session:
         registered = await project_registry.get_project(session, project_id)
     if registered is None:
-        raise TableNotFoundError(f"project not found: {project_id}")
+        raise ProjectNotFoundError(f"project not found: {project_id}")
     return decisions.require_fga(context.settings, context.client, feature="roles")
 
 
@@ -103,7 +104,7 @@ async def _declaring_gate(*, context: AuthzContext, database: Database, project_
     not is answered as the role door answers a create of theirs, and one it would admit is told what declaring asks.
 
     Raises:
-        TableNotFoundError: The project is absent, or its caller may neither declare a role nor create one in it.
+        ProjectNotFoundError: The project is absent, or its caller may neither declare a role nor create one in it.
         PermissionDeniedError: The caller may create a role in the project and is not the declaring identity.
         NotDeclaredByGitError: Git does not declare the project.
     """
@@ -113,7 +114,7 @@ async def _declaring_gate(*, context: AuthzContext, database: Database, project_
     async with database.reading() as session:
         registered = await project_registry.get_project(session, project_id)
     if registered is None:
-        raise TableNotFoundError(f"project not found: {project_id}")
+        raise ProjectNotFoundError(f"project not found: {project_id}")
     # Answered here before any tuple is written; the role's own write judges it again on the project's locked row.
     if registered.managed_by != GIT:
         raise _project_is_not_gits(project_id)
@@ -128,7 +129,7 @@ async def _standing_role(database: Database, project_id: str, role_id: uuid.UUID
 async def _role_gate(*, context: AuthzContext, database: Database, project_id: str, role_id: uuid.UUID, relation: str) -> tuple[OpenFgaClient, RoleRecord]:
     """The client and the role, once the caller holds ``relation`` on standing role ``role_id`` of ``project_id``, or is
     the declaring identity reading a role git declares, to find where it drifted; else the missing role's 404."""
-    missing = TableNotFoundError(f"role not found: {role_id}")
+    missing = RoleNotFoundError(f"role not found: {role_id}")
     refused: PermissionDeniedError | None = None
     try:
         await door_gates.require_relation(context, relation=relation, obj=roles.role_object(role_id))
@@ -150,11 +151,11 @@ async def _changeable_role(
     (``declared.admit_change``).
 
     Raises:
-        TableNotFoundError: The role is absent, or its caller may not change it.
+        RoleNotFoundError: The role is absent, or its caller may not change it.
         PermissionDeniedError: Git declares the role, and its caller holds ``relation`` without being the declaring
             identity.
     """
-    missing = TableNotFoundError(f"role not found: {role_id}")
+    missing = RoleNotFoundError(f"role not found: {role_id}")
     role = await _standing_role(database, project_id, role_id)
     obj = roles.role_object(role_id)
 
@@ -207,7 +208,7 @@ async def create_role(  # noqa: PLR0913 — the project, the role, the answer's 
 
     Raises:
         InvalidInputError: The name is not a name (ADR 0173 §4).
-        TableNotFoundError: The project is absent, or its caller may not create a role in it.
+        ProjectNotFoundError: The project is absent, or its caller may not create a role in it.
         PermissionDeniedError: The create declares the role as git's, and its caller is not the declaring identity.
         NamespaceAlreadyExistsError: A standing role of the project holds the name.
         NotDeclaredByGitError: The create declares the role, and git does not declare its project; or one git does not
@@ -366,7 +367,7 @@ async def delete_role(
     \f
 
     Raises:
-        TableNotFoundError: The role is absent, or its caller may not delete it.
+        RoleNotFoundError: The role is absent, or its caller may not delete it.
         PermissionDeniedError: Git declares the role, and its caller could delete it were it not.
         ConcurrentModificationError: Ending it would strand a project.
     """
@@ -416,7 +417,7 @@ def _admin_grant(*, context: AuthzContext, role: RoleRecord) -> project_admins.P
             for relation, obj in asked:
                 await door_gates.require_relation(context, relation=relation, obj=obj)
         except PermissionDeniedError as exc:
-            raise TableNotFoundError(f"role not found: {role.id}") from exc
+            raise RoleNotFoundError(f"role not found: {role.id}") from exc
 
     return permit
 
@@ -440,7 +441,7 @@ async def assign_role(
     \f
 
     Raises:
-        TableNotFoundError: The role is absent, or its caller may not manage its assignees.
+        RoleNotFoundError: The role is absent, or its caller may not manage its assignees.
         PermissionDeniedError: Git declares the role and its caller is not the declaring identity, or the assignment would
             raise the caller's own access.
         InvalidInputError: The assignee is the role itself, neither a principal nor a role, no standing role of the project,
@@ -480,7 +481,7 @@ async def unassign_role(
     \f
 
     Raises:
-        TableNotFoundError: The role is absent, or its caller may not manage its assignees.
+        RoleNotFoundError: The role is absent, or its caller may not manage its assignees.
         PermissionDeniedError: Git declares the role, and its caller is not the declaring identity.
         ConcurrentModificationError: The removal would leave the project nobody administers.
     """
@@ -509,7 +510,7 @@ async def release_role(*, project_id: ProjectId, role_id: uuid.UUID, context: Au
     \f
 
     Raises:
-        TableNotFoundError: The role is absent, its caller may not change it, or it ended before the write.
+        RoleNotFoundError: The role is absent, its caller may not change it, or it ended before the write.
         PermissionDeniedError: Git declares the role, and its caller is not the declaring identity.
         ContainerHoldsError: A role git declares holds the role.
     """
@@ -522,7 +523,7 @@ async def release_role(*, project_id: ProjectId, role_id: uuid.UUID, context: Au
         async with database.writing() as session:
             released = await roles.release_role(session, role.id)
         if released is None:
-            raise TableNotFoundError(f"role not found: {role_id}")
+            raise RoleNotFoundError(f"role not found: {role_id}")
         log.info("role_released", extra={"role": roles.role_object(role.id), "project": project_id, "by": caller_subject(context.token)})
         role = released
     return Role(**role.model_dump(), assignees=await _assignees(wired, role.id))

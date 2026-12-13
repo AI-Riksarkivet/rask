@@ -31,13 +31,17 @@ import asyncio
 import logging
 
 from fastapi import APIRouter
-from lance_namespace import ServiceUnavailableError, UnauthenticatedError
+from lance_namespace import LanceNamespaceError, ServiceUnavailableError, UnauthenticatedError
 from openfga_sdk import OpenFgaClient
+from sqlalchemy.exc import SQLAlchemyError
 
 from catalog.api.authz import decisions
 from catalog.api.authz.context import AuthzContextDep
+from catalog.api.dependencies import DatabaseDep
 from catalog.api.security import Caller
 from catalog.schemas import MeLookup, MeProject, MeResponse
+from catalog.services import principal_profiles, row_locks
+from lakehouse.database import Database
 from lakehouse.governed import fga_reads, fga_resilience
 from lakehouse.governed.idp_identity import PersonPrincipal
 from lakehouse.governed.settings import FgaSettings
@@ -96,18 +100,35 @@ async def _project_ids(client: OpenFgaClient, sub: str, relation: str, *, deadli
     return sorted(o.removeprefix("project:") for o in objects)
 
 
+async def _record_sighting(database: Database, token: Caller) -> None:
+    """Write the caller's profile from its own verified token (`principal_profiles.record_sighting`), at most once a
+    sighting interval. Never raises: a profile not written leaves the directory as it was, which the next sign-in after
+    the outage writes, and the caller's self-describe answers all the same."""
+    try:
+        # Bounded: an offboarding of the caller holds the profile's lock until it commits.
+        async with database.writing() as session, row_locks.waiting_at_most(session, what="the caller's profile"):
+            await principal_profiles.record_sighting(session, principal_profiles.seen_in(token))
+    except (LanceNamespaceError, SQLAlchemyError, OSError) as exc:
+        # The class alone: the failure's text may carry the statement's bound parameters, the caller's name and email.
+        log.warning("principal_profile_not_written", extra={"error_type": type(exc).__name__})
+
+
 @management_router.get("")
-async def get_me(context: AuthzContextDep) -> MeResponse:
+async def get_me(context: AuthzContextDep, database: DatabaseDep) -> MeResponse:
     """Describe the signed-in caller: verified claims, estate standing, and tenant memberships.
 
     Any verified token → 200; anonymous → 401. FGA off → ``estate_admin=true``, ``can_create_project=true`` + ``projects=[]`` (dev
     parity). With FGA on, the lookups are display-only and DEGRADE per relation on an OpenFGA
     outage/brownout — this endpoint never 5xxes over authz-lookup health, and names each lookup that did not answer in
-    ``unanswered``."""
+    ``unanswered``.
+
+    It is the one door that writes the caller's profile, from its own verified token, which a granter finds it by
+    (`POST /management/v1/principals/search`); a profile not written never fails the self-describe."""
     # Authn floor: with FGA on the router-wide authorize already 401'd an anonymous call; with FGA off it
     # is a no-op, so the contract's 401 is enforced here — there is no self to describe without a token.
     if context.token is None:
         raise UnauthenticatedError("authentication required")
+    await _record_sighting(database, context.token)
     name, email = _claim(context.token, "name"), _claim(context.token, "email")
     if (client := decisions.wired(context.settings, context.client)) is None:
         # Dev parity (FGA off): every require_* gate is a no-op, so the caller effectively holds full

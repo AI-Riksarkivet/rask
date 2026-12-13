@@ -68,9 +68,9 @@ class GovernedCatalog:
         """The OpenFGA user the person ``user_id`` is, the one a tuple naming them carries."""
         return f"user:{self.IDP}~{user_id}"
 
-    def bearer(self, user_id: str) -> dict[str, str]:
-        """The headers of a request the person ``user_id`` signs in for."""
-        return {"Authorization": f"Bearer {self._dex.mint(user_id, connector=self.CONNECTOR, audience='lance-catalog')}"}
+    def bearer(self, user_id: str, **claims: object) -> dict[str, str]:
+        """The headers of a request the person ``user_id`` signs in for, its token carrying ``claims`` beside Dex's own."""
+        return {"Authorization": f"Bearer {self._dex.mint(user_id, connector=self.CONNECTOR, audience='lance-catalog', claims=claims)}"}
 
     def act_as(self, user_id: str) -> None:
         """Sign every later request on :attr:`client` in as the person ``user_id``."""

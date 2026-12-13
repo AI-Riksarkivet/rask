@@ -7312,6 +7312,17 @@
         "title": "ExplainTableQueryPlanRequest",
         "type": "object"
       },
+      "FailedStep": {
+        "enum": [
+          "open",
+          "refs",
+          "maintain",
+          "auto_cleanup",
+          "committed files",
+          "pass"
+        ],
+        "type": "string"
+      },
       "FloorRaiseRequest": {
         "additionalProperties": false,
         "description": "A raise of a table's listing floor, or its dry run. A field it does not name is refused, since a misnamed\n``dry_run`` would otherwise commit the raise its caller only meant to preview.",
@@ -8647,6 +8658,62 @@
           "objects"
         ],
         "title": "LabelledObjectsResponse",
+        "type": "object"
+      },
+      "LastMaintenancePass": {
+        "description": "The table's last maintenance pass: when it ran and whether it failed. A failure is named by its step and the class\nof what failed it, with a fixed summary; the cause itself is in maintenance's log, for the operator.",
+        "properties": {
+          "attempted_at": {
+            "format": "date-time",
+            "title": "Attempted At",
+            "type": "string"
+          },
+          "consecutive_failures": {
+            "minimum": 0.0,
+            "title": "Consecutive Failures",
+            "type": "integer"
+          },
+          "error_class": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Class"
+          },
+          "failed_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FailedStep"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "outcome": {
+            "enum": [
+              "ok",
+              "failed"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "attempted_at",
+          "outcome",
+          "summary",
+          "consecutive_failures"
+        ],
+        "title": "LastMaintenancePass",
         "type": "object"
       },
       "LineageLink": {
@@ -10623,6 +10690,51 @@
         "title": "PrincipalDeleted",
         "type": "object"
       },
+      "PrincipalProfile": {
+        "description": "A principal a search found: its key, which a grant names, and what its own token last said of it.",
+        "properties": {
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email"
+          },
+          "kind": {
+            "enum": [
+              "person",
+              "machine"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "principal": {
+            "title": "Principal",
+            "type": "string"
+          }
+        },
+        "required": [
+          "principal",
+          "kind"
+        ],
+        "title": "PrincipalProfile",
+        "type": "object"
+      },
       "PrincipalRecord": {
         "description": "A principal the estate admin offboarded ([[LH-233]]): who it was, who removed it and when.",
         "properties": {
@@ -10655,6 +10767,77 @@
           "deleted_by"
         ],
         "title": "PrincipalRecord",
+        "type": "object"
+      },
+      "PrincipalSearch": {
+        "additionalProperties": false,
+        "description": "A search of the principals: the text a key, a name or an email holds, and the page asked for.",
+        "properties": {
+          "limit": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "At most this many principals; absent or above 1000, 1000.",
+            "title": "Limit"
+          },
+          "page_token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Continue after the last principal of the page that answered it.",
+            "title": "Page Token"
+          },
+          "search": {
+            "description": "Text a principal's key, display name or email holds, whatever its case; a principal whose key it spells exactly is answered first. At most 512 characters.",
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Search",
+            "type": "string"
+          }
+        },
+        "required": [
+          "search"
+        ],
+        "title": "PrincipalSearch",
+        "type": "object"
+      },
+      "PrincipalSearchPage": {
+        "description": "A page of the principals found, the one whose key the search spelled exactly first, and the token that resumes\nafter it (absent at the end).",
+        "properties": {
+          "page_token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Token"
+          },
+          "principals": {
+            "items": {
+              "$ref": "#/components/schemas/PrincipalProfile"
+            },
+            "title": "Principals",
+            "type": "array"
+          }
+        },
+        "required": [
+          "principals"
+        ],
+        "title": "PrincipalSearchPage",
         "type": "object"
       },
       "ProbeCheck": {
@@ -12907,6 +13090,33 @@
           "tables"
         ],
         "title": "TableSearchListing",
+        "type": "object"
+      },
+      "TableTasks": {
+        "description": "What is pending or last ran for a table: each recoverable drop under its name its caller may see, and the last\nmaintenance pass of the table its name holds now, absent when none ran or the caller may not describe it.",
+        "properties": {
+          "maintenance": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LastMaintenancePass"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "trash": {
+            "items": {
+              "$ref": "#/components/schemas/TrashEntry"
+            },
+            "title": "Trash",
+            "type": "array"
+          }
+        },
+        "required": [
+          "trash"
+        ],
+        "title": "TableTasks",
         "type": "object"
       },
       "TableVersion": {
@@ -17013,7 +17223,7 @@
     },
     "/management/v1/me": {
       "get": {
-        "description": "Describe the signed-in caller: verified claims, estate standing, and tenant memberships.\n\nAny verified token \u2192 200; anonymous \u2192 401. FGA off \u2192 ``estate_admin=true``, ``can_create_project=true`` + ``projects=[]`` (dev\nparity). With FGA on, the lookups are display-only and DEGRADE per relation on an OpenFGA\noutage/brownout \u2014 this endpoint never 5xxes over authz-lookup health, and names each lookup that did not answer in\n``unanswered``.",
+        "description": "Describe the signed-in caller: verified claims, estate standing, and tenant memberships.\n\nAny verified token \u2192 200; anonymous \u2192 401. FGA off \u2192 ``estate_admin=true``, ``can_create_project=true`` + ``projects=[]`` (dev\nparity). With FGA on, the lookups are display-only and DEGRADE per relation on an OpenFGA\noutage/brownout \u2014 this endpoint never 5xxes over authz-lookup health, and names each lookup that did not answer in\n``unanswered``.\n\nIt is the one door that writes the caller's profile, from its own verified token, which a granter finds it by\n(`POST /management/v1/principals/search`); a profile not written never fails the self-describe.",
         "operationId": "get_me_management_v1_me_get",
         "parameters": [
           {
@@ -19209,6 +19419,101 @@
         "summary": "Undrop Namespace",
         "tags": [
           "namespace-management"
+        ]
+      }
+    },
+    "/management/v1/principals/search": {
+      "post": {
+        "description": "The principals whose key, name or email holds the text searched, a page at a time, to a caller who may grant somewhere.\n\nEach name and email is what that principal's own verified token said when it last opened the console; a principal\nthat never did is found by nothing here. The page token is opaque; one this door did not give is refused 400.\n\nRaises:\n    InvalidInputError: The text searched holds a NUL, which no profile holds, or ``page_token`` is no token this door gave.\n    PermissionDeniedError: The caller may grant nowhere.",
+        "operationId": "search_principals_management_v1_principals_search_post",
+        "parameters": [
+          {
+            "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
+            "in": "query",
+            "name": "delimiter",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
+              "title": "Delimiter"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrincipalSearch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrincipalSearchPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "How many seconds to wait before retrying.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Search Principals",
+        "tags": [
+          "principals"
         ]
       }
     },
@@ -25968,7 +26273,7 @@
     },
     "/management/v1/table/{id}/tasks": {
       "get": {
-        "description": "What is queued for THIS table (#75 brings \u00a72.4). Today that is exactly one thing: a pending\ntrash expiry. It exists the moment expiry does, because an undrop deadline the owner cannot see\nis not a safety feature \u2014 the estate's task surfaces are otherwise all estate-global, so \"what is\nscheduled against my table\" was unanswerable. Reader-gated by the router alongside describe.\n\n`expires_at` is when recovery ends (ADR 0146): past it the undrop is refused, maintenance's reconcile tick revokes\nthe table's grants, and the bytes wait for the purge. `expired` says which side of it the drop is on.\n\nOne entry per dropped table that held the name and that the caller may see, each with its uuid, which an undrop\nnames when there are several ([[LH-525]]).",
+        "description": "What is pending or last ran for THIS table (#75 brings \u00a72.4): each pending trash expiry under its name, and the\nlast maintenance pass of the table the name holds now. An undrop deadline the owner cannot see is not a safety\nfeature, and a table whose maintenance keeps failing must say so to whoever reads it, since the estate's other task\nsurfaces are estate-global. Reader-gated by the router alongside describe.\n\n`expires_at` is when recovery ends (ADR 0146): past it the undrop is refused, maintenance's reconcile tick revokes\nthe table's grants, and the bytes wait for the purge. `expired` says which side of it the drop is on.\n\nOne trash entry per dropped table that held the name and that the caller may see, each with its uuid, which an\nundrop names when there are several ([[LH-525]]). ``maintenance`` is the row maintenance keeps of its last pass\n(`lakehouse.records.maintenance_outcomes`), its failure told by step, class and a fixed summary, never by the\nfailure's own message; a request naming a dropped table by ``?uuid=`` is about that one, and is answered none.",
         "operationId": "table_tasks_management_v1_table__id__tasks_get",
         "parameters": [
           {
@@ -26022,11 +26327,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/TrashEntry"
-                  },
-                  "title": "Response Table Tasks Management V1 Table  Id  Tasks Get",
-                  "type": "array"
+                  "$ref": "#/components/schemas/TableTasks"
                 }
               }
             },

@@ -3,12 +3,13 @@
 import logging
 from collections.abc import Iterable, Mapping, Sequence
 from functools import partial
+from typing import Final
 
 from fastapi.concurrency import run_in_threadpool
-from lance_namespace import InvalidInputError, PermissionDeniedError, TableAlreadyExistsError
+from lance_namespace import InvalidInputError, PermissionDeniedError, ServiceUnavailableError, TableAlreadyExistsError
 
 from catalog.api.authz.context import AuthzContext
-from catalog.api.authz.decisions import authorization, refusal_of_absent, require_any, require_rung
+from catalog.api.authz.decisions import authorization, check_recording_outage, refusal_of_absent, require_any, require_rung
 from catalog.api.authz.rungs import ACCEPT_MOVED_TABLE_RELATION, INDEX_UPDATE_RELATION, STAGED_OPERATION_RELATION, create_parent_rung, moves_namespace
 from catalog.api.dependencies import Resolver
 from catalog.core import write_judge
@@ -16,7 +17,8 @@ from catalog.services import table_claims
 from catalog.services.table_claims import ResolvedTable
 from catalog.services.tables import commits
 from lakehouse.database import Database
-from lakehouse.governed import fga_ids
+from lakehouse.governed import fga_ids, fga_reads
+from lakehouse.governed.audit import AuditAction, AuditOutcome, audit
 from lakehouse.governed.door_caller import caller_subject
 from lakehouse.storage.options import StorageOptions
 
@@ -28,6 +30,7 @@ __all__ = [
     "require_can_drop_table",
     "require_classifier_to_copy_a_label",
     "require_classifier_to_set_labels",
+    "require_may_grant_somewhere",
     "require_relation",
     "require_relation_on_a_path",
     "require_rename_destination",
@@ -37,6 +40,18 @@ __all__ = [
 
 
 log = logging.getLogger(__name__)
+
+#: Where a grant is made, as the grant doors ask it, in the order :func:`require_may_grant_somewhere` asks: a project's
+#: security work (its members door, its roles' assignees and the decision scope all ask ``security_admin``, which
+#: ``can_revoke_grant`` is and its ``admin`` implies), then the lowest rung a warehouse, a namespace and a table hands out
+#: (``can_grant_describer``: ``manage_grants``, or a ladder rung held with ``pass_grants``, which every other
+#: ``can_grant_<rung>`` there implies but the three off the ladder).
+GRANTING_RUNGS: Final = (
+    ("project", "can_revoke_grant"),
+    ("warehouse", "can_grant_describer"),
+    ("namespace", "can_grant_describer"),
+    ("table", "can_grant_describer"),
+)
 
 #: OpenFGA's 256-rune object, less the type a label value is named under.
 _MAX_LABEL_VALUE_LENGTH = 256 - len(fga_ids.addressed_object("classification", ""))
@@ -343,3 +358,40 @@ async def require_can_create_warehouse(
     if (authz := authorization(context)) is None:
         return
     await authz.require("can_create_warehouse", fga_ids.project_object(project))
+
+
+async def require_may_grant_somewhere(context: AuthzContext) -> None:
+    """Raise 403 unless the caller may grant on some object: the estate admin's ``can_administer_authz``, the raw tuple
+    door, on the root, or any of :data:`GRANTING_RUNGS` on any object of its type.
+
+    The search a granter finds a grantee with is answered to whoever could use the answer at a grant door, and to nobody
+    else, so a reader of one table learns no directory of the estate's people. A rung on some object of a type is one
+    OpenFGA ``ListObjects`` a type, asked until one answers an object; a caller who may grant nowhere is asked all of
+    them. The trail holds one ALLOW naming the rung and the object that admitted, or a DENY for each rung asked. A grant a
+    caller may make only of an off-ladder rung (``creator``, ``maintainer``, ``classifier``) it holds with
+    ``pass_grants`` and no ladder rung does not admit. A no-op with FGA off.
+
+    Raises:
+        PermissionDeniedError: The caller may grant nowhere.
+        ServiceUnavailableError: OpenFGA could not decide.
+    """
+    if (authz := authorization(context)) is None:
+        return
+    root = context.settings.fga_root_object
+    if await check_recording_outage(authz.client, user=authz.subject, relation="can_administer_authz", obj=root):
+        audit(AuditAction.AUTHZ, AuditOutcome.ALLOW, relation="can_administer_authz", subject=authz.subject, resource=root)
+        return
+    for kind, relation in GRANTING_RUNGS:
+        try:
+            granting = (await fga_reads.list_objects(authz.client, user=authz.subject, relation=relation, object_type=kind)).objects
+        except ServiceUnavailableError:
+            audit(AuditAction.AUTHZ, AuditOutcome.FAILURE, relation=relation, subject=authz.subject, resource=kind, reason="authz_unavailable")
+            raise
+        if granting:
+            audit(AuditAction.AUTHZ, AuditOutcome.ALLOW, relation=relation, subject=authz.subject, resource=min(granting))
+            return
+    audit(AuditAction.AUTHZ, AuditOutcome.DENY, relation="can_administer_authz", subject=authz.subject, resource=root)
+    for kind, relation in GRANTING_RUNGS:
+        audit(AuditAction.AUTHZ, AuditOutcome.DENY, relation=relation, subject=authz.subject, resource=kind)
+    log.info("access_denied", extra={"relation": "may_grant", "object": "any"})
+    raise PermissionDeniedError("a principal is searched for by a caller who may grant: can_administer_authz on the estate, or a grant rung on some object")
