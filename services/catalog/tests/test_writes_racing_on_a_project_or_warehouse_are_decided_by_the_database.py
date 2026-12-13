@@ -734,7 +734,7 @@ def _the_first_commit_refused(database: PostgresDatabase) -> None:
 
 
 @pytest.mark.parametrize(
-    ("door", "body", "seeds", "seed_name", "obj", "stage", "raised", "answers"),
+    ("door", "body", "seeds", "seed_name", "obj", "stage", "raised", "blocked_on", "answers"),
     [
         pytest.param(
             "/management/v1/warehouses",
@@ -744,6 +744,8 @@ def _the_first_commit_refused(database: PostgresDatabase) -> None:
             "warehouse:racing-wh",
             _nothing_staged,
             ServiceUnavailableError("the authorization store stopped answering"),
+            # The second create's claim meets the row the first's transaction wrote.
+            "transactionid",
             (503, 200),
             id="a-warehouse-whose-grant-fails",
         ),
@@ -755,6 +757,8 @@ def _the_first_commit_refused(database: PostgresDatabase) -> None:
             "project:racing",
             _nothing_staged,
             ServiceUnavailableError("the authorization store stopped answering"),
+            # The second create takes the id's lock the first holds.
+            "advisory",
             (503, 200),
             id="a-project-whose-grant-fails",
         ),
@@ -766,6 +770,8 @@ def _the_first_commit_refused(database: PostgresDatabase) -> None:
             "warehouse:racing-wh",
             _the_first_commit_refused,
             None,
+            # The second create, holding the claim it took over, takes the id's lock the first's take-back holds.
+            "advisory",
             (500, 200),
             id="a-warehouse-whose-commit-is-refused",
         ),
@@ -782,6 +788,7 @@ def test_a_failed_create_takes_back_no_grant_a_create_of_its_id_wrote_since(  # 
     obj: str,
     stage: Callable[[PostgresDatabase], None],
     raised: Exception | None,
+    blocked_on: str,
     answers: tuple[int, int],
 ) -> None:
     sent = {**body, "bucket": f"lake-{token_hex(4)}"} if "project" in body else body
@@ -791,9 +798,10 @@ def test_a_failed_create_takes_back_no_grant_a_create_of_its_id_wrote_since(  # 
         monkeypatch.setattr(request_lease, "LEASE", timedelta())
     stage(two_connections)
     seed, take_back = getattr(seeds, seed_name), object_grants.take_back_created
+    withdraw = warehouse_doors._withdraw  # noqa: SLF001 — the failed create's withdrawal the stage holds
     second: dict[str, Future[httpx2.Response]] = {}
     reached = threading.Event()
-    calls = 0
+    calls, withdrawals = 0, 0
 
     async def first_waits(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401 — the seed's own arguments and answer
         # The first create writes its grants, then waits until the second waits on its id, then fails as the case says.
@@ -808,12 +816,24 @@ def test_a_failed_create_takes_back_no_grant_a_create_of_its_id_wrote_since(  # 
         return written
 
     async def after_the_second(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401 — the take-back's own arguments
-        # Held until the second create has answered, or two seconds have passed while it cannot.
-        await asyncio.to_thread(wait, [second["create"]], 2)
+        # Held until the second create waits on what the first holds (its transaction, or the id's lock), or has answered:
+        # a take-back that let go of the id first would meet the grants the second wrote meanwhile.
+        await asyncio.to_thread(until_waiting_on_a_lock, two_connections, 1, unless=second["create"].done, event=blocked_on)
         await take_back(*args, **kwargs)
+
+    async def withdrawn_after_the_second(database: Database, warehouse_id: str, attempt: str) -> None:
+        # The first create's claim is withdrawn once the second has answered. Withdrawn between the first's rollback and
+        # the second's takeover, the second meets no row and is told to retry, which is the claim race
+        # test_a_claim_that_meets_a_row_gone_before_its_read_is_told_to_retry pins, not this one.
+        nonlocal withdrawals
+        withdrawals += 1
+        if withdrawals == 1:
+            await asyncio.to_thread(wait, [second["create"]], 60)
+        await withdraw(database, warehouse_id, attempt)
 
     monkeypatch.setattr(seeds, seed_name, first_waits)
     monkeypatch.setattr(object_grants, "take_back_created", after_the_second)
+    monkeypatch.setattr(warehouse_doors, "_withdraw", withdrawn_after_the_second)
     with ThreadPoolExecutor(max_workers=2) as pool:
         first = pool.submit(lambda: estate.client.post(door, json=sent, headers=estate.bearer(ROOT)))
         assert reached.wait(30), "the first create never wrote its grants"
