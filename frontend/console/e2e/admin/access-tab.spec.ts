@@ -206,9 +206,14 @@ test('the Access tab lists each grant once, at the level it is held, and a refus
 		'href',
 		'/projects/acme',
 	);
+	// A ServiceAccount by its own name, its key behind the copy control.
+	const account = heldBy('rask-sa-maintenance');
+	await expect(account).toContainText('maintenance');
 	await expect(
-		heldBy('kubernetes~system:serviceaccount:default:rask-sa-maintenance'),
-	).toContainText('maintenance');
+		account.getByRole('button', {
+			name: 'Copy kubernetes~system:serviceaccount:default:rask-sa-maintenance',
+		}),
+	).toBeVisible();
 	// The container edges and the model's structural tuples are no grant.
 	for (const structural of ['parent', 'child', 'admin_revision', 'namespace:5e1f0c2a']) {
 		await expect(held.getByRole('row').filter({ hasText: structural })).toHaveCount(0);
@@ -228,7 +233,7 @@ test('the Access tab lists each grant once, at the level it is held, and a refus
 	await expect(summary).toHaveAttribute('aria-expanded', 'true');
 	await expect(effective).toContainText('including access inherited');
 	await expect(effective.getByRole('row').filter({ hasText: 'can_read_data' })).toContainText(
-		'user:dex~dana',
+		'dex~dana',
 	);
 	await expect(effective.getByRole('row').filter({ hasText: 'can_write_data' })).toHaveCount(0);
 	expect(await calls(page, `/management/v1/namespace/${SUB}/access/list`)).toHaveLength(0);
@@ -289,6 +294,10 @@ test('each grant held is one row whose who, rung and place line up, at a desktop
 test('why: a role picked from the project is checked, and the graph opens one hop at a time', async ({
 	page,
 }) => {
+	// The page's clock stands still while its timers run: a read the page made is reused while it is
+	// under a second old (`#lib/reads.svelte.ts`), and the claim below is that the hop reuses the read
+	// the grants table made, not how fast this browser clicks.
+	await page.clock.setFixedTime(new Date('2026-12-01T10:00:00Z'));
 	await page.goto(`/projects/acme/tables/${TABLE}?tab=access`);
 	const grants = page.getByTestId('access-grants');
 	await grants.getByLabel('Check for').click();
@@ -366,7 +375,7 @@ test('a warehouse checks at its own door, and a refused people read leaves paste
 	await page.getByRole('option', { name: 'can_read_assignments' }).click();
 	await grants.getByRole('button', { name: 'Check', exact: true }).click();
 	await expect(grants.getByTestId('access-verdict')).toContainText(
-		'user:dex~svc cannot can_read_assignments on this warehouse.',
+		'dex~svc cannot can_read_assignments on this warehouse.',
 	);
 	expect((await calls(page, '/management/v1/warehouse/acme-wh/access/check'))[0]?.body).toEqual({
 		user: 'dex~svc',

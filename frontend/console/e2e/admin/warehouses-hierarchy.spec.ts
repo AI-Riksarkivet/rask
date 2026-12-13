@@ -115,7 +115,7 @@ test('a warehouse grant manager reviews, grants and revokes access on the wareho
 	const access = page.locator('section', { has: page.getByRole('heading', { name: 'Access' }) });
 	await access.getByRole('button', { name: /^Who can do each action/ }).click();
 	await expect(access.getByRole('row').filter({ hasText: 'can_read_assignments' })).toContainText(
-		'user:alice',
+		'alice',
 	);
 
 	await access.getByLabel('Grant to: principal id').fill('dex~svc');

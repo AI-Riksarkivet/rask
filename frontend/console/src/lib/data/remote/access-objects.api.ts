@@ -19,6 +19,10 @@ import {
 } from '../namespace';
 
 import { catalogJSON, parsed } from '#lib/doors.ts';
+import type { components } from '#lib/api/generated/catalog.ts';
+import { mirrors } from '#lib/api/mirrors.ts';
+import { principalKey } from '#lib/access/principal.ts';
+import { principalWords } from '#lib/remote/principal-names.svelte.ts';
 // Transport: the console's catalog door, `#lib/doors`.
 // PER-OBJECT access (a table, a namespace, a warehouse or a project), declared with `query`/`command`
 // and answering the shared `ApiResult` union. This is the OBJECT-scoped surface the catalog mounts under
@@ -100,6 +104,37 @@ export const fetchMyPermissions = query(
 		),
 );
 
+/** The kinds with `access/declared`: what git declares there (ADR 0235 §8). */
+const DECLARED_KINDS = [
+	'namespace',
+	'warehouse',
+	'project',
+] as const satisfies readonly GrantKind[];
+
+const DeclaredSchema = mirrors<components['schemas']['DeclaredGrantList']>()(
+	v.object({
+		grants: v.array(v.object({ grantee: v.string(), relation: v.string() })),
+	}),
+);
+
+/** A rung git declares on an object: its grantee as a grant door takes it, and the rung. */
+export type DeclaredGrant = v.InferOutput<typeof DeclaredSchema>['grants'][number];
+
+/** The rungs the declaring identity granted on a namespace, warehouse or project and has not let go,
+ *  read by that identity and by whoever may read the object's assignments; anyone else is refused, and
+ *  then the page cannot tell a declared grant from another. */
+export const fetchDeclaredGrants = query(
+	v.object({ kind: v.picklist(DECLARED_KINDS), id: v.string() }),
+	async ({ kind, id }): Promise<ApiResult<DeclaredGrant[]>> => {
+		const result = parsed(await catalogJSON(accessPath(kind, id, 'declared')), DeclaredSchema);
+		return result.ok ? { ok: true, data: result.data.grants } : result;
+	},
+);
+
+/** Whether a level of the access chain has `access/declared`. */
+export const hasDeclaredGrants = (kind: GrantKind): kind is (typeof DECLARED_KINDS)[number] =>
+	(DECLARED_KINDS as readonly GrantKind[]).includes(kind);
+
 /** #51 access review, kind-generalized: who holds which can_* action on the object. Gated by the
  *  catalog on the kind's review rung (`can_review_access` on a table or namespace, `can_read_assignments`
  *  on a warehouse or project). POST because the catalog's lance-namespace-style surface is POST-shaped;
@@ -138,7 +173,10 @@ export const fetchAccessGraph = query(
  *  active review + graph refresh in the SAME flight, so a surface that issued a grant never renders
  *  an ACL it just changed. */
 export const grantAccess = command(
-	({ kind, id, user, relation }) => `Grant ${relation} on ${kind} ${id} to ${user}`,
+	({ kind, id, user, relation }) => ({
+		text: `Grant ${relation} on ${kind} ${id} to ${principalWords(principalKey(user))}`,
+		principals: [principalKey(user)],
+	}),
 	GrantSubjectSchema,
 	async ({ kind, id, user, relation }): Promise<ApiResult<AccessGrant>> => {
 		const result = parsed(
@@ -159,7 +197,10 @@ export const grantAccess = command(
 /** #72 revoke a base rung from a subject on the object — the write counterpart of the grant, same
  *  gate, same single-flight refresh. */
 export const revokeAccess = command(
-	({ kind, id, user, relation }) => `Revoke ${relation} on ${kind} ${id} from ${user}`,
+	({ kind, id, user, relation }) => ({
+		text: `Revoke ${relation} on ${kind} ${id} from ${principalWords(principalKey(user))}`,
+		principals: [principalKey(user)],
+	}),
 	GrantSubjectSchema,
 	async ({ kind, id, user, relation }): Promise<ApiResult<AccessGrant>> => {
 		const result = parsed(

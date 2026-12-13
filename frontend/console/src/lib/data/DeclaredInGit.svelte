@@ -8,6 +8,11 @@
 		return record?.managed_by === 'git';
 	}
 
+	/** Why a member, role or grant git declares offers no write here: the declaring identity alone
+	 *  changes it, from the declaration in git. */
+	export const DECLARED_GRANT_REASON =
+		'It is changed in git, by its lakehouse resource; no write is offered here.';
+
 	/** Why a control on a git-declared object is disabled, in the words a disabled control carries. */
 	export const DECLARED_IN_GIT_REASON =
 		'Its lifecycle is changed in git, by its lakehouse resource; the catalog refuses it here.';
@@ -18,9 +23,9 @@
 	// as its description, so the reason reaches a keyboard and a screen reader, not only a hover.
 	import { Badge } from '@riksarkivet/ui/badge';
 
-	let { id }: { id?: string } = $props();
+	let { id, reason = DECLARED_IN_GIT_REASON }: { id?: string; reason?: string } = $props();
 </script>
 
-<Badge variant="outline" {id} title={`Declared in git. ${DECLARED_IN_GIT_REASON}`}
-	>Declared in git<span class="sr-only">. {DECLARED_IN_GIT_REASON}</span></Badge
+<Badge variant="outline" {id} title={`Declared in git. ${reason}`}
+	>Declared in git<span class="sr-only">. {reason}</span></Badge
 >

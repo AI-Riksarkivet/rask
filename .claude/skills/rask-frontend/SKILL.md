@@ -53,6 +53,7 @@ modules are fine, and the data layer is `reads.svelte.ts`. `tsconfig.json` exten
 | `/` | no page of its own for most readers (`+page.svelte`, ADR 0236): once every listing answered, the reader's one project, the picker (`/projects`) when they reach several or may create one, and otherwise "No project yet" with their principal key to copy; a pending state while the listings are out, and which listing failed and why, with a retry, when one did not |
 | `/projects` | the project picker (the gallery: the reachable projects, create gated on `can_create_project`, delete), opened by every reader from the switcher's "All projects"; it has no sidebar row |
 | `/projects/[project]` | the project's Overview: its search, admins, hierarchy, labels, latest commits, policies and lifecycle, and its warehouses, namespaces and tables as tabs (`?tab=warehouses\|namespaces\|tables`), each a list of the project's own with its writes |
+| `/projects/[project]/{members,roles}` | the project's members (`#lib/people/ProjectMembers.svelte`: add, change rung, remove through the members door) and roles (`ProjectRoles.svelte`: create, assignees, delete through the role doors), each write gated on the batch self-view |
 | `/projects/[project]/{access,activity}` | the project's grants (`GrantsPanel kind="project"`), and its commits with, for an estate admin, its governance changes |
 | `/projects/[project]/{warehouses/[warehouse],namespaces/[namespace],tables/[table]}` | a catalog object's page under its project (`#lib/pages/WarehousePage.svelte`, `NamespacePage.svelte`, `#lib/data/TableDetail.svelte`) |
 | `/estate/{warehouses/[warehouse],namespaces/[namespace],tables/[table]}` | the same pages for what lies in the estate's own warehouse, which no project owns; no client guard (the catalog authorizes each read: a reader granted an object there opens it, one it refuses gets "No <kind> <name> that you can see"); only the sidebar's row for the warehouse is an estate admin's |
@@ -131,7 +132,7 @@ over `access/graph`), read one hop at a time: each container's grants and each r
 refused listing says so instead. The principal is picked, never typed as a tuple (`#lib/access/principal-picker`): the
 project's roles and members as the catalog names them (`#lib/remote/people.api.ts`), plus "Paste an id…" for anyone
 else; a refused members or roles read leaves paste with one line saying why. The grant form (`#lib/access/grant-form`)
-uses the same picker, gated on `my-permissions` as before. A warehouse's page lists its trash (`WarehouseTrash.svelte`, `GET /management/v1/warehouses/{id}/trash`, every page): each dropped table and namespace by its path, when it was dropped and its deadline, and an Undrop for each entry the catalog does not mark `expired`, sent to that kind's undrop door with the entry's `?uuid=`; nothing there ends a record or releases bytes. A table's Overview shows its data contract
+uses the same picker and renders only what the object's `my-permissions` allows: the rungs the reader may grant (every rung when they may revoke), Grant and Revoke only where allowed, and, where nothing is, one line saying they cannot change access there. A warehouse's page lists its trash (`WarehouseTrash.svelte`, `GET /management/v1/warehouses/{id}/trash`, every page): each dropped table and namespace by its path, when it was dropped and its deadline, and an Undrop for each entry the catalog does not mark `expired`, sent to that kind's undrop door with the entry's `?uuid=`; nothing there ends a record or releases bytes. A table's Overview shows its data contract
 (`#lib/data/TableContract.svelte`, ADR 0212), read from `POST /management/v1/table/{id}/contract/describe`
 (`fetchTableContract`, `#lib/data/contract.ts`): the ODCS document's id, version and status, who set it and when, and its
 columns (a nested one by its dotted path, its physical type, required, primary key), or one line saying the table holds
@@ -174,7 +175,7 @@ shown, with a retry, never read as empty. Which project is open is the URL alone
 cookie or storage. `consoleSidebar(me, project, …)` in `#lib/nav.ts` builds the rows: with a project open, its Overview,
 Warehouses (a tree the app draws through a row's `render` snippet, `#lib/sidebar/ProjectTree.svelte`: the project's
 warehouses from its record, each opening into its namespaces and a namespace into its own namespaces and tables, one
-listing read per expand and none before, a level holding the page on screen opened by itself), Access and Activity;
+listing read per expand and none before, a level holding the page on screen opened by itself), Members, Roles, Access and Activity;
 then an Estate group (Users & roles, Events, and a row for each warehouse the root listing names
 and the registry does not, the estate's own, `/estate/warehouses/<id>`); and Workbench pinned at the foot. Each tree
 level is one row of the shell's list (`Sidebar.MenuItem` holds the `Collapsible`), so every child of a `ul` is an
@@ -352,11 +353,26 @@ from or sent to a service. The bell and its panel are `#lib/shell/activity-cente
 callbacks (the shell imports none of the console's data): the badge counts entries since the panel was last opened, and
 the panel lists newest first, grouped by day, and can clear the log.
 
-**A principal is shown by its full id, with a copy control** (`#lib/access/identity`'s `Subject`): the console has no
-directory to resolve an id against, so the id is what a person reads and pastes into a grant. A stored subject is
-shown as its principal key (`#lib/access/principal.ts`'s `principalKey`: `user:` dropped and the id percent-decoded, a
-userset as written), the form every access door takes back; a list that scans by row (the events feed) passes
-`truncate`, one line cut with an ellipsis, the whole key its title and what the copy control writes. **A moment prints as
+**A principal is shown by its name, with its key behind a copy control** (`#lib/access/identity`'s `Subject`, used
+wherever the console shows one, the bell included through the feed's `principal` snippet). A stored subject is first
+read as its principal key (`#lib/access/principal.ts`'s `principalKey`: `user:` dropped and the id percent-decoded, a
+userset as written), the form every access door takes back and what the copy control writes. A machine's name is read off
+its key with no lookup (`kubernetes~system:serviceaccount:<ns>:<name>` is `<name>`, `<idp>-client~<client>` is
+`<client>`; `#lib/access/principal-names.ts`); a person's is what the catalog's `POST /management/v1/principals/names`
+answers the reader, every key a page renders batched into calls of at most 100, each key asked once and held for the
+page's life (`#lib/remote/principal-names.svelte.ts`); a `null` name, a failed call and anything that is no key show the
+key. A name authorizes nothing. A list that scans by row (the events feed) passes `truncate`, one line cut with an
+ellipsis, the whole key in its title.
+
+**A write control renders only where the reader may make it** (FE-025). A page asks the batch self-view
+(`POST /management/v1/access/my-permissions`, at most 1000 pairs and 100 names a call, `#lib/access/my-permissions.ts`'s
+`planCalls`) for the (relation, object) pairs its visible rows offer, from an effect (`judge`), and renders a control only
+on `gateOf(...).state === 'allowed'` (`#lib/remote/my-permissions.svelte.ts`, held for the page's life, each pair asked
+once). An unanswered verdict renders no control, and `#lib/people/WriteGateNote.svelte` says why. The Members and Roles
+pages, the namespace list's drop and its New namespace (the warehouses' `can_create_namespace`, in the rows' batch), and the table's danger zone are judged this way; a member, role or grant git declares
+(`managed_by: git`, or listed by an object's `access/declared`) is marked with `DeclaredInGit` and offers no write.
+
+**A moment prints as
 `YYYY-MM-DD HH:mm:ss UTC+01:00`** (`@riksarkivet/ui/utils`' `formatZoned`) on every list of them, the bell and the events feed
 included.
 

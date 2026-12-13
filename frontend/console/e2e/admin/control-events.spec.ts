@@ -52,10 +52,13 @@ test('renders recent control-plane events on load', async ({ page }) => {
 	await expect(page.getByText('warehouse:acme')).toBeVisible();
 	const grant = page.locator('li', { hasText: 'grant revoked' });
 	await expect(grant).not.toContainText('8078bcbc');
-	// Each principal by the key the access doors take back, with its copy control.
-	await expect(grant).toContainText(
-		'reader from kubernetes~system:serviceaccount:default:rask-sa-maintenance',
-	);
+	// Each principal by its name (a ServiceAccount's own), with its key behind the copy control.
+	await expect(grant).toContainText('reader from rask-sa-maintenance');
+	await expect(
+		grant.getByRole('button', {
+			name: 'Copy kubernetes~system:serviceaccount:default:rask-sa-maintenance',
+		}),
+	).toBeVisible();
 	await expect(grant).not.toContainText('user:');
 	const actor = grant.locator('.by [data-slot="subject"]');
 	await expect(actor).toContainText('dex~08a8684b-db88-4b73-90a9-3cd1661f5466');

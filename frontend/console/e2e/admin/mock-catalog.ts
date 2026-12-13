@@ -76,6 +76,13 @@ const callsOf = (bearer: string): Body[] => {
 	return list;
 };
 
+/** The principals' names each bearer's catalog keeps (`__mock/names`), answered at the names door. */
+type Name = { display_name: string | null; email: string | null };
+const namesByBearer = new Map<string, Map<string, Name>>();
+/** The actions each bearer's batch self-view answers `false` (`__mock/permissions`): by relation, or by
+ *  `<kind> <id> <relation>`. Absent, an admin's bearer is allowed every action and a member's none. */
+const deniedByBearer = new Map<string, Set<string>>();
+
 const json = (data: unknown, status = 200): Response =>
 	new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
 
@@ -150,6 +157,84 @@ Bun.serve({
 					? json(h.body ?? {}, h.status)
 					: json(hit);
 			}
+		}
+
+		// The names door: each key in the order asked, named where this bearer's directory names it and
+		// `null` otherwise, as the catalog answers a key whose name is not the caller's to see.
+		if (url.pathname === '/management/v1/principals/names' && req.method === 'POST') {
+			const body = (await req.json().catch(() => null)) as { keys?: unknown } | null;
+			callsOf(bearer).push({ method: req.method, path: url.pathname, body });
+			const keys = Array.isArray(body?.keys) ? body.keys.map(String) : [];
+			if (keys.length > 100) return json({ detail: 'at most 100 keys' }, 400);
+			const directory = namesByBearer.get(bearer) ?? new Map<string, Name>();
+			return json({
+				names: keys.map((key) => ({
+					key,
+					display_name: directory.get(key)?.display_name ?? null,
+					email: directory.get(key)?.email ?? null,
+				})),
+				complete: true,
+			});
+		}
+		// The batch self-view: every action asked, allowed for an admin's bearer and refused for a
+		// member's, less what the spec denied; more than 1000 pairs is refused as the catalog refuses it.
+		if (url.pathname === '/management/v1/access/my-permissions' && req.method === 'POST') {
+			const body = (await req.json().catch(() => null)) as {
+				items?: { kind: string; id: string; relations?: string[] }[];
+			} | null;
+			callsOf(bearer).push({ method: req.method, path: url.pathname, body });
+			const items = body?.items ?? [];
+			const pairs = items.reduce((n, item) => n + (item.relations?.length ?? 0) + 1, 0);
+			if (pairs > 1000) return json({ detail: 'more than 1000 checks' }, 400);
+			const denied = deniedByBearer.get(bearer) ?? new Set<string>();
+			const admin = bearer.startsWith(TOKEN.admin);
+			return json({
+				results: items.map(({ kind, id, relations = [] }) => ({
+					kind,
+					id,
+					permissions: Object.fromEntries(
+						relations.map((r) => [r, admin && !denied.has(r) && !denied.has(`${kind} ${id} ${r}`)]),
+					),
+				})),
+			});
+		}
+
+		// One object's self-view: the grant and revoke actions the access form renders from, every one
+		// allowed for an admin's bearer and refused for a member's, less what the spec denied. A spec that
+		// means other verdicts seeds the door.
+		const own =
+			/^\/management\/v1\/(table|namespace|warehouse|projects)\/([^/]+)\/access\/my-permissions$/.exec(
+				url.pathname,
+			);
+		if (own && req.method === 'POST') {
+			const kind = own[1] === 'projects' ? 'project' : (own[1] ?? '');
+			const id = decodeURIComponent(own[2] ?? '');
+			const denied = deniedByBearer.get(bearer) ?? new Set<string>();
+			const admin = bearer.startsWith(TOKEN.admin);
+			const relations = [
+				'can_get_metadata',
+				'can_revoke_grant',
+				...[
+					'owner',
+					'modifier',
+					'writer',
+					'reader',
+					'describer',
+					'creator',
+					'maintainer',
+					'classifier',
+					'decider',
+					'manage_grants',
+					'pass_grants',
+				].map((r) => `can_grant_${r}`),
+			];
+			return json({
+				object: `${kind}:${id}`,
+				subject: 'user:e2e',
+				permissions: Object.fromEntries(
+					relations.map((r) => [r, admin && !denied.has(r) && !denied.has(`${kind} ${id} ${r}`)]),
+				),
+			});
 		}
 
 		// The label doors, in memory per bearer (`../mock-labels.ts`); a seed for the same path wins.
@@ -256,6 +341,16 @@ Bun.serve({
 			const seeded = seededOf(body.bearer);
 			for (const [key, value] of Object.entries(body.routes)) seeded.set(key, value);
 			return json({ ok: true, seeded: seeded.size });
+		}
+		if (url.pathname === '/__mock/names' && req.method === 'POST') {
+			const body = (await req.json()) as { bearer: string; names: Record<string, Name> };
+			namesByBearer.set(body.bearer, new Map(Object.entries(body.names)));
+			return json({ ok: true });
+		}
+		if (url.pathname === '/__mock/permissions' && req.method === 'POST') {
+			const body = (await req.json()) as { bearer: string; deny: string[] };
+			deniedByBearer.set(body.bearer, new Set(body.deny));
+			return json({ ok: true });
 		}
 		if (url.pathname === '/__mock/calls' && req.method === 'GET') {
 			return json({ calls: callsOf(bearer) });

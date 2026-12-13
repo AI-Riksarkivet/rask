@@ -15,7 +15,9 @@
 	import {
 		fetchAccess,
 		fetchAccessGraph,
+		fetchDeclaredGrants,
 		fetchMyPermissions,
+		hasDeclaredGrants,
 		grantAccess,
 		revokeAccess,
 	} from '#lib/data/remote/access-objects.api.ts';
@@ -26,6 +28,7 @@
 	import WhyAccess from './why-access.svelte';
 	import * as Collapsible from '@riksarkivet/ui/collapsible';
 	import { ChevronRight } from '@lucide/svelte';
+	import DeclaredInGit, { DECLARED_GRANT_REASON } from '#lib/data/DeclaredInGit.svelte';
 
 	let { kind, id }: { kind: GrantKind; id: string } = $props();
 
@@ -51,9 +54,15 @@
 		const answer = rolesRead?.current;
 		return new Map(answer?.ok ? answer.data.map((r) => [r.id, r.name]) : []);
 	});
-	// The caller's own verdicts gate Grant and Revoke; an unanswered read leaves them live.
+	// The caller's own verdicts decide which of Grant and Revoke render; a read still out or refused
+	// renders neither, and a refused one says why.
 	const permsRead = $derived(fetchMyPermissions({ kind, id }));
 	const permissions = $derived(permsRead.current?.ok ? permsRead.current.data.permissions : null);
+	const permissionsUnread = $derived(
+		permsRead.current && !permsRead.current.ok
+			? refusalReason(permsRead.current.status, permsRead.current.detail)
+			: null,
+	);
 
 	/** The container edges a graph answers beside its grants: the object's own `parent` or `project`. */
 	const CONTAINER: readonly string[] = ['parent', 'project'];
@@ -63,6 +72,34 @@
 	function isGrantee(source: string): boolean {
 		return source.startsWith('user:') || source.includes('#');
 	}
+	// What git declares at each level that has `access/declared`: such a grant is shown as git's, and the
+	// form offers no revoke of it. A level whose declaration is not the reader's to read marks nothing.
+	const declaredReads = $derived(
+		levels.flatMap((level) =>
+			hasDeclaredGrants(level.kind)
+				? [{ level, read: fetchDeclaredGrants({ kind: level.kind, id: level.id }) }]
+				: [],
+		),
+	);
+	const declaredKey = (level: Level, subject: string, rung: string): string =>
+		`${level.kind}:${level.id} ${principalKey(subject)} ${rung}`;
+	const declared = $derived(
+		new Set(
+			declaredReads.flatMap(({ level, read }) => {
+				const answer = read.current;
+				return answer?.ok ? answer.data.map((g) => declaredKey(level, g.grantee, g.relation)) : [];
+			}),
+		),
+	);
+	/** The rungs git declares on this object itself, by subject key and rung, for the form. */
+	const declaredHere = $derived(
+		new Set(
+			[...declared]
+				.filter((k) => k.startsWith(`${kind}:${id} `))
+				.map((k) => k.slice(`${kind}:${id} `.length)),
+		),
+	);
+
 	type Row = { level: Level; own: boolean; subject: string; rung: string };
 	const rows = $derived(
 		graphs.flatMap(({ level, read }, i): Row[] => {
@@ -160,7 +197,12 @@
 					{#each rows as row (`${row.level.kind}:${row.level.id}:${row.subject}:${row.rung}`)}
 						<tr>
 							<td><div class="whos">{@render who(row.subject)}</div></td>
-							<td class="mono rel">{row.rung}</td>
+							<td class="mono rel">
+								{row.rung}
+								{#if declared.has(declaredKey(row.level, row.subject, row.rung))}
+									<DeclaredInGit reason={DECLARED_GRANT_REASON} />
+								{/if}
+							</td>
 							<td class="held">
 								{#if row.own}
 									this {kind}
@@ -248,7 +290,9 @@
 			{project}
 			bind:subject
 			{permissions}
+			{permissionsUnread}
 			knownSubjects={rows.map((r) => r.subject)}
+			declared={declaredHere}
 			grant={(user, relation) => grantAccess({ kind, id, user, relation })}
 			revoke={(user, relation) => revokeAccess({ kind, id, user, relation })}
 		/>

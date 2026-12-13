@@ -464,9 +464,9 @@ test('a time-boxed grant sends its condition to the store, and says its window w
 	expect(Date.parse(ctx.grant_time ?? '')).not.toBeNaN();
 	expect('current_time' in ctx).toBe(false);
 
-	await expect(page.locator('li', { hasText: 'user:temp' })).toContainText(
-		'Time-boxed for 1h, until 2026-11-11 20:30:26 UTC',
-	);
+	await expect(
+		page.locator('li', { has: page.locator('[data-slot="subject"][data-key="temp"]') }),
+	).toContainText('Time-boxed for 1h, until 2026-11-11 20:30:26 UTC');
 	// The bell names the window too.
 	await page.getByRole('button', { name: /^Activity/ }).click();
 	await expect(page.locator('[data-slot="activity-entry"]').first()).toContainText(

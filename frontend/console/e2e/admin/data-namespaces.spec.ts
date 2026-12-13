@@ -223,6 +223,38 @@ test('cancelling the confirm never posts the drop', async ({ page }) => {
 	await expect(nsLink(page, 'acme-wh$gold')).toBeVisible();
 });
 
+test('a row offers its drop, and the header New namespace, only where the reader may, the page judged in one batch', async ({
+	page,
+}) => {
+	await page.request.post(`${MOCK_CATALOG}/__mock/permissions`, {
+		data: {
+			bearer: token,
+			deny: ['namespace acme-wh$bronze can_delete', 'warehouse acme-wh can_create_namespace'],
+		},
+	});
+	await page.goto('/projects/acme?tab=namespaces');
+	const bronze = page.locator('tr', { has: nsLink(page, 'acme-wh$bronze') });
+	const gold = page.locator('tr', { has: nsLink(page, 'acme-wh$gold') });
+	await expect(gold.getByRole('button', { name: 'Drop namespace acme-wh$gold' })).toBeVisible();
+	await expect(bronze).toBeVisible();
+	await expect(bronze.getByRole('button', { name: /^Drop namespace/ })).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'New namespace' })).toHaveCount(0);
+	const judged = (await calls(page)).filter(
+		(c) => c.path === '/management/v1/access/my-permissions',
+	);
+	expect(judged).toHaveLength(1);
+	expect(judged[0]?.body).toEqual({
+		items: [
+			{ kind: 'warehouse', id: 'acme-wh', relations: ['can_create_namespace'] },
+			...['acme-wh$bronze', 'acme-wh$gold', 'acme-wh$silver'].map((id) => ({
+				kind: 'namespace',
+				id,
+				relations: ['can_delete'],
+			})),
+		],
+	});
+});
+
 test('a 403 drop surfaces the forbidden state and keeps the namespace listed', async ({ page }) => {
 	// Deny the drop like the catalog's FGA gate (the modifier rung's can_delete) does for a non-owner.
 	await seed(page, {

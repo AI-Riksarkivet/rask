@@ -298,7 +298,7 @@ test('a project admin reviews, grants and revokes access on the project’s Acce
 	const access = page.locator('#main-content');
 	await access.getByRole('button', { name: /^Who can do each action/ }).click();
 	await expect(access.getByRole('row').filter({ hasText: 'can_read_assignments' })).toContainText(
-		'user:e2e',
+		'e2e',
 	);
 
 	await access.getByLabel('Grant to: principal id').fill('dex~bob');

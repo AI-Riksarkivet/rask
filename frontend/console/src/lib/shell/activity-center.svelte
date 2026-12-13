@@ -42,6 +42,7 @@
 </script>
 
 <script lang="ts">
+	import type { Snippet } from 'svelte';
 	import { Bell, CircleCheck, CircleX } from '@lucide/svelte';
 	import { Button } from '@riksarkivet/ui/button';
 	import * as Popover from '@riksarkivet/ui/popover';
@@ -56,6 +57,7 @@
 		unread,
 		onopen,
 		onclear,
+		principal,
 		clock = Date.now,
 		class: className,
 	}: {
@@ -65,6 +67,9 @@
 		unread: number;
 		onopen?: () => void;
 		onclear?: () => void;
+		/** How a principal an entry names is drawn (the app's: its name with its key to copy); without it
+		 *  the key is printed. */
+		principal?: Snippet<[string]>;
 		/** Injectable clock for the day headings, read each time the panel opens. */
 		clock?: () => number;
 		class?: string;
@@ -151,6 +156,15 @@
 									{/if}
 									<div class="min-w-0 flex-1">
 										<p class="text-sm font-medium break-words">{entry.label}</p>
+										{#if entry.principals?.length}
+											<p class="flex flex-wrap gap-1 text-xs" data-slot="activity-principals">
+												{#each entry.principals as key (key)}
+													{#if principal}{@render principal(key)}{:else}<span class="font-mono"
+															>{key}</span
+														>{/if}
+												{/each}
+											</p>
+										{/if}
 										<time
 											class="text-muted-foreground block text-xs tabular-nums"
 											datetime={new Date(entry.at).toISOString()}

@@ -340,7 +340,7 @@ test('a version’s run names its author, job, run and the inputs it read; a ver
 	await page.getByRole('button', { name: 'details for v4', exact: true }).click();
 	await expect(page).toHaveURL(/[?&]version=4/);
 	const run = page.getByTestId('commit-panel').getByTestId('version-run');
-	await expect(run).toContainText('user:alice@example.org');
+	await expect(run).toContainText('alice@example.org');
 	await expect(run).toContainText('pipelines / clean-orders');
 	await expect(run).toContainText('0198c3a1-run');
 	const source = run.getByRole('link', { name: 'db1 › src' });

@@ -117,9 +117,10 @@ test('revoke hits the revoke endpoint', async ({ page }) => {
 	expect(await callTo(page, `/management/v1/table/${TABLE}/access/grant`)).toBeUndefined();
 });
 
-const BOB = 'user:dex~1b6e2f5a-7c4d-4e9b-9f1a-2d3c4b5a6e7f';
+const BOB_KEY = 'dex~1b6e2f5a-7c4d-4e9b-9f1a-2d3c4b5a6e7f';
+const BOB = `user:${BOB_KEY}`;
 
-test('a principal is shown by its full id, and its copy control puts the id on the clipboard', async ({
+test('a principal is shown by the name the catalog keeps, and its copy control puts its key on the clipboard', async ({
 	context,
 	page,
 }) => {
@@ -127,15 +128,23 @@ test('a principal is shown by its full id, and its copy control puts the id on t
 	await seed(page, {
 		[`POST /management/v1/table/${TABLE}/access/list`]: {
 			object: 'table:db1$t',
-			grants: [{ relation: 'can_read_data', users: [BOB] }],
+			grants: [{ relation: 'can_read_data', users: [BOB, 'user:alice'] }],
 		},
+	});
+	await page.request.post(`${MOCK_CATALOG}/__mock/names`, {
+		data: { bearer: token, names: { [BOB_KEY]: { display_name: 'Bob Berg', email: 'bob@x.se' } } },
 	});
 	await page.goto('/projects/acme/tables/db1%24t');
 	await page.getByRole('tab', { name: 'access' }).click();
 	await page.getByRole('button', { name: /^Who can do each action/ }).click();
 	const holders = page.getByRole('row', { name: /can_read_data/ });
-	await expect(holders).toContainText(BOB);
-	await holders.getByRole('button', { name: `Copy ${BOB}` }).click();
-	await expect(holders.getByRole('button', { name: `Copied ${BOB}` })).toBeVisible();
-	expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(BOB);
+	await expect(holders).toContainText('Bob Berg');
+	await expect(holders).not.toContainText(BOB_KEY);
+	// A subject that is no principal key is shown as it is, and asked of nobody.
+	await expect(holders).toContainText('alice');
+	await holders.getByRole('button', { name: `Copy ${BOB_KEY}` }).click();
+	await expect(holders.getByRole('button', { name: `Copied ${BOB_KEY}` })).toBeVisible();
+	expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(BOB_KEY);
+	const asked = (await calls(page)).filter((c) => c.path === '/management/v1/principals/names');
+	expect(asked.map((c) => c.body)).toEqual([{ keys: [BOB_KEY] }]);
 });

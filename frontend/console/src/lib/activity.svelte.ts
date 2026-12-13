@@ -35,7 +35,13 @@ const OutcomeSchema = v.variant('ok', [
 export type ActivityOutcome = v.InferOutput<typeof OutcomeSchema>;
 
 const EntrySchema = v.intersect([
-	v.object({ id: v.string(), label: v.string(), at: v.number() }),
+	v.object({
+		id: v.string(),
+		label: v.string(),
+		at: v.number(),
+		/** The principal keys the label names, each shown by the bell with its key to copy. */
+		principals: v.optional(v.array(v.string())),
+	}),
 	OutcomeSchema,
 ]);
 export type ActivityEntry = v.InferOutput<typeof EntrySchema>;
@@ -124,10 +130,16 @@ class ActivityLog {
 		this.#revision++;
 	}
 
-	/** Record one write's outcome. */
-	record(label: string, outcome: ActivityOutcome): void {
+	/** Record one write's outcome, with the principal keys its label names. */
+	record(label: string, outcome: ActivityOutcome, principals?: readonly string[]): void {
 		const now = Date.now();
-		const entry: ActivityEntry = { id: crypto.randomUUID(), label, at: now, ...outcome };
+		const entry: ActivityEntry = {
+			id: crypto.randomUUID(),
+			label,
+			at: now,
+			...(principals?.length ? { principals: [...principals] } : {}),
+			...outcome,
+		};
 		const stored = this.#stored;
 		this.#write({ ...stored, entries: prune([entry, ...stored.entries], now) });
 	}

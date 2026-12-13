@@ -278,9 +278,12 @@ query.live = function live<A extends unknown[], T>(
 };
 
 /** What a write is called in the reader's activity log: a short phrase naming the action and its
- *  object ("Drop table bronze$events"), or a function of the caller's input that writes one. It takes
- *  the input as the caller passed it, before validation, so a write the schema refuses is named too. */
-type Label<In> = string | ((input: In) => string);
+ *  object ("Drop table bronze$events"), or a function of the caller's input that writes one, with the
+ *  principal keys the phrase names beside it when it names any (the bell shows each with its key to
+ *  copy). It takes the input as the caller passed it, before validation, so a write the schema refuses
+ *  is named too. */
+type Named = string | { text: string; principals: readonly string[] };
+type Label<In> = string | ((input: In) => Named);
 
 /** What a thrown error says, for the log: a SvelteKit HTTP error (a schema refusal is `error(400, …)`)
  *  keeps its status. */
@@ -318,17 +321,20 @@ export function command(
 ): (input?: unknown) => Promise<WriteResult> {
 	const [schema, run] = declared.length === 1 ? (['unchecked', declared[0]] as const) : declared;
 	return async (input?: unknown) => {
-		const name = typeof label === 'string' ? label : label(input);
+		const named = typeof label === 'string' ? label : label(input);
+		const [name, principals] =
+			typeof named === 'string' ? [named, undefined] : [named.text, named.principals];
 		let value: WriteResult;
 		try {
 			value = await run(await validated(schema, input));
 		} catch (err) {
-			activity.record(name, thrownFailure(err));
+			activity.record(name, thrownFailure(err), principals);
 			throw err;
 		}
 		activity.record(
 			name,
 			value.ok ? { ok: true } : { ok: false, status: value.status, detail: value.detail },
+			principals,
 		);
 		return value;
 	};

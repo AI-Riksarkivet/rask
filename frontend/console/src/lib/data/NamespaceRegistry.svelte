@@ -42,6 +42,8 @@
 	import { Button } from '@riksarkivet/ui/button';
 	import { catalogPath, pathInWarehouse } from '#lib/catalog-trail.ts';
 	import { CopyButton } from '@riksarkivet/ui/copy-button';
+	import { gateOf, judge } from '#lib/remote/my-permissions.svelte.ts';
+	import WriteGateNote from '#lib/people/WriteGateNote.svelte';
 
 	let tables = $state<string[] | null>(null);
 	// Each warehouse's own listing — the same listing a warehouse delete reads for what it still holds.
@@ -267,6 +269,27 @@
 		getFilteredRowModel: getFilteredRowModel(),
 		getPaginationRowModel: getPaginationRowModel(),
 	});
+
+	// Each row's drop renders only where the reader may delete that namespace, and New namespace only
+	// where they may create one in one of the project's warehouses (the create door asks the parent's
+	// `can_create_namespace`): the rows on screen and the warehouses are judged together, one batch
+	// self-view a page, and what was judged before is not asked again.
+	const DROP = 'can_delete';
+	const CREATE = 'can_create_namespace';
+	const shown = $derived(table.getRowModel().rows.map((r) => r.original.ns));
+	$effect(() => {
+		judge([
+			...ownWarehouses.map((id) => ({ kind: 'warehouse' as const, id, relations: [CREATE] })),
+			...shown.map((id) => ({ kind: 'namespace' as const, id, relations: [DROP] })),
+		]);
+	});
+	const createGates = $derived(ownWarehouses.map((id) => gateOf('warehouse', id, [CREATE])));
+	/** The project's warehouses the reader may create a namespace in: what the create form offers. */
+	const creatable = $derived(ownWarehouses.filter((_, i) => createGates[i]?.state === 'allowed'));
+	const writeGates = $derived([
+		...createGates,
+		...shown.map((id) => gateOf('namespace', id, [DROP])),
+	]);
 </script>
 
 {#snippet nsCell(row: Row)}
@@ -284,16 +307,16 @@
 	</Link>
 {/snippet}
 {#snippet actionsCell(row: Row)}
-	<Button
-		variant="ghost"
-		size="xs"
-		class="text-muted-foreground hover:text-destructive"
-		aria-label={`Drop namespace ${row.ns}`}
-		disabled={busy}
-		onclick={() => openDrop(row.ns)}
-	>
-		<Trash2 size={12} /> drop
-	</Button>
+	{#if gateOf('namespace', row.ns, [DROP]).state === 'allowed'}<Button
+			variant="ghost"
+			size="xs"
+			class="text-muted-foreground hover:text-destructive"
+			aria-label={`Drop namespace ${row.ns}`}
+			disabled={busy}
+			onclick={() => openDrop(row.ns)}
+		>
+			<Trash2 size={12} /> drop
+		</Button>{/if}
 {/snippet}
 
 <div class="page">
@@ -302,21 +325,23 @@
 		<span class="sub mono"
 			>the namespaces your grants allow in this project · &lt;warehouse&gt;$&lt;namespace&gt;</span
 		>
-		<Button
-			variant="outline"
-			size="sm"
-			class="ml-auto"
-			aria-expanded={creating}
-			aria-controls="create-namespace"
-			onclick={() => (creating = !creating)}
-		>
-			<Plus size={12} /> New namespace
-		</Button>
+		{#if creatable.length > 0}
+			<Button
+				variant="outline"
+				size="sm"
+				class="ml-auto"
+				aria-expanded={creating}
+				aria-controls="create-namespace"
+				onclick={() => (creating = !creating)}
+			>
+				<Plus size={12} /> New namespace
+			</Button>
+		{/if}
 	</header>
 
 	<NamespaceCreateForm
-		open={creating && !unauthorized}
-		warehouses={ownWarehouses}
+		open={creating && !unauthorized && creatable.length > 0}
+		warehouses={creatable}
 		bind:busy
 		onresult={(next) => (banner = next)}
 		onchanged={load}
@@ -366,6 +391,7 @@
 			<DataTableTextFilter bind:value={globalFilter} placeholder="Search namespaces…" />
 			<LabelFilter value={labelFilter} names={labels.names} onchange={onlabelchange} />
 		</div>
+		<WriteGateNote gates={writeGates} />
 		{#if labels.state.kind === 'ready'}
 			<LabelIndexNotice failures={labels.state.failures} filtering={labelFilter !== ''} />
 		{/if}

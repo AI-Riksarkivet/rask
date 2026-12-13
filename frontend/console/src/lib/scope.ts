@@ -24,12 +24,17 @@ export function scopeOf(params: Partial<Record<string, string>>): Scope {
 	return params['project'] ?? null;
 }
 
-/** The project's own pages: its Overview, its Access and its Activity. */
-export function projectHref(project: string, page: '' | 'access' | 'activity' = ''): string {
-	if (page === 'access') return resolve('/projects/[project]/access', { project: enc(project) });
-	if (page === 'activity')
-		return resolve('/projects/[project]/activity', { project: enc(project) });
-	return resolve('/projects/[project]', { project: enc(project) });
+/** The project's own pages: its Overview, its Members, its Roles, its Access and its Activity. */
+export function projectHref(
+	project: string,
+	page: '' | 'members' | 'roles' | 'access' | 'activity' = '',
+): string {
+	const p = { project: enc(project) };
+	if (page === 'members') return resolve('/projects/[project]/members', p);
+	if (page === 'roles') return resolve('/projects/[project]/roles', p);
+	if (page === 'access') return resolve('/projects/[project]/access', p);
+	if (page === 'activity') return resolve('/projects/[project]/activity', p);
+	return resolve('/projects/[project]', p);
 }
 
 /** A warehouse's page under `scope`. */

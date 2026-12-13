@@ -13,13 +13,18 @@
 		project: string | null;
 		/** The subject being granted to: the FGA user string the picker settled on. */
 		subject?: string;
-		/** The caller's own verdicts (`{ can_grant_reader: true, … }`). `null`/absent means UNKNOWN, which
-		 *  renders the controls live — this gate exists to explain a refusal, never to invent one from a
-		 *  read that has not landed. */
+		/** The caller's own verdicts (`{ can_grant_reader: true, … }`). A control renders only on a verdict
+		 *  that allows it: `null`/absent (the read is out, or failed) renders none. */
 		permissions?: Record<string, boolean> | null;
+		/** Why the caller's verdicts could not be read, said in place of the form; `null` while the read is
+		 *  out or once it answered. */
+		permissionsUnread?: string | null;
 		/** Subject ids this object already grants to. Used only to suppress the unresolvable advisory for
 		 *  a subject that demonstrably resolves here. */
 		knownSubjects?: Iterable<string>;
+		/** The rungs git declares on this object, each `<principal key> <rung>`: their revoke is the
+		 *  declaring identity's, so the form offers none for them. */
+		declared?: ReadonlySet<string>;
 		grant: GrantFormMutate;
 		revoke: GrantFormMutate;
 		/** Called after a SUCCESSFUL mutation, so a caller can refresh whatever it renders. */
@@ -31,18 +36,20 @@
 	// THE grant/revoke form every object's Access tab renders, so the rungs offered, the gate each
 	// button names and the subject advisory are decided once. `grant` and `revoke` arrive as props,
 	// bound to the object.
-	import { GatedAction } from '../gated-action/index.ts';
 	import { Button } from '@riksarkivet/ui/button';
 	import { PrincipalPicker } from '../principal-picker/index.ts';
 	import { Select } from '@riksarkivet/ui/select';
 	import { TriangleAlert } from '@lucide/svelte';
+	import { principalKey } from '../principal.ts';
 
 	let {
 		kind,
 		project,
 		subject = $bindable(''),
 		permissions = null,
+		permissionsUnread = null,
 		knownSubjects = [],
+		declared = new Set<string>(),
 		grant,
 		revoke,
 		onmutated,
@@ -98,24 +105,31 @@
 			DECIDER,
 		],
 	};
-	const entries = $derived(ENTRIES[kind]);
+	/** Whether the caller may grant every rung of an entry. */
+	const grantable = (e: Entry): boolean =>
+		permissions != null && e.rungs.every((r) => permissions[`can_grant_${r}`] === true);
+	// Revoke is `can_revoke_grant` (= `manage_grants` alone, deliberately stricter than granting so a
+	// delegate cannot strip the owner who delegated to them), and takes any rung.
+	const mayRevoke = $derived(permissions?.can_revoke_grant === true);
+	// The rungs offered are those the caller may do something with: every one when they may revoke,
+	// else the ones they may grant. Nothing they may not use is rendered.
+	const entries = $derived(ENTRIES[kind].filter((e) => mayRevoke || grantable(e)));
+	const anyAllowed = $derived(entries.length > 0);
 
 	let relation = $state('');
 	let busy = $state(false);
 	let result = $state<{ tone: 'ok' | 'fail'; text: string } | null>(null);
 	const selected = $derived(entries.find((e) => e.value === relation));
 
-	// #143 verdicts, per BUTTON, because the gates genuinely differ: grant is `can_grant_<rung>` for
-	// EVERY rung the entry grants, revoke is `can_revoke_grant` (= `manage_grants` alone, deliberately
-	// stricter so a delegate cannot strip the owner who delegated to them). Conflating the two is the
-	// bug the denial message carried.
-	const missing = $derived(
-		permissions == null || !selected
-			? []
-			: selected.rungs.filter((r) => permissions[`can_grant_${r}`] !== true),
+	// Grant renders while no rung is picked if some entry is grantable, and once one is picked only if
+	// that one is: a grant is `can_grant_<rung>` for EVERY rung the entry grants.
+	const mayGrant = $derived(selected ? grantable(selected) : entries.some(grantable));
+	// A rung of the pick that git declares here: no revoke is offered for it.
+	const declaredPick = $derived(
+		!!selected &&
+			subject.trim() !== '' &&
+			selected.rungs.some((r) => declared.has(`${principalKey(subject.trim())} ${r}`)),
 	);
-	const mayGrant = $derived(missing.length === 0);
-	const mayRevoke = $derived(permissions == null ? true : permissions.can_revoke_grant === true);
 
 	// A project has no owner and no grant option: its admins grant its data rungs, its security admins
 	// `decider`, and its security admins revoke (`model.fga`, type project).
@@ -129,15 +143,6 @@
 			: MANAGER_ONLY.has(r)
 				? `Granting ${r} here needs can_grant_${r} on this ${kind} — held by a grant-manager only.`
 				: `Granting ${r || 'a rung'} here needs can_grant_${r || '<rung>'} on this ${kind} — held by a grant-manager, or by someone holding ${r || 'that rung'} plus the grant option. Owning the ${kind} is not sufficient if access is centrally managed.`;
-	const gates = (rungs: readonly string[]): string =>
-		rungs.map((r) => `can_grant_${r}`).join(' and ');
-	const grantReason = $derived.by(() => {
-		if (!selected || selected.rungs.length === 1) return grantNeeds(selected?.rungs[0] ?? '');
-		const lacking = missing.length
-			? `; ${gates(missing)} ${missing.length === 1 ? 'is' : 'are'} missing`
-			: '';
-		return `Granting ${selected.name} here makes ${selected.rungs.length} grants and needs ${gates(selected.rungs)} on this ${kind}${lacking} — each held by a grant-manager, or by someone holding that rung plus the grant option. Owning the ${kind} is not sufficient if access is centrally managed.`;
-	});
 	const revokeReason = $derived(
 		kind === 'project'
 			? 'Revoking here needs can_revoke_grant on this project — held by its security admins.'
@@ -207,41 +212,48 @@
 </script>
 
 <div data-slot="grant-form" class="form">
-	<PrincipalPicker {project} label="Grant to" bind:value={subject} />
-	<Select
-		bind:value={relation}
-		ariaLabel="Grant rung"
-		placeholder="rung…"
-		options={entries.map((e) => ({ value: e.value, label: e.label }))}
-	/>
-	<!-- #143: a refused action stays VISIBLE and says why. `disabled` is conditional on the verdict
-	     because GatedAction deliberately avoids the native attribute — it would kill the tooltip and
-	     drop the control from the tab order — so a natively-disabled child defeats the mechanism.
-	     Form-validity disabling still applies in the ALLOWED case, where it is the only thing between
-	     the user and a pointless request. -->
-	<GatedAction
-		allowed={mayGrant}
-		action={`Grant ${selected?.name ?? 'a rung'}`}
-		reason={grantReason}
-	>
-		<Button
-			size="sm"
-			disabled={mayGrant && (busy || !subject.trim() || !selected)}
-			onclick={() => run(true)}
-		>
-			{busy ? '…' : 'Grant'}
-		</Button>
-	</GatedAction>
-	<GatedAction allowed={mayRevoke} action="Revoke" reason={revokeReason}>
-		<Button
-			variant="outline"
-			size="sm"
-			disabled={mayRevoke && (busy || !subject.trim() || !selected)}
-			onclick={() => run(false)}
-		>
-			Revoke
-		</Button>
-	</GatedAction>
+	{#if permissions == null}
+		{#if permissionsUnread}
+			<p class="advice" data-testid="grant-form-unread">
+				What you may change here could not be read ({permissionsUnread}), so no grant or revoke is
+				offered.
+			</p>
+		{/if}
+	{:else if !anyAllowed}
+		<p class="advice" data-testid="grant-form-none">
+			You cannot change access on this {kind}: granting and revoking here are for its grant
+			managers.
+		</p>
+	{:else}
+		<PrincipalPicker {project} label="Grant to" bind:value={subject} />
+		<Select
+			bind:value={relation}
+			ariaLabel="Grant rung"
+			placeholder="rung…"
+			options={entries.map((e) => ({ value: e.value, label: e.label }))}
+		/>
+		<!-- Each control renders only on a verdict that allows it (FE-025); what the reader may not use
+		     is not drawn. Form validity disables an allowed control until a subject and a rung are picked. -->
+		{#if mayGrant}
+			<Button size="sm" disabled={busy || !subject.trim() || !selected} onclick={() => run(true)}>
+				{busy ? '…' : 'Grant'}
+			</Button>
+		{/if}
+		{#if declaredPick}
+			<p class="advice" data-testid="revoke-declared">
+				Git declares this grant here, so its revoke is made in git, by its lakehouse resource.
+			</p>
+		{:else if mayRevoke}
+			<Button
+				variant="outline"
+				size="sm"
+				disabled={busy || !subject.trim() || !selected}
+				onclick={() => run(false)}
+			>
+				Revoke
+			</Button>
+		{/if}
+	{/if}
 	{#if looksUnresolvable}
 		<p class="advice">
 			<TriangleAlert size={12} />

@@ -16,8 +16,31 @@
 	import { deregisterTable, dropTable, renameTable } from '../remote/catalog.api';
 	import { dropRecoveryText } from '../drop-recovery';
 	import { DropRecoveryRead } from '../drop-recovery-read.svelte.ts';
+	import { parentNamespace } from '#lib/api/identifiers.ts';
+	import { gateOf, judge } from '#lib/remote/my-permissions.svelte.ts';
+	import WriteGateNote from '#lib/people/WriteGateNote.svelte';
 
 	let { table, scope }: { table: string; scope: Scope } = $props();
+
+	// Each control renders only where the reader's own verdict allows it, the table's and its
+	// namespace's asked in one batch self-view: a rename drops the table here and creates it again in
+	// the same namespace, a deregister and a drop are the table's modifier's.
+	const namespace = $derived(parentNamespace(table));
+	$effect(() => {
+		judge([
+			{ kind: 'table', id: table, relations: ['can_drop', 'can_deregister'] },
+			{ kind: 'namespace', id: namespace, relations: ['can_create_table'] },
+		]);
+	});
+	const renameGate = $derived.by(() => {
+		const own = gateOf('table', table, ['can_drop']);
+		return own.state === 'allowed' ? gateOf('namespace', namespace, ['can_create_table']) : own;
+	});
+	const deregisterGate = $derived(gateOf('table', table, ['can_deregister']));
+	const dropGate = $derived(gateOf('table', table, ['can_drop']));
+	const anyAllowed = $derived(
+		[renameGate, deregisterGate, dropGate].some((g) => g.state === 'allowed'),
+	);
 
 	let renameTableTo = $state('');
 	let dangerBusy = $state(false);
@@ -108,47 +131,61 @@
 
 <section class="dangerzone">
 	<h2>Danger zone</h2>
-	<form
-		class="row"
-		onsubmit={(e) => {
-			e.preventDefault();
-			runRenameTable();
-		}}
-	>
-		<Input
-			class="h-7 w-56 font-mono text-xs"
-			bind:value={renameTableTo}
-			placeholder="new table name"
-			aria-label="Rename table to"
-		/>
-		<Button size="sm" type="submit" disabled={dangerBusy || !renameTableTo.trim()}>Rename</Button>
-	</form>
-	<p class="mut">
-		Rename relocates the table within its namespace and navigates to the new id (owner-gated:
-		can_drop on the source + can_create_table on the destination).
-	</p>
-	<div class="row">
-		<Button
-			variant="destructive"
-			size="sm"
-			disabled={dangerBusy}
-			onclick={() => openDanger('deregister')}
+	<WriteGateNote gates={[renameGate, deregisterGate, dropGate]} />
+	{#if renameGate.state === 'allowed'}
+		<form
+			class="row"
+			onsubmit={(e) => {
+				e.preventDefault();
+				runRenameTable();
+			}}
 		>
-			Deregister
-		</Button>
-		<Button
-			variant="destructive"
-			size="sm"
-			disabled={dangerBusy}
-			onclick={() => openDanger('drop')}
-		>
-			<Trash2 size={12} /> Drop table
-		</Button>
-	</div>
-	<p class="mut">
-		Deregister detaches the table from the catalog (data stays on storage); drop deletes it, and its
-		warehouse decides for how long it stays recoverable.
-	</p>
+			<Input
+				class="h-7 w-56 font-mono text-xs"
+				bind:value={renameTableTo}
+				placeholder="new table name"
+				aria-label="Rename table to"
+			/>
+			<Button size="sm" type="submit" disabled={dangerBusy || !renameTableTo.trim()}>Rename</Button>
+		</form>
+		<p class="mut">
+			Rename relocates the table within its namespace and navigates to the new id (owner-gated:
+			can_drop on the source + can_create_table on the destination).
+		</p>
+	{/if}
+	{#if deregisterGate.state === 'allowed' || dropGate.state === 'allowed'}
+		<div class="row">
+			{#if deregisterGate.state === 'allowed'}
+				<Button
+					variant="destructive"
+					size="sm"
+					disabled={dangerBusy}
+					onclick={() => openDanger('deregister')}
+				>
+					Deregister
+				</Button>
+			{/if}
+			{#if dropGate.state === 'allowed'}
+				<Button
+					variant="destructive"
+					size="sm"
+					disabled={dangerBusy}
+					onclick={() => openDanger('drop')}
+				>
+					<Trash2 size={12} /> Drop table
+				</Button>
+			{/if}
+		</div>
+		<p class="mut">
+			Deregister detaches the table from the catalog (data stays on storage); drop deletes it, and
+			its warehouse decides for how long it stays recoverable.
+		</p>
+	{/if}
+	{#if !anyAllowed && [renameGate, deregisterGate, dropGate].every((g) => g.state === 'refused')}
+		<p class="mut" data-testid="danger-none">
+			You may not rename, deregister or drop this table: that is its modifier's.
+		</p>
+	{/if}
 	{#if dangerError}<p class="error">{dangerError}</p>{/if}
 </section>
 

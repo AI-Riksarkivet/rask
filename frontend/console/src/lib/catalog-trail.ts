@@ -3,7 +3,7 @@
  * table, and never by the flat `$` identifier the doors take (that one is for copying, beside the name).
  *
  * The breadcrumb of every page inside a project starts at the project (ADR 0236): project › warehouse ›
- * namespace(s) › table, each a link to its own page, or project › Access. What lies in the estate's own
+ * namespace(s) › table, each a link to its own page, or project › Members (Roles, Access, Activity). What lies in the estate's own
  * warehouse starts at the Estate group instead. Every id names its whole path, so the trail is read off
  * the route alone, with no request.
  */
@@ -15,6 +15,8 @@ import { namespaceHref, projectHref, tableHref, warehouseHref, type Scope } from
 export const PROJECT_PAGE_NAMES = {
 	overview: 'Overview',
 	warehouses: 'Warehouses',
+	members: 'Members',
+	roles: 'Roles',
 	access: 'Access',
 	activity: 'Activity',
 } as const;
@@ -45,6 +47,8 @@ const OBJECT_PAGES: Readonly<Record<string, { param: string; table: boolean }>> 
 
 /** A project's own pages below its Overview, by the name the sidebar gives them. */
 const PROJECT_PAGES: Readonly<Record<string, string>> = {
+	'/projects/[project]/members': PROJECT_PAGE_NAMES.members,
+	'/projects/[project]/roles': PROJECT_PAGE_NAMES.roles,
 	'/projects/[project]/access': PROJECT_PAGE_NAMES.access,
 	'/projects/[project]/activity': PROJECT_PAGE_NAMES.activity,
 };

@@ -224,6 +224,7 @@
 						unread={activity.unread}
 						onopen={activity.onopen}
 						onclear={activity.onclear}
+						principal={activity.principal}
 					/>
 				{/if}
 				<NavbarUser {user} {authEnabled} {pathname} {onsignout} />

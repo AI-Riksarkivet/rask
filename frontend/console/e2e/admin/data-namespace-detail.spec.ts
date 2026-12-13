@@ -35,12 +35,14 @@ const ACL = {
 const MY_PERMISSIONS = {
 	object: 'namespace:gold',
 	subject: 'user:alice',
-	// `can_grant_reader`: GrantForm enables Grant per rung on the caller's own verdict.
+	// `can_grant_reader` and `can_revoke_grant`: GrantForm renders Grant per rung on the caller's own
+	// verdict, and Revoke, which takes any rung, offers every rung.
 	permissions: {
 		can_get_metadata: true,
 		can_delete: true,
 		can_update_properties: true,
 		can_grant_reader: true,
+		can_revoke_grant: true,
 	},
 };
 
@@ -247,6 +249,14 @@ test('a caller who may only SEE the namespace gets no policy actions, and is tol
 	// Forced past the pointer-events styling to prove the guard rather than the CSS.
 	await page.getByRole('button', { name: 'Edit', exact: true }).click({ force: true });
 	await expect(page.getByRole('button', { name: 'Save policy', exact: true })).toHaveCount(0);
+
+	// Its access form renders no grant or revoke it may not use, and says so in one line (FE-025).
+	await page.getByRole('tab', { name: 'access' }).click();
+	await expect(page.getByTestId('grant-form-none')).toHaveText(
+		'You cannot change access on this namespace: granting and revoking here are for its grant managers.',
+	);
+	await expect(page.getByRole('button', { name: /^(Grant|Revoke)$/ })).toHaveCount(0);
+	await expect(page.getByLabel('Grant rung')).toHaveCount(0);
 });
 
 // The GRANT AXIS. Granting used to be a side-effect of `owner`, so the picker offered four data
@@ -377,7 +387,7 @@ test('a dropped namespace shows that it was dropped, with its deadline, and read
 	await page.goto('/projects/acme/namespaces/gone');
 	const dropped = page.getByTestId('namespace-dropped');
 	await expect(dropped).toContainText('This namespace was dropped');
-	await expect(dropped).toContainText('user:dex~08a8684b-db88-4b73-90a9-3cd1661f5466');
+	await expect(dropped).toContainText('dex~08a8684b-db88-4b73-90a9-3cd1661f5466');
 	await expect(dropped).not.toContainText('older-dropper');
 	await expect(dropped).toContainText(/recoverable until \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC/);
 	await expect(page.getByText(/Denied/)).toHaveCount(0);

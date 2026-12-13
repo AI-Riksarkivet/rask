@@ -17,6 +17,7 @@
 	import { estateWarehouseIds } from '#lib/data/project-of.ts';
 	import ProjectSwitcher from '#lib/sidebar/ProjectSwitcher.svelte';
 	import ProjectTree from '#lib/sidebar/ProjectTree.svelte';
+	import { Subject } from '#lib/access/identity/index.ts';
 	import type { LayoutData } from './$types';
 
 	let { children, data }: { children: Snippet; data: LayoutData } = $props();
@@ -80,6 +81,7 @@
 		unread: activity.unread,
 		onopen: () => activity.markRead(),
 		onclear: () => activity.clear(),
+		principal: activityPrincipal,
 	});
 
 	// Animate soft navs via the View Transitions API.
@@ -105,6 +107,10 @@
 			)}
 		/>
 	{/if}
+{/snippet}
+
+{#snippet activityPrincipal(key: string)}
+	<Subject value={key} />
 {/snippet}
 
 {#snippet switcher()}

@@ -1,10 +1,12 @@
 import {
 	Activity,
 	FolderKanban,
+	IdCard,
 	House,
 	LayoutDashboard,
 	Radio,
 	ShieldCheck,
+	UserRound,
 	Users,
 	Warehouse,
 } from '@lucide/svelte';
@@ -90,7 +92,7 @@ function inEstateWarehouse(id: string): (p: string) => boolean {
 }
 
 /** The open project's rows: its Overview, its warehouses as a tree the app draws (`warehouses`), its
- *  Access and its Activity. */
+ *  Members, its Roles, its Access and its Activity. */
 function projectRows(project: string, warehouses: Snippet): PageNavLeaf[] {
 	const base = projectHref(project);
 	return [
@@ -101,6 +103,18 @@ function projectRows(project: string, warehouses: Snippet): PageNavLeaf[] {
 			match: under(`${base}/warehouses`, `${base}/namespaces`, `${base}/tables`),
 			icon: Warehouse,
 			render: warehouses,
+		},
+		{
+			title: PROJECT_PAGE_NAMES.members,
+			href: projectHref(project, 'members'),
+			match: seg(projectHref(project, 'members')),
+			icon: UserRound,
+		},
+		{
+			title: PROJECT_PAGE_NAMES.roles,
+			href: projectHref(project, 'roles'),
+			match: seg(projectHref(project, 'roles')),
+			icon: IdCard,
 		},
 		{
 			title: PROJECT_PAGE_NAMES.access,

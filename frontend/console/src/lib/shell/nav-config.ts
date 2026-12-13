@@ -8,10 +8,13 @@ export type IconComponent = typeof Database;
  *  outcome. Declared structurally, so the app's own store satisfies it without importing from here.
  *  A failure's `status` is the HTTP status the door answered (0: unreachable), or `null` when the
  *  write failed before any answer. */
-export type ActivityEntryLike = { id: string; label: string; at: number } & (
-	| { ok: true }
-	| { ok: false; status: number | null; detail: string }
-);
+export type ActivityEntryLike = {
+	id: string;
+	label: string;
+	at: number;
+	/** The principal keys the label names, each rendered by the feed's `principal` snippet. */
+	principals?: readonly string[];
+} & ({ ok: true } | { ok: false; status: number | null; detail: string });
 
 /** What the app hands the shell to light up the navbar's bell: the reader's own activity, newest
  *  first, which the app keeps. The shell never stores it; opening the panel and clearing the log come
@@ -24,6 +27,8 @@ export type ActivityFeed = {
 	onopen?: () => void;
 	/** The reader asked to clear the log. */
 	onclear?: () => void;
+	/** How the app renders a principal an entry names: its name, with its key to copy. */
+	principal?: Snippet<[string]>;
 };
 
 /** A leaf route in the sidebar. */
