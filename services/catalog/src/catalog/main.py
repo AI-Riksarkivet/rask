@@ -5,7 +5,6 @@ over a native ``lance.namespace`` backend (``DirectoryNamespace`` on the object 
 default), with the pylance data plane filling operations the backend stubs.
 """
 
-import asyncio
 import logging
 import os
 from collections.abc import AsyncGenerator
@@ -19,6 +18,7 @@ from lance_namespace import LanceNamespace, LanceNamespaceError, ServiceUnavaila
 from openfga_sdk import OpenFgaClient
 from opentelemetry import metrics
 from starlette.middleware import Middleware
+from tenacity import AsyncRetrying, RetryCallState, retry_if_exception_type, stop_never, wait_exponential
 
 from catalog.api import idempotency
 from catalog.api.commit_feed_verdicts import Verdicts
@@ -124,6 +124,34 @@ def _failure_kind(exc: Exception) -> _TryFailure:
     return "fault"
 
 
+class _FailedTries:
+    """What the estate warehouse's boot task does with each failed try before it waits for the next: count it by kind,
+    and log it, with the traceback on the first failure and on each change of type or kind, so a task held for hours
+    repeats one line a minute, not one traceback a minute."""
+
+    def __init__(self) -> None:
+        self._previous: tuple[type[BaseException], _TryFailure] | None = None
+
+    def __call__(self, retry_state: RetryCallState) -> None:
+        exc = retry_state.outcome.exception() if retry_state.outcome is not None else None
+        if not isinstance(exc, Exception):
+            return
+        kind = _failure_kind(exc)
+        _failed_tries.add(1, {"lance.catalog.kind": kind})
+        changed = (type(exc), kind) != self._previous
+        self._previous = (type(exc), kind)
+        log.warning(
+            "estate_warehouse_error",
+            extra={
+                "error": str(exc)[:_ERROR_TEXT_CHARS],
+                "error_type": type(exc).__name__,
+                "kind": kind,
+                "retry_in_seconds": retry_state.next_action.sleep if retry_state.next_action is not None else None,
+            },
+            exc_info=exc if changed else None,
+        )
+
+
 async def _ensure_estate_warehouse(app: FastAPI) -> None:
     """Keep the estate warehouse's row, retrying every failed try until it holds (ADR 0203).
 
@@ -137,32 +165,23 @@ async def _ensure_estate_warehouse(app: FastAPI) -> None:
     for kind in get_args(_TryFailure.__value__):
         # Each kind's series exists at 0 from the task's start, so the first failed try is an increase a rule reads.
         _failed_tries.add(0, {"lance.catalog.kind": kind})
-    delay = _ESTATE_RETRY_FIRST_SECONDS
-    previous: tuple[type[Exception], _TryFailure] | None = None
-    while True:
-        try:
-            # Every name served from the estate's own root begins with the estate warehouse's id ([[LH-593]]). Idempotent.
-            namespace = await run_in_threadpool(connections.connection, settings)
-            await run_in_threadpool(warehouses.ensure_catalog_row, namespace, settings.estate_warehouse)
-            return
-        # THE TASK HOLDS on every failure of converging and never ends the replica, which is Ready and serving and whose
-        # readiness does not wait on it: ending it would take away a serving replica, and for a fault every replica
-        # meets, every replica and the policy door that repairs it. What is no ``Exception`` (a request to stop, a
-        # native panic) is not caught here.
-        except Exception as exc:  # noqa: BLE001 — logged and counted, then retried
-            kind = _failure_kind(exc)
-            _failed_tries.add(1, {"lance.catalog.kind": kind})
-            # The traceback on the first failure and on each change of type or kind, so a task held for hours repeats one
-            # line a minute, not one traceback a minute.
-            changed = (type(exc), kind) != previous
-            previous = (type(exc), kind)
-            log.warning(
-                "estate_warehouse_error",
-                extra={"error": str(exc)[:_ERROR_TEXT_CHARS], "error_type": type(exc).__name__, "kind": kind, "retry_in_seconds": delay},
-                exc_info=exc if changed else None,
-            )
-        await asyncio.sleep(delay)
-        delay = min(delay * 2, _ESTATE_RETRY_MAX_SECONDS)
+
+    async def ensure() -> None:
+        # Every name served from the estate's own root begins with the estate warehouse's id ([[LH-593]]). Idempotent.
+        namespace = await run_in_threadpool(connections.connection, settings)
+        await run_in_threadpool(warehouses.ensure_catalog_row, namespace, settings.estate_warehouse)
+
+    # THE TASK HOLDS on every failure of converging and never ends the replica, which is Ready and serving and whose
+    # readiness does not wait on it: ending it would take away a serving replica, and for a fault every replica meets,
+    # every replica and the policy door that repairs it. What is no ``Exception`` (a request to stop, a native panic) is
+    # not retried, and ends the task.
+    holding = AsyncRetrying(
+        retry=retry_if_exception_type(Exception),
+        wait=wait_exponential(multiplier=_ESTATE_RETRY_FIRST_SECONDS, max=_ESTATE_RETRY_MAX_SECONDS),
+        stop=stop_never,
+        before_sleep=_FailedTries(),
+    )
+    await holding(ensure)
 
 
 async def _backfill_warehouse_grants(app: FastAPI) -> None:

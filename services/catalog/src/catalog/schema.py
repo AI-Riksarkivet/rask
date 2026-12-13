@@ -14,10 +14,12 @@ import signal
 import sys
 from collections.abc import Coroutine
 
+import psycopg
 from lance_namespace import InternalError, ServiceUnavailableError
 from sqlalchemy import exc as sa_exc
 
 from catalog.core.schema import MigrateSettings, SchemaMismatchError, SchemaSettings, migrate, wait
+from lakehouse.database import refusal
 
 
 _USAGE = "usage: python -m catalog.schema migrate|wait\n"
@@ -43,9 +45,10 @@ def main(argv: list[str]) -> int:
         sys.stderr.write(f"{refused}\n")
         return 1
     except sa_exc.DBAPIError as refused:
-        # The migration's own engine answers in SQLAlchemy's terms: the database's own words, without the statement and
-        # the parameters SQLAlchemy appends.
-        sys.stderr.write(f"the catalog's database refused: {' '.join(str(refused.orig).split())}\n")
+        # The migration's own engine answers in SQLAlchemy's terms: named as every refusal is (`lakehouse.database.refusal`),
+        # never with the statement, the parameters SQLAlchemy appends or a detail quoting what a revision bound.
+        said = refusal(refused.orig) if isinstance(refused.orig, psycopg.Error) else f"the catalog's database refused: {type(refused.orig).__name__}"
+        sys.stderr.write(f"{said}\n")
         return 1
     sys.stdout.write(f"the catalog's database schema is at revision {revision}\n")
     return 0

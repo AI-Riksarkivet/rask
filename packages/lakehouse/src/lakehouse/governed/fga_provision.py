@@ -318,14 +318,15 @@ class ModelHistory[M: (AuthorizationModel, dict[str, Any])](BaseModel):
         return self.model_copy(update={"newest": newest, "carrying": carrying})
 
 
-async def _model_history(
+async def model_history(
     client: OpenFgaClient,
     desired: Any,
     *,
     known_newest: str | None = None,
     retry: RetryPolicy = DEFAULT_RETRY,
 ) -> ModelHistory[AuthorizationModel]:
-    """The store's models read against ``desired``, paged newest first and stopped at the first match.
+    """The store's models read against ``desired``, paged newest first and stopped at the first match: the one read of a
+    store's history, which the catalog's boot, every service's resolve and the chart's model hook share.
 
     ``known_newest`` is the newest id an earlier read already scanned past: models are listed newest first
     and a new one can only be prepended, so paging stops there and a re-read costs one page. Under the
@@ -422,7 +423,7 @@ async def provision(
     async with OpenFgaClient(client_configuration(api_url, token_file=token_file, store_id=store_id)) as client:
         # A store minted moments ago holds no model, so it never pays the read, which is also what keeps
         # a first boot from depending on a model that cannot exist yet.
-        history = ModelHistory[AuthorizationModel]() if store_is_new else await _model_history(client, model, retry=retry)
+        history = ModelHistory[AuthorizationModel]() if store_is_new else await model_history(client, model, retry=retry)
         if history.carrying is not None:
             # THE STORE ALREADY HOLDS THIS IMAGE'S MODEL, so nothing is written ([[LH-201]]). Every
             # `write_authorization_model` mints an immutable version, so rewriting a held body grows the
@@ -533,7 +534,7 @@ async def _looked_up(
     if found is None:
         return _NotYet(reason=f"OpenFGA at {api_url} holds no store named {store_name!r}", known_newest=known_newest)
     async with OpenFgaClient(client_configuration(api_url, token_file=token_file, store_id=found)) as client:
-        history = await _model_history(client, model, known_newest=known_newest, retry=ONE_ATTEMPT)
+        history = await model_history(client, model, known_newest=known_newest, retry=ONE_ATTEMPT)
     if history.carrying is not None:
         return found, str(history.carrying.id)
     if history.newest is not None:
@@ -617,6 +618,7 @@ __all__ = [
     "credential_refused",
     "dispose",
     "make_client",
+    "model_history",
     "newest_store",
     "provision",
     "resolve",

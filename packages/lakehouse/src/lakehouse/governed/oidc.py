@@ -47,7 +47,7 @@ Security posture:
      holds a signing key. A fetch that fails, or brings a set with no signing key, leaves what is held as it was,
      so the last good keys keep verifying, and is answered as the provider being unavailable to the request that
      fetched and to every request that joined it.
-  3. EVERY FETCH ON A REQUEST PATH IS A FLIGHT UNDER THE PACE (`_RefreshPace.turn`): a provider while none is held,
+  3. EVERY FETCH ON A REQUEST PATH IS A FLIGHT UNDER THE PACE (`lakehouse.process.paced_refetch`): a provider while none is held,
      and the held key set again for a `kid` it lacks, each at most once per `UNKNOWN_KID_REFRESH_INTERVAL_SECONDS`
      per issuer. The only other fetch is `refresh`, at startup and every ``cache_ttl`` in the background
      (`refresh_forever`). What that costs an operator: keys already held are admitted throughout; after the IdP
@@ -72,8 +72,7 @@ import logging
 import ssl
 import threading
 import time
-from collections.abc import Callable, Generator
-from contextlib import contextmanager
+from collections.abc import Callable
 from typing import Annotated, Any, Final
 from urllib.parse import urlsplit
 
@@ -84,6 +83,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, InstanceOf, SkipVali
 
 from lakehouse.governed.projected_token import read_token_file
 from lakehouse.process.own_threads import ThreadSet
+from lakehouse.process.paced_refetch import PacedRefetch, Turn
 
 
 _DISCOVERY_SUFFIX = "/.well-known/openid-configuration"
@@ -244,96 +244,23 @@ def _signing_keys(body: bytes) -> tuple[jwt.PyJWK, ...]:
     return signing
 
 
-class _Flight:
-    """A fetch in flight on the request path: ended once its request leaves the fetch. `landed` is the provider it
-    installed, which its own request and every request that joined it are judged on; `failure` says why it failed."""
+def _fetch_failure(exc: BaseException) -> str:
+    """What every request that joined a fetch is told when the fetch raised ``exc``.
 
-    def __init__(self) -> None:
-        self._ended = threading.Event()
-        self.landed: _Provider | None = None
-        self.failure: str | None = None
-
-    def end(self, failure: str | None) -> None:
-        self.failure = failure
-        self._ended.set()
-
-    def wait(self, timeout: float) -> bool:
-        """Whether the fetch ended within ``timeout`` seconds; `landed` and `failure` are read only after it has."""
-        return self._ended.wait(timeout)
-
-
-class _Turn(BaseModel):
-    """What `_RefreshPace.turn` gives a request. An internal value, like `_Provider`."""
-
-    # `arbitrary_types_allowed` for `flight`: a `_Flight` is a live collaborator, kept as the very object others join.
-    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
-
-    #: This request fetches; the pace's interval starts now.
-    fetches: bool
-    #: The flight this request runs, or joined and saw end: the request records, or reads, what it installed.
-    flight: SkipValidation[_Flight | None] = None
-    #: Set when the request joined a fetch that failed, or that outlasted its wait: why the IdP's answer is not to be
-    #: had, which the request answers as the fetch's own request does (`ProviderUnavailableError`).
-    unavailable: str | None = None
-
-
-class _RefreshPace:
-    """Admits one fetch on the request path per `UNKNOWN_KID_REFRESH_INTERVAL_SECONDS` for one issuer: a provider that
-    nothing holds yet, or the key set again for a `kid` the held one lacks.
-
-    The pace is counted from when a fetch BEGAN, and the moment is claimed under the lock before the fetch runs, outside
-    it. A request that meets a fetch in flight joins it: it starts none, and waits for that one to end, for at most
-    `REFRESH_FLIGHT_WAIT_SECONDS`, so a key the IdP rotated in is found by every request of the burst that carried it
-    rather than by the one that happened to claim the fetch; a joiner of a fetch that failed, or that outlasted the wait,
-    is told the IdP is unavailable, as the fetch's own request is. A fetch that raises something other than
-    `ProviderUnavailableError` is a defect of this module, which classifies every provider failure, and its own request
-    answers 500 so the defect is seen; its joiners answer 503 all the same, since they never met the defect and their
-    tokens were never judged: all they know is that the keys they waited for did not arrive. A request that meets no
-    fetch in flight inside the interval fetches nothing and is judged on what is held. A fetch that fails counts like one that succeeds, since a
-    hung IdP is exactly when another attempt costs most.
-
-    Verification runs in the threadpool (every governed door's authentication is a sync dependency, and the body
-    judge hands it to `run_in_threadpool`), so the wait is a `threading.Event`, never the event loop's.
+    A `ProviderUnavailableError` in its own words. Anything else is a defect of this module, which classifies every
+    provider failure: its own request answers 500 so the defect is seen, and its joiners 503 all the same, since they
+    never met the defect and their tokens were never judged: all they know is that the keys they waited for did not
+    arrive.
     """
+    return str(exc) if isinstance(exc, ProviderUnavailableError) else "The OIDC issuer's fetch failed"
 
-    def __init__(self, clock: Callable[[], float]) -> None:
-        self._clock = clock
-        self._lock = threading.Lock()
-        self._began: float | None = None
-        self._flight: _Flight | None = None
 
-    @contextmanager
-    def turn(self) -> Generator[_Turn]:
-        """This request's turn, held for the ``with`` block. A turn that fetches ends its flight when the block is left,
-        failed if the block raised, and so wakes every request that joined it."""
-        fetching: _Flight | None = None
-        with self._lock:
-            joined = self._flight
-            if joined is None:
-                now = self._clock()
-                if self._began is None or now - self._began >= UNKNOWN_KID_REFRESH_INTERVAL_SECONDS:
-                    self._began = now
-                    self._flight = fetching = _Flight()
-        if joined is not None:
-            # Outside the lock, so the fetch can end.
-            if joined.wait(REFRESH_FLIGHT_WAIT_SECONDS):
-                yield _Turn(fetches=False, flight=joined, unavailable=joined.failure)
-            else:
-                yield _Turn(fetches=False, unavailable=f"The OIDC issuer did not answer within {REFRESH_FLIGHT_WAIT_SECONDS} s")
-            return
-        if fetching is None:
-            yield _Turn(fetches=False)
-            return
-        failure: str | None = None
-        try:
-            yield _Turn(fetches=True, flight=fetching)
-        except BaseException as exc:
-            failure = str(exc) if isinstance(exc, ProviderUnavailableError) else "The OIDC issuer's fetch failed"
-            raise
-        finally:
-            with self._lock:
-                self._flight = None
-            fetching.end(failure)
+def _unavailable(turn: Turn[_Provider]) -> str | None:
+    """Why the IdP's answer is not to be had for a request that joined a fetch: the fetch failed, or outlasted the
+    `REFRESH_FLIGHT_WAIT_SECONDS` the request waited. ``None`` when nothing was joined, or what was joined landed."""
+    if turn.waited_out:
+        return f"The OIDC issuer did not answer within {REFRESH_FLIGHT_WAIT_SECONDS} s"
+    return turn.failed
 
 
 class ProviderUnavailableError(ServiceUnavailableError):
@@ -404,8 +331,8 @@ class OIDCVerifier:
         # bounded by the configuration rather than by anything a token says. Two per issuer: a request fetching the
         # provider nothing holds yet, and one fetching the held key set again for a `kid` it lacks, so neither delays
         # the other.
-        self._refresh_paces = {iss: _RefreshPace(clock) for iss in self._issuers}
-        self._discovery_paces = {iss: _RefreshPace(clock) for iss in self._issuers}
+        self._refresh_paces = {iss: self._pace(clock) for iss in self._issuers}
+        self._discovery_paces = {iss: self._pace(clock) for iss in self._issuers}
         self._leeway = leeway
         self._allow_insecure = allow_insecure
         self._credential = _FetchCredential(fetch_token_file, ca_file)
@@ -421,6 +348,12 @@ class OIDCVerifier:
         # an injected clock may not move at all.
         self._fetches_begun = itertools.count()
         self._install_lock = threading.Lock()
+
+    @staticmethod
+    def _pace(clock: Callable[[], float]) -> PacedRefetch[_Provider]:
+        """One fetch on the request path per `UNKNOWN_KID_REFRESH_INTERVAL_SECONDS` for one issuer: a provider that
+        nothing holds yet, or the key set again for a `kid` the held one lacks."""
+        return PacedRefetch[_Provider](interval_seconds=UNKNOWN_KID_REFRESH_INTERVAL_SECONDS, clock=clock, failure_of=_fetch_failure)
 
     def _safe_algorithms(self, advertised: list[str]) -> list[str]:
         """Intersect the provider's advertised algorithms with our local allowlist.
@@ -439,7 +372,7 @@ class OIDCVerifier:
 
     def _resolve(self, configured_issuer: str) -> _Provider:
         """The provider held for ``configured_issuer``, whatever its age; one fetched now when none is held, as a flight at
-        the pace the issuer's discovery `_RefreshPace` admits, so an issuer that does not answer costs one fetch per
+        the pace the issuer's discovery `PacedRefetch` admits, so an issuer that does not answer costs one fetch per
         interval, not one per request. A provider is held only once its key set arrived holding a signing key (`_fetch`),
         so a fetch that fails holds nothing and the requests after it meet the pace again. The request that fetched, and
         every request that joined it, read the provider that fetch installed, or are answered 503 when it failed. A
@@ -453,11 +386,11 @@ class OIDCVerifier:
         held = self._held.get(configured_issuer)
         if held is not None:
             return held
-        with self._discovery_paces[configured_issuer].turn() as turn:
+        with self._discovery_paces[configured_issuer].turn(join_seconds=REFRESH_FLIGHT_WAIT_SECONDS) as turn:
             if turn.fetches and turn.flight is not None:
                 turn.flight.landed = self._install(configured_issuer, self._fetch(configured_issuer))
-        if turn.unavailable is not None:
-            raise ProviderUnavailableError(turn.unavailable)
+        if (unavailable := _unavailable(turn)) is not None:
+            raise ProviderUnavailableError(unavailable)
         landed = turn.flight.landed if turn.flight is not None else None
         held = landed if landed is not None else self._held.get(configured_issuer)
         if held is None:
@@ -666,7 +599,7 @@ class OIDCVerifier:
         if key is not None:
             return key
         # An unknown kid may be a key the provider rotated in after the held set, so it earns one refetch, as
-        # `PyJWKClient.get_signing_key` grants — but only as a flight at the pace `_RefreshPace` admits, because the kid
+        # `PyJWKClient.get_signing_key` grants — but only as a flight at the pace `PacedRefetch` admits, because the kid
         # is the caller's unverified text. The refetch installs a provider of its own, with the keys it brought, only
         # when they include a signing key (`_fetch_keys`); the held one is never fetched into. The request that fetched
         # and every request that joined it are judged on what that flight installed, so a `refresh` replacing the held
@@ -675,15 +608,15 @@ class OIDCVerifier:
         # outlasted the wait is the IdP's fault, as it is the fetching request's; a set that landed and still lacks the
         # kid is the token's.
         issuer = provider.spec.issuer.rstrip("/")
-        with self._refresh_paces[issuer].turn() as turn:
+        with self._refresh_paces[issuer].turn(join_seconds=REFRESH_FLIGHT_WAIT_SECONDS) as turn:
             if turn.fetches and turn.flight is not None:
                 base = self._held.get(issuer, provider)
                 began = self._begin_fetch()
                 turn.flight.landed = self._install(
                     issuer, _Provider(spec=base.spec, jwks_uri=base.jwks_uri, algorithms=base.algorithms, keys=self._fetch_keys(base.jwks_uri), began=began)
                 )
-        if turn.unavailable is not None:
-            raise ProviderUnavailableError(turn.unavailable)
+        if (unavailable := _unavailable(turn)) is not None:
+            raise ProviderUnavailableError(unavailable)
         landed = turn.flight.landed if turn.flight is not None else None
         judged = landed if landed is not None else self._held.get(issuer, provider)
         key = jwt.PyJWKClient.match_kid(list(judged.keys), kid)

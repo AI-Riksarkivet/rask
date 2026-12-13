@@ -24,7 +24,7 @@ def test_the_model_hook_presents_its_token_and_fails_when_refused(
     token = admitted if presented == "admitted" else tmp_path / "wrong"
     token.write_text(admitted.read_text() if presented == "admitted" else "another-token\n")
     recorded = Recorded()
-    monkeypatch.setattr("time.sleep", lambda _seconds: None)
+    monkeypatch.setattr(write_model, "_ATTEMPT_SECONDS", 0)
 
     with openfga(BY_NAME, recorded, token_file=admitted) as url:
         monkeypatch.setenv("FGA_API_URL", url)
@@ -39,7 +39,7 @@ def test_the_model_hook_fails_when_it_cannot_read_its_token(tmp_path: Path, monk
     admitted = tmp_path / "admitted"
     admitted.write_text("the-jobs-projected-token\n")
     recorded = Recorded()
-    monkeypatch.setattr("time.sleep", lambda _seconds: None)
+    monkeypatch.setattr(write_model, "_ATTEMPT_SECONDS", 0)
 
     with openfga(BY_NAME, recorded, token_file=admitted) as url:
         monkeypatch.setenv("FGA_API_URL", url)

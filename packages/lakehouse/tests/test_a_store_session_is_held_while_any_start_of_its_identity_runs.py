@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from botocore.exceptions import ClientError
 
 from lakehouse.process.supervision import Supervisor
 from lakehouse.storage import store_session
@@ -99,3 +100,37 @@ async def test_an_exchange_that_answers_after_its_start_was_cancelled_holds_no_s
     # Leaving the supervisor ends its threads, once the exchange in flight on one of them has answered.
 
     assert _signs_with(identity) is None
+
+
+@pytest.mark.parametrize(
+    ("refused", "held"),
+    [
+        pytest.param(store_session._BOOT_ATTEMPTS - 1, True, id="the-last-attempt-is-answered"),
+        pytest.param(store_session._BOOT_ATTEMPTS, False, id="every-attempt-is-refused"),
+    ],
+)
+def test_a_boot_exchange_waits_out_a_store_still_provisioning_up_to_its_bound(
+    identity: WebIdentity, monkeypatch: pytest.MonkeyPatch, refused: int, held: bool
+) -> None:
+    """The store refuses the token until the provisioning hook has written its policy: the boot asks again, up to its
+    bound of attempts, and fails closed past it, holding no session."""
+    monkeypatch.setattr(store_session, "_BOOT_DELAY_SECONDS", 0.0)
+    exchange, asked = store_session.exchange, []
+
+    def refused_until_provisioned(*args: Any, **kwargs: Any) -> IssuedSession:
+        asked.append(len(asked) + 1)
+        if len(asked) <= refused:
+            raise ClientError({"Error": {"Code": "AccessDenied", "Message": "no policy names this subject yet"}}, "AssumeRoleWithWebIdentity")
+        return exchange(*args, **kwargs)
+
+    monkeypatch.setattr(store_session, "exchange", refused_until_provisioned)
+    booting = StoreSession(identity, session_name="boot", duration_seconds=3600)
+    # As its start does, before it exchanges: a session is held only for an identity a start keeps.
+    store_session.SESSIONS.keep(identity)
+    try:
+        booting.exchange_at_boot()
+        failed = None
+    except RuntimeError as exc:
+        failed = exc
+
+    assert (len(asked), store_session.SESSIONS.peek(identity) is not None, failed is None) == (refused + int(held), held, held)

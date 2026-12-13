@@ -154,13 +154,13 @@ def test_a_migration_against_a_schema_a_newer_release_migrated_applies_nothing(
         pytest.param(
             "migrate",
             "DROP SCHEMA rask CASCADE",
-            'the catalog\'s database refused: role "rask_absent" does not exist\n',
+            'the catalog\'s database refused: role "rask_absent" does not exist: UndefinedObject (SQLSTATE 42704)\n',
             id="a-revision-granting-to-a-role-the-database-does-not-know",
         ),
         pytest.param(
             "wait",
             "REVOKE SELECT ON rask.alembic_version FROM rask_catalog",
-            "the catalog's database refused: permission denied for table alembic_version\n",
+            "the catalog's database refused: permission denied for table alembic_version: InsufficientPrivilege (SQLSTATE 42501)\n",
             id="a-pod-whose-role-may-not-read-the-schemas-revision",
         ),
     ],
@@ -169,7 +169,8 @@ def test_a_refusal_of_the_database_ends_the_command_at_once_on_one_line(
     postgres: PostgresServer, catalog_database: PostgresDatabase, migrator: IssuedCredential, tmp_path: Path, command: str, staging: LiteralString, said: str
 ) -> None:
     """A role name the platform got wrong, or a grant a role lacks, is no outage: the command says the database's own
-    words on one line and exits, rather than waiting out its deadline or printing a traceback."""
+    words on one line, with the refusal's class and SQLSTATE, and exits, rather than waiting out its deadline or printing
+    a traceback."""
     _stage(catalog_database, staging)
     env = (
         {**_migrator_env(postgres, catalog_database, migrator, tmp_path), "RASK_DATABASE_CATALOG_ROLE": "rask_absent"}
@@ -194,9 +195,13 @@ def test_a_migration_whose_change_waits_past_its_lock_bound_ends_on_one_line_and
         holder.rollback()
         applied = holder.execute("SELECT to_regnamespace('rask') IS NOT NULL").fetchone()
 
-    # The server's words on one line, the CONTEXT it adds (the index tuple it waited on) included.
-    refused = run.stderr.startswith("the catalog's database refused: canceling statement due to lock timeout")
-    assert (run.returncode, run.stdout, run.stderr.count("\n"), refused, applied) == (1, "", 1, True, (False,))
+    # The server's primary words on one line, never the CONTEXT it adds (the index tuple it waited on, which quotes values).
+    assert (run.returncode, run.stdout, run.stderr, applied) == (
+        1,
+        "",
+        "the catalog's database refused: canceling statement due to lock timeout: LockNotAvailable (SQLSTATE 55P03)\n",
+        (False,),
+    )
 
 
 def test_a_migration_stopped_by_sigterm_ends_its_store_login_and_applies_nothing(

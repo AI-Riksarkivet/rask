@@ -33,6 +33,10 @@ client connection metrics (``db.client.connection.*``), every pool a process hol
 pool whose every connection is held shows before its doors' 503s are what says so. Readiness reads the database apart
 from the pool (:func:`database_dependency`), and a lock held across work that uses the pool is held on a login of its own
 (:meth:`Database.holding`).
+
+Every statement a pool runs is a span of the request's trace (`opentelemetry-instrumentation-sqlalchemy`,
+:func:`_trace_every_engine`), named by its operation and carrying its text with the placeholders, never a value bound to
+it: a statement's values are a caller's names, emails and searches.
 """
 
 import asyncio
@@ -47,14 +51,19 @@ from typing import Final, Literal
 import anyio.from_thread
 import anyio.lowlevel
 import psycopg
+import sqlalchemy.ext.asyncio as sqlalchemy_asyncio
 from fastapi.concurrency import run_in_threadpool
 from lance_namespace import InternalError, LanceNamespaceError
 from opentelemetry import metrics
+from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
+from opentelemetry.metrics import NoOpMeterProvider
+from opentelemetry.trace import Status, StatusCode
 from pydantic import BaseModel, ConfigDict, Field, FilePath, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from sqlalchemy import TextClause, text
+from sqlalchemy import TextClause, event, text
 from sqlalchemy import exc as sa_exc
-from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy.engine import ExceptionContext
+from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlalchemy.pool import QueuePool
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -78,6 +87,7 @@ __all__ = [
     "database_dependency",
     "held_credential",
     "open_database",
+    "refusal",
 ]
 
 #: The schema every table of the catalog's database lives in, Alembic's version table among them.
@@ -266,7 +276,7 @@ def _answered(exc: sa_exc.SQLAlchemyError, *, committing: bool) -> LanceNamespac
 
     Every statement the server refuses is a refusal, whatever the reason: a constraint the write broke, a lock it could
     not take, and the code's own mistake the server names (a syntax error, a missing GRANT) alike. The answer is the 500 a
-    fault gets, and the server's words and SQLSTATE stay in the log through the cause. A door that maps a refusal of its
+    fault gets, naming the refusal's class and SQLSTATE and never the server's words, which quote the values (`refusal`). A door that maps a refusal of its
     own (a constraint it broke) catches the statement's error inside its block, before the block's end answers it.
 
     psycopg's ``OperationalError`` family holds refusals too (a password, a serialization failure, a deadlock, a lock not
@@ -285,7 +295,7 @@ def _answered(exc: sa_exc.SQLAlchemyError, *, committing: bool) -> LanceNamespac
         if severity == "FATAL" and sqlstate == _IDLE_IN_TRANSACTION_ENDED:
             return DatabaseUnansweredError()
         if severity == "ERROR" and sqlstate is not None and sqlstate != _COMPLETION_UNKNOWN and not sqlstate.startswith(_COMMIT_UNKNOWN_CLASSES):
-            return _refusal(exc.orig)
+            return refusal(exc.orig)
         return CommitOutcomeUnknownError("the catalog's database did not confirm the commit, which may have applied")
     if exc.connection_invalidated:
         return DatabaseUnansweredError()
@@ -294,12 +304,33 @@ def _answered(exc: sa_exc.SQLAlchemyError, *, committing: bool) -> LanceNamespac
         return DatabaseUnansweredError() if isinstance(exc, sa_exc.OperationalError | sa_exc.InterfaceError) else None
     if sqlstate.startswith("08") or sqlstate in _SESSION_ENDED or sqlstate == _STATEMENT_CANCELLED:
         return DatabaseUnansweredError()
-    return _refusal(exc.orig)
+    return refusal(exc.orig)
 
 
-def _refusal(answer: psycopg.Error) -> InternalError:
-    """The database's refusal in its own words, on one line, as a pod's wait and the schema command print it."""
-    return InternalError(f"the catalog's database refused: {' '.join(str(answer).split())}")
+#: The SQLSTATE classes whose primary message names the objects a refusal is about (a role, a table, a privilege, a lock)
+#: and never a value a statement bound: insufficient resources (53), object state (55: a lock not available), operator
+#: intervention (57), invalid authorization (28), a connection's failure (08) and a syntax or access rule (42: a missing
+#: GRANT, a table that does not exist). The others, a data exception (22) and an integrity constraint (23) among them,
+#: quote what was bound, so their refusal is named by its class and SQLSTATE alone.
+_PRIMARY_NAMES_NO_VALUE: Final = ("08", "28", "42", "53", "55", "57")
+
+
+def refusal(answer: psycopg.Error) -> InternalError:
+    """The database's refusal, named by its class and SQLSTATE, and in the server's primary words only where they name no
+    value, on one line, as a pod's wait and the schema command print it.
+
+    The server's words can quote what the statement bound: measured 2026-12-13 on the development fixture's Postgres
+    through psycopg 3.3.9, a unique violation's detail reads ``Key (email)=(alice@example.com) already exists.`` and a
+    failed cast's primary message ``invalid input syntax for type integer: "Alice Andersson"``. A refusal is logged with
+    its traceback, which the pod log and the OTLP export print whole, chain and all, so it carries no detail and no
+    context, its primary message only for :data:`_PRIMARY_NAMES_NO_VALUE`, and it is raised without the driver's error as
+    its cause (:func:`_answered_as_the_spec`), as a refused statement's span is ended (:func:`_failed_without_values`).
+    """
+    named = f"{type(answer).__name__} (SQLSTATE {answer.sqlstate})"
+    primary = answer.diag.message_primary
+    if primary and answer.sqlstate is not None and answer.sqlstate.startswith(_PRIMARY_NAMES_NO_VALUE):
+        return InternalError(f"the catalog's database refused: {' '.join(primary.split())}: {named}")
+    return InternalError(f"the catalog's database refused: {named}")
 
 
 @contextmanager
@@ -310,6 +341,9 @@ def _answered_as_the_spec(*, committing: bool = False) -> Generator[None]:
     except sa_exc.SQLAlchemyError as exc:
         if (answered := _answered(exc, committing=committing)) is None:
             raise
+        if isinstance(answered, InternalError):
+            # A refusal names its class and SQLSTATE itself; the driver's error would print the values it quotes (`refusal`).
+            raise answered from None
         raise answered from exc
 
 
@@ -713,6 +747,47 @@ def database_dependency(settings: DatabaseSettings, *, threads: ThreadSet, appli
     return Dependency(name="database", read=read, required=False)
 
 
+def _trace_every_engine() -> None:
+    """Have every engine built through SQLAlchemy from now on trace its statements, once a process.
+
+    INSTRUMENTED HERE, NOT BY `opentelemetry-instrument`: the locked instrumentation (0.66b2) declares
+    ``sqlalchemy >= 1.0.0, < 2.1.0`` and the lock holds 2.1.9, so the launcher skips it as a dependency conflict; the
+    dependency check is skipped here, and a catalog request's statements reaching its trace on 2.1.9 is
+    `services/catalog/tests/test_a_requests_trace_carries_its_statements_and_none_of_their_values.py`. The engine is
+    built through the module's own ``create_async_engine``, which the instrumentation wraps, so an engine built before or
+    after another is traced alike.
+
+    Its one metric, ``db.client.connections.usage`` (the semantic conventions' former name, keyed ``pool.name`` and
+    ``state``), is this module's ``db.client.connection.count`` again, so it is given a meter that exports nothing: a
+    pool exports its connections once, under the names its ``max``, ``wait_time`` and ``timeouts`` share. It records no
+    bound value: it offers no option to (its options are the engines, the providers and the SQL commenter), and the
+    commenter, which would append the trace context to every statement's text, stays off.
+    """
+    instrumentor = SQLAlchemyInstrumentor()
+    if not instrumentor.is_instrumented_by_opentelemetry:
+        instrumentor.instrument(skip_dep_check=True, meter_provider=NoOpMeterProvider())
+
+
+def _failed_without_values(context: ExceptionContext) -> None:
+    """End a refused statement's span with a status naming the failure's class and SQLSTATE, never its text.
+
+    A refused statement's text carries what was bound to it: measured 2026-12-13 on the development fixture's Postgres
+    through psycopg 3.3.9, a unique violation reads ``DETAIL:  Key (email)=(alice@example.com) already exists.`` and a
+    failed cast ``invalid input syntax for type integer: "Alice Andersson"``. The instrumentation sets its span's status
+    to that text, so this handler, which runs before it, ends the span first and takes it from the statement's context,
+    where the instrumentation then finds none (its ``_otel_span``).
+    """
+    execution = context.execution_context
+    span = getattr(execution, "_otel_span", None)
+    if span is None:
+        return
+    setattr(execution, "_otel_span", None)  # noqa: B010 — the instrumentation's own attribute, which a type does not declare
+    failed = context.original_exception
+    sqlstate = getattr(failed, "sqlstate", None)
+    span.set_status(Status(StatusCode.ERROR, f"{type(failed).__name__} (SQLSTATE {sqlstate})" if sqlstate else type(failed).__name__))
+    span.end()
+
+
 def open_database(settings: DatabaseSettings, *, application_name: str) -> Database:
     """A pool over ``settings`` whose connections report ``application_name`` to the server, observed from now on; it
     connects at the first transaction, never here. Opened on the running event loop, which its connections and every
@@ -726,7 +801,8 @@ def open_database(settings: DatabaseSettings, *, application_name: str) -> Datab
     # request pool's.
     threads = ThreadSet("database-credentials")
     credential = credential_files(settings.database_credentials_dir, threads=threads)
-    engine = create_async_engine(
+    _trace_every_engine()
+    engine = sqlalchemy_asyncio.create_async_engine(
         "postgresql+psycopg://",
         async_creator=connector(settings, credential=credential, application_name=application_name),
         pool_size=settings.database_pool_size,
@@ -744,6 +820,12 @@ def open_database(settings: DatabaseSettings, *, application_name: str) -> Datab
     )
     if not isinstance(engine.pool, QueuePool):
         raise TypeError(f"a pool on the catalog's database must be a QueuePool, got {type(engine.pool).__name__}")
+    # On the dialect's class, once a process: a class's handlers run before an engine's, where the instrumentation
+    # registers its own, and `insert=True` cannot put one first, since SQLAlchemy 2.1.9 routes an engine's `handle_error`
+    # to its dialect without it (`DialectEvents._listen`, measured).
+    dialect = type(engine.sync_engine.dialect)
+    if not event.contains(dialect, "handle_error", _failed_without_values):
+        event.listen(dialect, "handle_error", _failed_without_values)
     measured = _MeasuredPool(
         connections=engine.pool,
         limit=settings.database_pool_size,

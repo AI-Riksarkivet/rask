@@ -54,13 +54,14 @@ def read_varint(buffer: bytes, at: int) -> tuple[int, int]:
 
 
 def encode_varint(value: int) -> bytes:
-    """``value`` as a protobuf varint, the encoding :func:`read_varint` reads.
+    """``value`` as a protobuf varint, the encoding :func:`read_varint` reads: the one encoder of the library, which a Lance
+    manifest's fields and the length inside Dex's subject (`lakehouse.governed.idp_identity`) are both written with.
 
     Raises:
-        ValueError: ``value`` is negative, which a varint field of a Lance manifest never holds.
+        ValueError: ``value`` is negative, which no varint this library writes holds (a length, a field key, a version).
     """
     if value < 0:
-        raise ValueError(f"a varint field of a Lance manifest holds no negative value, not {value}")
+        raise ValueError(f"a varint this library writes holds no negative value, not {value}")
     out = bytearray()
     while True:
         low, value = value & 0x7F, value >> 7

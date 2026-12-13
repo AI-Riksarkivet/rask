@@ -227,26 +227,27 @@ def test_the_estate_warehouse_task_counts_a_failed_try_by_whether_a_dependency_a
     real_ns_client: TestClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, raised: Exception, kind: str
 ) -> None:
     """A failed try is retried whatever it is, and counted as an outage only where the store did not answer (no response,
-    a 5xx, a 429 rate limit); a store that answered with a refusal is a fault."""
+    a 5xx, a 429 rate limit); a store that answered with a refusal is a fault. The traceback is logged with the first
+    failure and not again while failures keep their type and kind."""
     from catalog.services import warehouses
 
     keep = warehouses.ensure_catalog_row
     calls: list[str] = []
 
-    def failing_once(ns: LanceNamespace, warehouse_id: str) -> None:
+    def failing_twice(ns: LanceNamespace, warehouse_id: str) -> None:
         calls.append(warehouse_id)
-        if len(calls) == 1:
+        if len(calls) <= 2:
             raise raised
         keep(ns, warehouse_id)
 
     # The app runs this task once at its own start, in the background: only once that run has ended is every call
     # counted below this test's.
     _the_apps_own_run_has_ended(real_ns_client)
-    monkeypatch.setattr(warehouses, "ensure_catalog_row", failing_once)
+    monkeypatch.setattr(warehouses, "ensure_catalog_row", failing_twice)
     tries = _Tries()
     task = _held_tries(real_ns_client, monkeypatch, tries)
 
     with caplog.at_level(logging.WARNING):
         task()
 
-    assert (len(calls), tries.counted, _logged(caplog)) == (2, [{"lance.catalog.kind": kind}], [(kind, True)])
+    assert (len(calls), tries.counted, _logged(caplog)) == (3, [{"lance.catalog.kind": kind}] * 2, [(kind, True), (kind, False)])

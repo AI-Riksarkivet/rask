@@ -1,0 +1,100 @@
+"""A catalog request's trace carries the statements it ran on the catalog's database, and none of the values they bound.
+
+A request that reads or writes a governance record runs statements on the catalog's database, and each is a span of the
+request's trace (`lakehouse.database._trace_every_engine`), so a slow request names the statement it waited on. A
+statement's values are a caller's names, emails and searches, and a span leaves the process for the platform's telemetry
+gateway: a span carries the statement's text with its placeholders, and a refused statement's status names its
+failure's class and SQLSTATE, never the text the server answered, which quotes the values
+(`lakehouse.database._failed_without_values`); so does the error the refusal is answered and logged with
+(`lakehouse.database._refusal`).
+
+Driven through the governed catalog, a person signing in at ``/management/v1/me``, which writes the name and email their
+token gives to their profile; and through the catalog's own pool, a statement the database refuses for a key it already
+holds. Every span the process ends is read from its tracer provider, the one `opentelemetry-instrument` installs and the
+app factory installs where none is.
+"""
+
+import logging
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+from lance_namespace import InternalError
+from opentelemetry import trace
+from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.trace import SpanKind, StatusCode
+from sqlalchemy.dialects.postgresql import insert
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+from catalog.core.rows import PrincipalRow
+from lakehouse.database import Database
+from tests.control_emitter_double import ControlEmitterDouble
+
+
+NAME = "Alice Andersson"
+EMAIL = "alice.andersson@example.com"
+
+
+@pytest.fixture
+def spans() -> Iterator[InMemorySpanExporter]:
+    """Every span the process ends while the test runs. The provider is the process's, installed here as the app factory
+    installs it where none is, so the exporter is shut at the end and keeps nothing a later test ends."""
+    if not isinstance(trace.get_tracer_provider(), TracerProvider):
+        trace.set_tracer_provider(TracerProvider())
+    provider = trace.get_tracer_provider()
+    assert isinstance(provider, TracerProvider)
+    exporter = InMemorySpanExporter()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    yield exporter
+    exporter.shutdown()
+
+
+def _database_spans(ended: tuple[ReadableSpan, ...]) -> list[ReadableSpan]:
+    return [span for span in ended if span.kind is SpanKind.CLIENT and {"db.system", "db.system.name"} & set(span.attributes or {})]
+
+
+def _carried(span: ReadableSpan) -> str:
+    """All a span says of itself as text: its name, its attributes and its status."""
+    return f"{span.name} {dict(span.attributes or {})} {span.status.description or ''}"
+
+
+def test_a_requests_statements_are_spans_of_its_trace_carrying_no_value_they_bound(
+    administered: tuple[Any, ControlEmitterDouble],  # noqa: ANN401 — the conftest's GovernedCatalog
+    spans: InMemorySpanExporter,
+) -> None:
+    catalog, _ = administered
+
+    answered = catalog.client.get("/management/v1/me", headers=catalog.bearer("alice", name=NAME, email=EMAIL, email_verified=True))
+
+    ended = spans.get_finished_spans()
+    served = [span for span in ended if span.kind is SpanKind.SERVER and "/management/v1/me" in span.name]
+    assert (answered.status_code, len(served)) == (200, 1), answered.text
+    request_trace = served[0].context.trace_id
+    statements = [span for span in _database_spans(ended) if span.context.trace_id == request_trace]
+    statement_text = " ".join(str((span.attributes or {}).get("db.statement", "")) for span in statements)
+    assert ("INSERT" in statement_text or "UPDATE" in statement_text, [span for span in ended if NAME in _carried(span) or EMAIL in _carried(span)]) == (
+        True,
+        [],
+    )
+
+
+def test_a_refused_statements_span_and_logged_error_name_its_failure_and_not_the_value_it_quotes(spans: InMemorySpanExporter, catalog_pool: Database) -> None:
+    """The error a door logs with its traceback (`domain_error`) is printed whole, chain and all, by the pod log and the
+    OTLP export alike, so it is read here as a log formatter prints it."""
+
+    async def recorded_twice(session: AsyncSession) -> None:
+        for _ in range(2):
+            await session.exec(insert(PrincipalRow).values(principal=EMAIL, kind="person", deleted_by=EMAIL))
+
+    with pytest.raises(InternalError) as raised:
+        catalog_pool.write_blocking(recorded_twice)
+
+    logged = logging.Formatter().formatException((raised.type, raised.value, raised.tb))
+    refused = [span for span in _database_spans(spans.get_finished_spans()) if span.status.status_code is StatusCode.ERROR]
+    assert ([(span.status.description, EMAIL in _carried(span)) for span in refused], str(raised.value), EMAIL in logged) == (
+        [("UniqueViolation (SQLSTATE 23505)", False)],
+        "the catalog's database refused: UniqueViolation (SQLSTATE 23505)",
+        False,
+    )

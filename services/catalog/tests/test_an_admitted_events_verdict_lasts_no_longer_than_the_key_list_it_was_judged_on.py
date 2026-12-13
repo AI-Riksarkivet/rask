@@ -52,3 +52,17 @@ def test_an_admission_is_judged_again_once_the_key_list_it_used_is_past_its_ttl(
 
     assert (admitted.verdict.act, while_believed, once_past) == (True, "admitted", None)
     assert (judged_again.verdict.act, judged_again.verdict.refused is not None) == (False, True)
+
+
+def test_past_its_bound_the_feed_forgets_the_verdict_read_least_recently() -> None:
+    """At most ``kept`` verdicts are kept (`LANCE_COMMIT_FEED_VERDICTS_KEPT`): a page reading a verdict keeps it, and the
+    one read least recently goes first."""
+    verdicts = Verdicts(2, clock=_Clock())
+    first, second, third = (Verdicts.key_of(body) for body in (b"first", b"second", b"third"))
+    verdicts.keep(first, "refused")
+    verdicts.keep(second, "unparseable")
+    verdicts.kept(first)
+
+    verdicts.keep(third, "refused")
+
+    assert [verdicts.kept(key) for key in (first, second, third)] == ["refused", None, "refused"]

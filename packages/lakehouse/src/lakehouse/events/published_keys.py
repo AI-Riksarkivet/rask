@@ -19,6 +19,7 @@ from typing import Final
 from pydantic import BaseModel, ConfigDict
 
 from lakehouse.events.signing import KeySourceUnavailableError, parse_published_keys
+from lakehouse.process.paced_refetch import PacedRefetch
 
 
 #: An identity publishes its keys as the comma-separated text of its list's `keys` field.
@@ -29,7 +30,9 @@ _KEYS_FIELD: Final = "keys"
 KEY_TTL_SECONDS: Final = 60.0
 
 #: The least time between two reads forced by a key id the cached list does not hold, so a stream of forged key ids
-#: costs one read per interval rather than one per event. A key id is judged on a list read AFTER IT WAS FIRST MET
+#: costs one read per interval rather than one per event. Counted from when the last such read BEGAN, a failed one
+#: included, as the OIDC verifier paces its refetch for a token's unknown `kid` (`lakehouse.process.paced_refetch`): a
+#: store that does not answer is when another read costs most. A key id is judged on a list read AFTER IT WAS FIRST MET
 #: (`PublishedKeys.read_for_unknown_key_id`), not after the delivery in hand arrived: a redelivery arrives later than
 #: the delivery before it, so a rule keyed on the arrival is deferred again by every read another event made in the
 #: interval before it. The interval therefore only paces reads. A lane is handed a delivery again only after its
@@ -57,7 +60,7 @@ class _Read(BaseModel):
     #: When the read BEGAN. An unknown key id is judged only on a read that began after the key id was first met, since
     #: a list read earlier may predate the key that signed it.
     started: float
-    #: When it ended: the age the TTL and the refresh interval are counted from.
+    #: When it ended: the age the TTL is counted from.
     finished: float
 
 
@@ -87,6 +90,8 @@ class PublishedKeys:
         #: Per identity, the key ids met unknown, least recently met first, each with when it was FIRST met. Touched
         #: only with that identity's lock held.
         self._sightings: dict[str, OrderedDict[str, float]] = {}
+        #: Per identity, the pace of the reads unknown key ids force. Touched only with that identity's lock held.
+        self._paces: dict[str, PacedRefetch[_Read]] = {}
         self._guard = threading.Lock()
         self._locks: dict[str, threading.Lock] = {}
 
@@ -119,22 +124,24 @@ class PublishedKeys:
         arrived lists the key unless it has since left the list, and a key that has left is refused by design.
 
         A read that began after the first sighting is returned as it is. A list read earlier cannot decide the key id,
-        and reading again for every such event would hand a forger the store: while the last read ended less than
-        `KEY_REFRESH_INTERVAL_SECONDS` ago that is declined with `KeySourceUnavailableError`, on which the door judges
-        the event again later, and past it the store is read afresh unless a read that failed since this delivery arrived answers it
-        (`_read`). A rate limit delays a verdict and never decides one.
+        and reading again for every such event would hand a forger the store: while a read an unknown key id forced
+        began less than `KEY_REFRESH_INTERVAL_SECONDS` ago, that is declined with `KeySourceUnavailableError`, on which
+        the door judges the event again later, and past it the store is read afresh unless a read that failed since this
+        delivery arrived answers it (`_read`). A rate limit delays a verdict and never decides one.
         """
         with self._lock_for(identity):
             first_met = self._record_sighting(identity, kid, arrived)
             held = self._reads.get(identity)
             if held is not None and held.started >= first_met:
                 return held
-            if held is not None and self._clock() - held.finished < KEY_REFRESH_INTERVAL_SECONDS:
-                raise KeySourceUnavailableError(
-                    f"no read of the public keys {identity!r} publishes has begun since this key id was first met, "
-                    "and the last one ended moments ago; retry after the interval"
-                )
-            return self._read(identity, arrived=arrived)
+            # The identity's reads run one at a time behind its lock, so no read is ever in flight here to join.
+            with self._pace_for(identity).turn(join_seconds=0.0) as turn:
+                if turn.fetches:
+                    return self._read(identity, arrived=arrived)
+            raise KeySourceUnavailableError(
+                f"no read of the public keys {identity!r} publishes has begun since this key id was first met, "
+                "and the last one an unknown key id forced began moments ago; retry after the interval"
+            )
 
     def _record_sighting(self, identity: str, kid: str | None, arrived: float) -> float:
         """Record that ``kid`` was met unknown for ``identity`` at ``arrived``, and return when it was FIRST met.
@@ -154,6 +161,13 @@ class PublishedKeys:
         if len(met) > MAX_UNKNOWN_KEY_IDS:
             met.popitem(last=False)
         return first
+
+    def _pace_for(self, identity: str) -> PacedRefetch[_Read]:
+        """The pace of the reads unknown key ids force for ``identity``. Called with the identity's lock held."""
+        pace = self._paces.get(identity)
+        if pace is None:
+            pace = self._paces[identity] = PacedRefetch[_Read](interval_seconds=KEY_REFRESH_INTERVAL_SECONDS, clock=self._clock, failure_of=str)
+        return pace
 
     def _lock_for(self, identity: str) -> threading.Lock:
         with self._guard:

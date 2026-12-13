@@ -59,6 +59,8 @@ from lakehouse.governed.idp_identity import IdpVerifier
 from lakehouse.governed.oidc import UNKNOWN_KID_REFRESH_INTERVAL_SECONDS, OIDCVerifier
 from lakehouse.governed.settings import OidcProvider, OidcSettings
 from lakehouse.problems.ns_errors import install_problem_handlers
+from lakehouse.process import paced_refetch
+from lakehouse.process.paced_refetch import PacedRefetch
 from tests.app_state import app_of
 
 
@@ -304,12 +306,12 @@ class _Joiners:
 def joiners(monkeypatch: pytest.MonkeyPatch) -> _Joiners:
     counted = _Joiners()
 
-    class _CountedFlight(oidc._Flight):
+    class _CountedFlight(paced_refetch.Flight[object]):
         def wait(self, timeout: float) -> bool:
             counted.joined()
             return super().wait(timeout)
 
-    monkeypatch.setattr(oidc, "_Flight", _CountedFlight)
+    monkeypatch.setattr(paced_refetch, "Flight", _CountedFlight)
     return counted
 
 
@@ -364,19 +366,19 @@ def test_a_request_that_read_the_old_set_while_the_refetch_landed_is_judged_on_t
     token = _token(idp, stranger_key, "RS256", kid="signing-2")
     late_arrived, late_go = threading.Event(), threading.Event()
     turns = 0
-    turn = oidc._RefreshPace.turn
+    turn = PacedRefetch.turn
 
     @contextmanager
-    def late_second_turn(pace: oidc._RefreshPace) -> Generator[object]:
+    def late_second_turn(pace: PacedRefetch[object], *, join_seconds: float) -> Generator[object]:
         nonlocal turns
         turns += 1
         if turns == 2:
             late_arrived.set()
             late_go.wait(HOLD_CEILING_SECONDS)
-        with turn(pace) as granted:
+        with turn(pace, join_seconds=join_seconds) as granted:
             yield granted
 
-    monkeypatch.setattr(oidc._RefreshPace, "turn", late_second_turn)
+    monkeypatch.setattr(PacedRefetch, "turn", late_second_turn)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         first = pool.submit(_call, idp, token, client=client)
@@ -405,12 +407,12 @@ def test_a_refresh_landing_beside_a_refetch_leaves_its_requests_one_answer(
     release = _rotated(idp, rsa_key, stranger_key, client)
     verifier: OIDCVerifier = app_of(client).state.oidc._verifier
 
-    class _RefreshLandsWithTheRefetch(oidc._Flight):
+    class _RefreshLandsWithTheRefetch(paced_refetch.Flight):
         def end(self, failure: str | None) -> None:
             verifier._held[idp.issuer] = before_rotation
             super().end(failure)
 
-    monkeypatch.setattr(oidc, "_Flight", _RefreshLandsWithTheRefetch)
+    monkeypatch.setattr(paced_refetch, "Flight", _RefreshLandsWithTheRefetch)
     token = _token(idp, stranger_key, "RS256", kid="signing-2")
 
     with ThreadPoolExecutor(max_workers=3) as pool:

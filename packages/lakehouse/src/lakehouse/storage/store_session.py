@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Annotated, Final
 from botocore.exceptions import BotoCoreError, ClientError  # noqa: TID251 — an exchange with STS, which is no store call
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from pydantic_settings import BaseSettings
+from tenacity import RetryCallState, Retrying, retry_if_exception_type, stop_after_attempt, wait_fixed
 
 from lakehouse.governed.machine_identity import IdentityTokenUnavailableError, read_identity_token
 from lakehouse.governed.secrets import secret_store_configured
@@ -55,6 +56,13 @@ _BOOT_ATTEMPTS: Final = 20
 _BOOT_DELAY_SECONDS: Final = 3.0
 #: What an exchange can fail with: the token could not be read, STS refused it, or STS did not answer.
 EXCHANGE_FAILURES: Final = (IdentityTokenUnavailableError, ClientError, BotoCoreError)
+
+
+def _log_boot_retry(retry_state: RetryCallState) -> None:
+    """Name each failed boot exchange that is tried again, and why it failed."""
+    failed = retry_state.outcome.exception() if retry_state.outcome is not None else None
+    log.warning("store_session_boot_retry", extra={"attempt": retry_state.attempt_number, "error": str(failed)})
+
 
 #: How long a session lasts; RustFS takes 900 to 43,200 s (`rustfs@1.0.3:rustfs/src/admin/handlers/sts.rs:64-83`).
 type SessionSeconds = Annotated[int, Field(ge=900, le=43200)]
@@ -365,17 +373,18 @@ class StoreSession:
         Raises:
             RuntimeError: Every attempt failed. The boot fails closed: no service signs with a session it does not hold.
         """
-        for attempt in range(1, _BOOT_ATTEMPTS + 1):
-            try:
-                issued = self._exchange_and_hold()
-            except EXCHANGE_FAILURES as exc:
-                if attempt == _BOOT_ATTEMPTS:
-                    raise RuntimeError(f"the object store exchanged no session for the token at {self._identity.token_file}: {exc}") from exc
-                log.warning("store_session_boot_retry", extra={"attempt": attempt, "error": str(exc)})
-                time.sleep(_BOOT_DELAY_SECONDS)
-                continue
-            log.info("store_session_issued", extra={"session_name": self._session_name, "expiration": issued.expiration.isoformat()})
-            return
+        waiting = Retrying(
+            retry=retry_if_exception_type(EXCHANGE_FAILURES),
+            stop=stop_after_attempt(_BOOT_ATTEMPTS),
+            wait=wait_fixed(_BOOT_DELAY_SECONDS),
+            before_sleep=_log_boot_retry,
+            reraise=True,
+        )
+        try:
+            issued = waiting(self._exchange_and_hold)
+        except EXCHANGE_FAILURES as exc:
+            raise RuntimeError(f"the object store exchanged no session for the token at {self._identity.token_file}: {exc}") from exc
+        log.info("store_session_issued", extra={"session_name": self._session_name, "expiration": issued.expiration.isoformat()})
 
     def refresh_if_due(self) -> bool:
         """Exchange again if half the session's life is used. Blocking: one STS call.

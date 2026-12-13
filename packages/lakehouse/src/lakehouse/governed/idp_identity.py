@@ -44,6 +44,7 @@ from lakehouse.governed.machine_identity import ServicePrincipal, client_princip
 from lakehouse.governed.oidc import IDToken, OIDCVerifier
 from lakehouse.governed.principal import Principal
 from lakehouse.governed.settings import ClientMarker, OidcProvider
+from lakehouse.lancekit.manifest_wire import encode_varint
 
 
 if TYPE_CHECKING:
@@ -146,14 +147,7 @@ def _dex_client_subject(client_id: str) -> str:
     The empty `conn_id` (field 2) is a proto3 default, so it is not encoded (dex `server/internal/codec.go`).
     """
     raw = client_id.encode("utf-8")
-    length = bytearray()
-    size = len(raw)
-    while True:
-        low, size = size & 0x7F, size >> 7
-        length.append(low | (0x80 if size else 0))
-        if not size:
-            break
-    return base64.urlsafe_b64encode(b"\x0a" + length.take_bytes() + raw).rstrip(b"=").decode("ascii")
+    return base64.urlsafe_b64encode(b"\x0a" + encode_varint(len(raw)) + raw).rstrip(b"=").decode("ascii")
 
 
 def _marked_client(claims: IDToken, marker: ClientMarker) -> str | None:

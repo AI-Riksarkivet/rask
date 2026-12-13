@@ -15,8 +15,8 @@ before tuples). This is the other half: a hook that writes and a check that the 
 different assertions, and only the second one notices a hook that silently stopped running.
 
 THE QUESTION IS THE ONE EVERY SERVICE ASKS ([[LH-201]]): does the store hold a model whose canonical body
-is this checkout's `model.json`, at any depth of its history (`write_model.history`, the hook's own
-read)? A service checks against the model its own image carries, so a body held below the newest (an
+is this checkout's `model.json`, at any depth of its history (`fga_provision.model_history`, the read the hook and
+every service share)? A service checks against the model its own image carries, so a body held below the newest (an
 older image, a revert, a writer that wrote since) is one every pod built from this checkout resolves,
 and the hook writes only a body the store lacks. The store is `LANCE_E2E_FGA_STORE_ID` when the runner
 exports it (`scripts/e2e_live.sh`, which honours the catalog's pin), else the newest named
@@ -31,6 +31,7 @@ wrong reason. A rule narrowed under unchanged names leaves the name diff empty, 
 so rather than reading as a match.
 """
 
+import asyncio
 import json
 import os
 import urllib.request
@@ -39,9 +40,12 @@ from typing import Any
 import pytest
 from credentials import Credential, credential_path
 from liveness import skip_unless_live
+from openfga_sdk import OpenFgaClient
+from openfga_sdk.models.authorization_model import AuthorizationModel
 
-from lakehouse.governed.auth.write_model import STORE_NAME, fga_headers, history, model_document, shape
-from lakehouse.governed.fga_provision import ModelHistory, newest_store
+from lakehouse.governed.auth.write_model import STORE_NAME, fga_headers, model_document, shape
+from lakehouse.governed.fga_provision import ModelHistory, client_configuration, model_history, newest_store
+from lakehouse.governed.fga_resilience import ONE_ATTEMPT
 
 
 #: ALREADY CARRIES ITS SCHEME. `scripts/e2e_live.sh`'s `url` helper exports `http://<host>`, so
@@ -61,8 +65,18 @@ def _get(path: str) -> dict[str, Any]:
         return json.loads(response.read() or b"{}")
 
 
+def _history(store: str) -> ModelHistory[AuthorizationModel]:
+    """``store``'s history read against this checkout's model, as the hook and every service read it."""
+
+    async def read() -> ModelHistory[AuthorizationModel]:
+        async with OpenFgaClient(client_configuration(FGA, token_file=str(FGA_TOKEN_FILE), store_id=store)) as client:
+            return await model_history(client, model_document(), retry=ONE_ATTEMPT)
+
+    return asyncio.run(read())
+
+
 @pytest.fixture(scope="module")
-def held() -> tuple[str, ModelHistory[dict[str, Any]]]:
+def held() -> tuple[str, ModelHistory[AuthorizationModel]]:
     """The store the estate uses, and its history read against this checkout's model."""
     if not FGA:
         pytest.skip("set LANCE_E2E_FGA (a deployed OpenFGA) — scripts/e2e_live.sh discovers it")
@@ -72,14 +86,14 @@ def held() -> tuple[str, ModelHistory[dict[str, Any]]]:
     store = STORE or (str(named["id"]) if named else "")
     if not store:
         pytest.fail(f"the deployed OpenFGA holds no store named {STORE_NAME!r} and none is pinned: the catalog never provisioned the estate's store")
-    return store, history(FGA, store, model_document(), token_file=FGA_TOKEN_FILE)
+    return store, _history(store)
 
 
-def _absent(store: str, read: ModelHistory[dict[str, Any]]) -> str:
+def _absent(store: str, read: ModelHistory[AuthorizationModel]) -> str:
     """What a red run tells an operator: the store's newest model against this checkout's, by name."""
     if read.newest is None:
         return f"store {store} holds no authorization model at all: neither the `openfga-model` hook nor the catalog has written one"
-    shipped, live = shape(model_document()), shape(read.newest)
+    shipped, live = shape(model_document()), shape(read.newest.to_dict(serialize=True))
     missing = {t: sorted(set(rels) - set(live.get(t, []))) for t, rels in shipped.items() if set(rels) - set(live.get(t, []))}
     extra = {t: sorted(set(rels) - set(shipped.get(t, []))) for t, rels in live.items() if set(rels) - set(shipped.get(t, []))}
     names = (
@@ -89,12 +103,12 @@ def _absent(store: str, read: ModelHistory[dict[str, Any]]) -> str:
     )
     return (
         f"store {store} holds no model carrying this checkout's `model.json`, so every service built from it fails closed. "
-        f"Against the newest model {read.newest['id']}, {names}. The `openfga-model` hook and the catalog's boot each "
+        f"Against the newest model {read.newest.id}, {names}. The `openfga-model` hook and the catalog's boot each "
         "write a model the store lacks, so no release carrying this checkout has rolled, or its write failed"
     )
 
 
-def test_the_store_holds_this_checkouts_model(held: tuple[str, ModelHistory[dict[str, Any]]]) -> None:
+def test_the_store_holds_this_checkouts_model(held: tuple[str, ModelHistory[AuthorizationModel]]) -> None:
     store, read = held
 
     assert read.carrying is not None, _absent(store, read)

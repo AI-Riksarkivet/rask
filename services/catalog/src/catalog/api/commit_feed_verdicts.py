@@ -24,12 +24,13 @@ monotonic clock, or the one a test gives both).
 """
 
 import hashlib
+import math
 import threading
 import time
-from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from typing import Any, Literal
 
+from cachetools import TLRUCache
 from pydantic import BaseModel, ConfigDict
 
 from lakehouse.events.door_verdict import DoorMode, DoorVerdict
@@ -80,13 +81,19 @@ class _Kept(BaseModel):
     until: float | None
 
 
+def _believed_until(_key: bytes, kept: _Kept, _now: float) -> float:
+    """Until when ``kept`` is served: an admission until its key list stops being believed, any other verdict until it
+    is evicted."""
+    return math.inf if kept.until is None else kept.until
+
+
 class Verdicts:
-    """The verdicts one replica keeps, at most ``kept`` of them."""
+    """The verdicts one replica keeps, at most ``kept`` of them: a time-aware LRU (`cachetools.TLRUCache`), whose own
+    clock is the verdicts' and which is not thread-safe, so it is used behind the lock."""
 
     def __init__(self, kept: int, *, clock: Callable[[], float] = time.monotonic) -> None:
-        self._most = kept
         self._clock = clock
-        self._kept: OrderedDict[bytes, _Kept] = OrderedDict()
+        self._kept: TLRUCache[bytes, _Kept] = TLRUCache(maxsize=kept, ttu=_believed_until, timer=clock)
         self._lock = threading.Lock()
 
     @staticmethod
@@ -98,13 +105,7 @@ class Verdicts:
         """The verdict kept under ``key``, or ``None`` when none is, or an admission's key list is no longer believed."""
         with self._lock:
             held = self._kept.get(key)
-            if held is None:
-                return None
-            if held.until is not None and self._clock() >= held.until:
-                del self._kept[key]
-                return None
-            self._kept.move_to_end(key)
-            return held.verdict
+        return None if held is None else held.verdict
 
     def keep(self, key: bytes, verdict: Literal["unparseable", "refused"]) -> bool:
         """Keep a verdict that holds until it is evicted, letting the least recently read go past the bound; whether no
@@ -122,10 +123,7 @@ class Verdicts:
         with self._lock:
             first = key not in self._kept
             self._kept[key] = kept
-            self._kept.move_to_end(key)
-            while len(self._kept) > self._most:
-                self._kept.popitem(last=False)
-            return first
+        return first
 
 
 __all__ = ["Judgement", "SignatureRule", "Verdict", "Verdicts", "judge_signature"]

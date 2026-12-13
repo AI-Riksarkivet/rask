@@ -7,25 +7,31 @@ relations behind: measured 2026-09-18 it defined 26/27/26 on warehouse/namespace
 repo's 30/29/29, so `warehouse#maintainer` could not be written and the tuple-granting hook CrashLooped
 on it, wedging the release.
 
-IT LIVES HERE, BESIDE THE MODEL IT WRITES, rather than inline in the chart's hook. The history read
-(:func:`history`) is the part that matters and the part a YAML heredoc cannot test: an OpenFGA model is immutable
-and versioned, so writing unconditionally mints a new id on every upgrade — the store already held 50.
+IT LIVES HERE, BESIDE THE MODEL IT WRITES, rather than inline in the chart's hook. The history read is the part that
+matters, and it is the one every service shares (`fga_provision.model_history`): an OpenFGA model is immutable and
+versioned, so writing unconditionally mints a new id on every upgrade — the store already held 50. The hook speaks to
+OpenFGA through the SDK client every service builds (`fga_provision.client_configuration`), presenting the same
+projected token, with the SDK's own retries off so the wait below is the one retry layer.
 """
 
-import http.client
+import asyncio
 import json
 import logging
-import time
-import urllib.error
-import urllib.parse
-import urllib.request
 from importlib.resources import files
 from typing import Any, Final
 
+import aiohttp
+from openfga_sdk import OpenFgaClient
+from openfga_sdk.configuration import RetryParams
+from openfga_sdk.exceptions import ApiException, ForbiddenException, UnauthorizedException
+from openfga_sdk.models.store import Store
+from openfga_sdk.models.write_authorization_model_request import WriteAuthorizationModelRequest
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from tenacity import AsyncRetrying, retry_if_exception, stop_after_attempt, wait_fixed
 
-from lakehouse.governed.fga_provision import MODEL_MAX_PAGES, MODEL_PAGE_SIZE, ModelHistory, ModelHistoryTooLongError, canonical_model, newest_store
+from lakehouse.governed.fga_provision import client_configuration, model_history, newest_store
+from lakehouse.governed.fga_resilience import ONE_ATTEMPT
 from lakehouse.governed.machine_identity import identity_bearer
 from lakehouse.process.log_handler import setup_logging
 
@@ -57,34 +63,6 @@ def fga_headers(token_file: str | None) -> dict[str, str]:
     return identity_bearer(token_file) if token_file else {}
 
 
-def _call(api: str, path: str, body: dict[str, Any] | None = None, *, token_file: str | None, timeout: float = 30.0) -> dict[str, Any]:
-    data = json.dumps(body).encode() if body is not None else None
-    headers = {"content-type": "application/json"} if data else {}
-    headers |= fga_headers(token_file)
-    request = urllib.request.Request(f"{api.rstrip('/')}{path}", data=data, headers=headers)  # noqa: S310 — in-cluster URL from env
-    with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 — the in-cluster URL above
-        return json.loads(response.read() or b"{}")
-
-
-def history(api: str, store: str, desired: dict[str, Any], *, token_file: str | None) -> ModelHistory[dict[str, Any]]:
-    """The store's models read against ``desired``, newest first and stopped at the first that carries it.
-
-    The same rule the catalog's boot and every service's resolve apply (``fga_provision.ModelHistory``), over
-    OpenFGA's HTTP API. A history longer than ``MODEL_MAX_PAGES`` raises rather than reading as absent,
-    because absent is what makes this hook write.
-    """
-    wanted = canonical_model(desired)
-    read, token = ModelHistory[dict[str, Any]](), ""
-    for _ in range(MODEL_MAX_PAGES):
-        query = f"page_size={MODEL_PAGE_SIZE}" + (f"&continuation_token={urllib.parse.quote(token)}" if token else "")
-        page = _call(api, f"/stores/{store}/authorization-models?{query}", token_file=token_file)
-        read = read.read(page.get("authorization_models") or [], wanted)
-        token = page.get("continuation_token") or ""
-        if read.carrying is not None or not token:
-            return read
-    raise ModelHistoryTooLongError(f"store {store}'s model history exceeded {MODEL_MAX_PAGES} pages; refusing to read it as absent")
-
-
 class ModelHookSettings(BaseSettings):
     """What the chart's `openfga-model` Job is told: where OpenFGA is, the token it presents, and the store when one is pinned."""
 
@@ -95,13 +73,40 @@ class ModelHookSettings(BaseSettings):
     store_id: str = Field(default="", alias="RASK_FGA_STORE_ID")
 
 
-#: What a store still coming up answers a request with: a refused or reset connection, a timeout, a status that is not
-#: 200, a connection closed before the status line, or a body that is not JSON yet. Anything else is not "not ready".
-_NOT_READY: Final = (OSError, http.client.HTTPException, json.JSONDecodeError)
+#: What a store still coming up answers a request with: a refused or reset connection, a timeout, or an answer OpenFGA
+#: gave that is not a refusal of the Job's token. A 401 or a 403 is no store coming up, and neither is a token file the
+#: Job cannot read (`IdentityTokenUnavailableError`, which is none of these).
+_NOT_READY: Final = (ApiException, aiohttp.ClientError, TimeoutError, OSError)
 
 #: How many times the hook asks for the stores, and the seconds between two asks.
 _ATTEMPTS: Final = 60
 _ATTEMPT_SECONDS: Final = 2
+
+#: The longest one read of the stores or of the history waits for OpenFGA's answer, and the longest the write does.
+_READ_TIMEOUT_MILLISECONDS: Final = 30_000
+_WRITE_TIMEOUT_MILLISECONDS: Final = 60_000
+
+
+def _not_ready(exc: BaseException) -> bool:
+    """Whether ``exc`` is a store still coming up, which the hook waits out, and not its token refused."""
+    return isinstance(exc, _NOT_READY) and not isinstance(exc, UnauthorizedException | ForbiddenException)
+
+
+async def _stores_named(api: str, *, token_file: str) -> list[Store]:
+    """The stores named `STORE_NAME`, asked up to `_ATTEMPTS` times `_ATTEMPT_SECONDS` apart while OpenFGA is not ready.
+
+    The stores of the estate's name, never the first page of every store (`fga_provision.newest_store`).
+
+    Raises:
+        UnauthorizedException: OpenFGA refused the Job's token (401), at once.
+        ForbiddenException: OpenFGA refused the Job's token (403), at once.
+        IdentityTokenUnavailableError: The Job's token file cannot be read.
+    """
+    configuration = client_configuration(api, token_file=token_file, timeout_millisec=_READ_TIMEOUT_MILLISECONDS, retry_params=RetryParams(max_retry=0))
+    waiting = AsyncRetrying(retry=retry_if_exception(_not_ready), stop=stop_after_attempt(_ATTEMPTS), wait=wait_fixed(_ATTEMPT_SECONDS), reraise=True)
+    async with OpenFgaClient(configuration) as client:
+        listing = await waiting(client.list_stores, options={"name": STORE_NAME})
+    return list(listing.stores or [])
 
 
 def main() -> int:
@@ -120,47 +125,51 @@ def main() -> int:
         IdentityTokenUnavailableError: The Job's token file cannot be read.
     """
     setup_logging()
-    settings = ModelHookSettings()
+    return asyncio.run(_write(ModelHookSettings()))
+
+
+async def _write(settings: ModelHookSettings) -> int:
+    """`main`'s work on its own event loop: find the store, read its history, write the model it lacks."""
     api, token_file = settings.api_url, settings.token_file
     # The store may still be coming up behind the migrate hook, which is the ordering this hook sits in the middle of.
-    stores: list[dict[str, Any]] = []
-    for attempt in range(_ATTEMPTS):
-        try:
-            # The stores of the estate's name, never the first page of every store (`fga_provision.newest_store`).
-            stores = _call(api, f"/stores?name={urllib.parse.quote(STORE_NAME)}", token_file=token_file).get("stores") or []
-            break
-        except urllib.error.HTTPError as exc:
-            if exc.code in (401, 403):
-                log.error("openfga_model_hook_token_refused", extra={"api": api, "token_file": token_file, "status": exc.code})
-                return 1
-            if attempt == _ATTEMPTS - 1:
-                log.warning("openfga_model_hook_openfga_unreachable", extra={"api": api, "error": str(exc)})
-                return 0
-            time.sleep(_ATTEMPT_SECONDS)
-        except _NOT_READY as exc:
-            if attempt == _ATTEMPTS - 1:
-                log.warning("openfga_model_hook_openfga_unreachable", extra={"api": api, "error": str(exc)})
-                return 0
-            time.sleep(_ATTEMPT_SECONDS)
+    try:
+        stores = await _stores_named(api, token_file=token_file)
+    except (UnauthorizedException, ForbiddenException) as exc:
+        log.error("openfga_model_hook_token_refused", extra={"api": api, "token_file": token_file, "status": exc.status})
+        return 1
+    except _NOT_READY as exc:
+        log.warning("openfga_model_hook_openfga_unreachable", extra={"api": api, "error": str(exc)})
+        return 0
 
     named = newest_store(stores, STORE_NAME)
-    store = settings.store_id or (str(named["id"]) if named else "")
+    store = settings.store_id or (str(named.id) if named else "")
     if not store:
         log.info("openfga_model_hook_no_store", extra={"api": api})
         return 0
 
     desired = model_document()
     desired.pop("id", None)
-    held = history(api, store, desired, token_file=token_file)
+    reading = client_configuration(
+        api, token_file=token_file, store_id=store, timeout_millisec=_READ_TIMEOUT_MILLISECONDS, retry_params=RetryParams(max_retry=0)
+    )
+    async with OpenFgaClient(reading) as client:
+        held = await model_history(client, desired, retry=ONE_ATTEMPT)
     if held.carrying is not None:
         log.info(
             "openfga_model_hook_model_already_held",
-            extra={"store": store, "model": held.carrying["id"], "types": len(shape(desired)), "below_newest": held.held_below_newest},
+            extra={"store": store, "model": str(held.carrying.id), "types": len(shape(desired)), "below_newest": held.held_below_newest},
         )
         return 0
-
-    written = _call(api, f"/stores/{store}/authorization-models", desired, token_file=token_file, timeout=60)
-    log.info("openfga_model_hook_model_written", extra={"store": store, "model": written.get("authorization_model_id")})
+    writing = client_configuration(
+        api, token_file=token_file, store_id=store, timeout_millisec=_WRITE_TIMEOUT_MILLISECONDS, retry_params=RetryParams(max_retry=0)
+    )
+    async with OpenFgaClient(writing) as client:
+        written = await client.write_authorization_model(
+            WriteAuthorizationModelRequest(
+                schema_version=desired["schema_version"], type_definitions=desired["type_definitions"], conditions=desired.get("conditions")
+            )
+        )
+    log.info("openfga_model_hook_model_written", extra={"store": store, "model": written.authorization_model_id})
     return 0
 
 
@@ -172,7 +181,6 @@ __all__ = [
     "STORE_NAME",
     "ModelHookSettings",
     "fga_headers",
-    "history",
     "main",
     "model_document",
     "shape",

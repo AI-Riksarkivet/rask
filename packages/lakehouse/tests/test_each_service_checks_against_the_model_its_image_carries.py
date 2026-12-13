@@ -17,7 +17,6 @@ import copy
 import json
 import logging
 import threading
-import urllib.parse
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Self
@@ -79,6 +78,8 @@ class _OpenFga:
         self.history_failures = history_failures
         self.written: list[tuple[str, Any]] = []
         self.pages_per_read: list[int] = []
+        #: The request timeout of the client each history page and each write was asked on, in that order.
+        self.timeouts: list[tuple[str, int | None]] = []
         self.listed = 0
 
     def next_listing(self) -> Any:
@@ -93,6 +94,7 @@ def _client_class(fake: _OpenFga) -> type:
     class _Client:
         def __init__(self, configuration: Any) -> None:
             self._store_id = getattr(configuration, "store_id", None)
+            self._timeout = getattr(configuration, "timeout_millisec", None)
             self._pages: list[dict[str, Any]] = []
 
         async def __aenter__(self) -> _Client:
@@ -115,6 +117,7 @@ def _client_class(fake: _OpenFga) -> type:
 
         async def read_authorization_models(self, options: dict[str, Any] | None = None) -> Any:
             token = int((options or {}).get("continuation_token") or 0)
+            fake.timeouts.append(("read", self._timeout))
             if token == 0 and fake.history_failures:
                 fake.history_failures -= 1
                 raise aiohttp.ClientConnectionError("connection refused")
@@ -129,6 +132,7 @@ def _client_class(fake: _OpenFga) -> type:
 
         async def write_authorization_model(self, request: Any) -> Any:
             fake.written.append((str(self._store_id), request))
+            fake.timeouts.append(("write", self._timeout))
             return answer({"authorization_model_id": "model-WRITTEN"}, WriteAuthorizationModelResponse)
 
     return _Client
@@ -331,91 +335,61 @@ async def test_a_history_past_the_page_bound_is_refused_not_read_as_absent(monke
 # --------------------------------------------------------------------------- the chart's hook
 
 
-class _Http:
-    """OpenFGA's HTTP API as `write_model._call` reaches it, one model per page."""
-
-    def __init__(self, stores: list[dict[str, Any]], histories: dict[str, list[dict[str, Any]]], *, unreachable: bool = False) -> None:
-        self.stores = stores
-        self.histories = histories
-        self.unreachable = unreachable
-        self.written: list[str] = []
-
-    def __call__(self, api: str, path: str, body: dict[str, Any] | None = None, *, token_file: str | None, timeout: float = 30.0) -> dict[str, Any]:
-        del api, token_file, timeout
-        if self.unreachable:
-            raise OSError("connection refused")
-        if path.partition("?")[0] == "/stores":
-            # As an OpenFGA holding more stores than a page answers: the exact matches of the `name` asked for, and for
-            # a listing of every store a first page of 50 older ones, the estate's not among them.
-            wanted = urllib.parse.parse_qs(path.partition("?")[2]).get("name")
-            if wanted is None:
-                return {"stores": [{"id": f"older-{index}", "name": f"older-{index}", "created_at": "2020-01-01T00:00:00Z"} for index in range(50)]}
-            return {"stores": [store for store in self.stores if store.get("name") in wanted]}
-        store_id = path.split("/")[2]
-        if body is not None:
-            self.written.append(store_id)
-            return {"authorization_model_id": "model-WRITTEN"}
-        query = dict(part.split("=", 1) for part in path.split("?", 1)[1].split("&")) if "?" in path else {}
-        token = int(query.get("continuation_token") or 0)
-        models = self.histories[store_id]
-        more = token + 1 < len(models)
-        return {"authorization_models": models[token : token + 1], "continuation_token": str(token + 1) if more else ""}
-
-
-def _run_hook(monkeypatch: pytest.MonkeyPatch, http: _Http, image_model: dict[str, Any], *, pinned: str | None = None) -> int:
+def _run_hook(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fake: _OpenFga, image_model: dict[str, Any], *, pinned: str | None = None) -> int:
+    """The chart's hook, whole, against ``fake`` as the SDK client sees OpenFGA, with no wait between two asks."""
+    token = tmp_path / "token"
+    token.write_text("the-jobs-projected-token\n")
     monkeypatch.setenv("FGA_API_URL", "http://fga:8080")
-    monkeypatch.setenv("RASK_FGA_TOKEN_FILE", "/var/run/secrets/rask/identity/rask-openfga/token")
+    monkeypatch.setenv("RASK_FGA_TOKEN_FILE", str(token))
     if pinned is None:
         monkeypatch.delenv("RASK_FGA_STORE_ID", raising=False)
     else:
         monkeypatch.setenv("RASK_FGA_STORE_ID", pinned)
-    monkeypatch.setattr(write_model, "_call", http)
+    monkeypatch.setattr(write_model, "OpenFgaClient", _client_class(fake))
     monkeypatch.setattr(write_model, "model_document", lambda: json.loads(json.dumps(image_model)))
-    monkeypatch.setattr("time.sleep", lambda _seconds: None)
+    monkeypatch.setattr(write_model, "_ATTEMPT_SECONDS", 0)
     return write_model.main()
 
 
-def test_the_hook_writes_into_the_store_the_estate_uses_not_the_first_one_listed(monkeypatch: pytest.MonkeyPatch) -> None:
-    http = _Http([_SCRATCH, _ESTATE], {"store-SCRATCH": [], "store-ESTATE": [_stored("model-OLDER", OLDER)]})
+def test_the_hook_writes_into_the_store_the_estate_uses_not_the_first_one_listed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    fake = _OpenFga([[_SCRATCH, _ESTATE]], [[_stored("model-OLDER", OLDER)]])
 
-    assert _run_hook(monkeypatch, http, NEWER) == 0
-    assert http.written == ["store-ESTATE"]
+    assert _run_hook(monkeypatch, tmp_path, fake, NEWER) == 0
+    assert ([store for store, _request in fake.written], fake.timeouts) == (["store-ESTATE"], [("read", 30_000), ("write", 60_000)])
 
 
-def test_the_hook_writes_into_a_pinned_store(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_hook_writes_into_a_pinned_store(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Every service honours `RASK_FGA_STORE_ID`, so the hook must write the model into that store and not
     into a newer `lance-catalog` beside it."""
     newer = {"id": "store-NEWER", "name": "lance-catalog", "created_at": "2026-09-28T00:00:00Z"}
-    http = _Http([_ESTATE, newer], {"store-ESTATE": [_stored("model-OLDER", OLDER)], "store-NEWER": []})
+    fake = _OpenFga([[_ESTATE, newer]], [[_stored("model-OLDER", OLDER)]])
 
-    assert _run_hook(monkeypatch, http, NEWER, pinned="store-ESTATE") == 0
-    assert http.written == ["store-ESTATE"]
-
-
-def test_the_hook_does_not_rewrite_a_body_the_store_holds_below_its_newest(monkeypatch: pytest.MonkeyPatch) -> None:
-    http = _Http([_ESTATE], {"store-ESTATE": [_stored("model-NEWER", NEWER), _stored("model-OLDER", OLDER)]})
-
-    assert _run_hook(monkeypatch, http, OLDER) == 0
-    assert http.written == [], "the hook rewrote a body the store already holds"
+    assert _run_hook(monkeypatch, tmp_path, fake, NEWER, pinned="store-ESTATE") == 0
+    assert [store for store, _request in fake.written] == ["store-ESTATE"]
 
 
-@pytest.mark.parametrize(("stores", "unreachable"), [([], False), ([_ESTATE], True)], ids=["no-store-yet", "openfga-unreachable"])
-def test_nothing_to_pre_write_does_not_fail_the_upgrade(monkeypatch: pytest.MonkeyPatch, stores: list[dict[str, Any]], unreachable: bool) -> None:
+def test_the_hook_does_not_rewrite_a_body_the_store_holds_below_its_newest(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    fake = _OpenFga([[_ESTATE]], [[_stored("model-NEWER", NEWER), _stored("model-OLDER", OLDER)]])
+
+    assert _run_hook(monkeypatch, tmp_path, fake, OLDER) == 0
+    assert fake.written == [], "the hook rewrote a body the store already holds"
+
+
+@pytest.mark.parametrize(
+    ("listing", "asked"),
+    [
+        pytest.param([], 1, id="no-store-yet"),
+        pytest.param(aiohttp.ClientConnectionError("connection refused"), write_model._ATTEMPTS, id="openfga-unreachable"),
+    ],
+)
+def test_nothing_to_pre_write_does_not_fail_the_upgrade(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, listing: Any, asked: int) -> None:
     """Pre-upgrade, a failed hook refuses the upgrade before any manifest applies, including one that
-    repairs OpenFGA; the catalog writes its image's model when it boots, so there is nothing to protect."""
-    http = _Http(stores, {"store-ESTATE": []}, unreachable=unreachable)
+    repairs OpenFGA; the catalog writes its image's model when it boots, so there is nothing to protect. An OpenFGA
+    that does not answer is asked its bound of times and no more."""
+    fake = _OpenFga([listing], [[]])
 
-    assert _run_hook(monkeypatch, http, NEWER) == 0
-    assert http.written == []
-
-
-def test_the_hooks_history_past_the_page_bound_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(write_model, "MODEL_MAX_PAGES", 2)
-    http = _Http([_ESTATE], {"store-ESTATE": [_stored(f"model-{n}", NEWER) for n in range(3)]})
-    monkeypatch.setattr(write_model, "_call", http)
-
-    with pytest.raises(ModelHistoryTooLongError):
-        write_model.history("http://fga:8080", "store-ESTATE", OLDER, token_file=None)
+    assert _run_hook(monkeypatch, tmp_path, fake, NEWER) == 0
+    assert (fake.written, fake.listed) == ([], asked)
 
 
 def test_the_model_an_image_carries_is_read_from_disk_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
