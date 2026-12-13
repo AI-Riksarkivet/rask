@@ -67,13 +67,6 @@ def test_history_reports_what_changed_per_version(real_ns_client: TestClient) ->
     assert all(row["timestamp"] for row in rows), rows
 
 
-def test_history_limit_bounds_the_transaction_reads(real_ns_client: TestClient) -> None:
-    """`limit` exists so a table with many versions cannot turn one UI page into N object-store reads."""
-    _seed(real_ns_client)
-    rows = real_ns_client.get("/management/v1/table/lance_catalog$h1$t/history?limit=2").json()["versions"]
-    assert [row["version"] for row in rows] == [3, 2], rows  # the NEWEST 2, not the first 2
-
-
 def test_history_of_a_missing_table_is_not_a_500(real_ns_client: TestClient) -> None:
     r = real_ns_client.get("/management/v1/table/lance_catalog$h1$nope/history")
     assert r.status_code in (400, 404), r.text

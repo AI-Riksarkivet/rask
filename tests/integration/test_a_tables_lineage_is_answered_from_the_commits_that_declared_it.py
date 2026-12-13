@@ -263,6 +263,36 @@ def test_a_commit_on_a_branch_is_answered_on_that_branch_in_its_newest_incarnati
     assert (via_dev["commit"]["ref"], via_dev["commit"]["version"], via_dev["commit"]["job"]) == ("dev", 3, "patch-again")
 
 
+def test_a_tables_history_names_who_committed_each_version_of_main_and_pages_below_its_bound(catalog: GovernedCatalog) -> None:
+    """The commit log joins each version of main to the commit the catalog recorded: its author, and the run its writer
+    named, absent where none was named; a version of the same number on a branch never answers for main's. A page ends
+    with a token naming its last version, the next page starts below it, and a token the door never gave is refused."""
+    on_dev = {"params": {"branch": "dev"}, "content": _rows(3)}
+    _create(catalog, _RAW)
+    catalog.ok(f"/v1/table/{_RAW}/branches/create", "alice", json={"name": "dev"})
+    catalog.ok(f"/v1/table/{_RAW}/insert", "alice", **on_dev, headers=_run("patch"))
+    catalog.ok(f"/v1/table/{_RAW}/insert", "alice", content=_rows(4), headers=_ARROW)
+    catalog.ok(f"/v1/table/{_RAW}/insert", "alice", content=_rows(5), headers=_run("clean"))
+
+    first = _get(catalog, f"/management/v1/table/{_RAW}/history?limit=2")
+    rest = _get(catalog, f"/management/v1/table/{_RAW}/history?limit=2&page_token={first['page_token']}")
+    refused = [
+        catalog.client.get(f"/management/v1/table/{_RAW}/history", params={"page_token": token}, headers=catalog.bearer("alice"))
+        for token in ("v2", "9" * 5000)
+    ]
+
+    def who(page: dict[str, Any]) -> list[tuple[int, str | None, str | None, str | None]]:
+        return [(row["version"], row.get("author"), row.get("job"), row.get("run_id")) for row in page["versions"]]
+
+    assert (who(first), first["page_token"], who(rest), "page_token" in rest) == (
+        [(3, "dex~alice", "clean", str(uuid.uuid5(uuid.NAMESPACE_URL, "clean"))), (2, "dex~alice", None, None)],
+        "2",
+        [(1, "dex~alice", None, None)],
+        False,
+    )
+    assert [(answer.status_code, answer.json()["code"]) for answer in refused] == [(400, 13), (400, 13)]
+
+
 def test_an_input_renamed_after_its_door_judged_it_is_still_the_input_its_commit_names(
     catalog: GovernedCatalog, bus: BusDouble, monkeypatch: pytest.MonkeyPatch
 ) -> None:

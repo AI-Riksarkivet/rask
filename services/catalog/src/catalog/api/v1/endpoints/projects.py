@@ -391,7 +391,7 @@ async def list_projects(*, context: AuthzContextDep, database: DatabaseDep, limi
         relation="member",
         fetch=fetch,
         objects_of=judged_on,
-        after=read_listing_token(page_token),
+        after=read_listing_token(page_token, ListingKey),
         limit=limit,
     )
     tenants = await _tenants(database, page)

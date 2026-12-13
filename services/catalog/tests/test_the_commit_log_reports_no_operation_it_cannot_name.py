@@ -60,7 +60,7 @@ def compacted(tmp_path: Path, catalog_pool: Database) -> DoorTable:
 
 
 def _history(table: DoorTable) -> dict[int, Any]:
-    rows = versions.table_history(table, StorageOptions())
+    rows = versions.table_history(table, StorageOptions()).rows
     return {int(row["version"]): row["operation"] for row in rows}
 
 

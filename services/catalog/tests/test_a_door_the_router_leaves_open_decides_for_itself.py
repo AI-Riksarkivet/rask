@@ -226,6 +226,7 @@ _DOORS: list[_Door] = [
     _Refusing(method="POST", route="/management/v1/warehouses/{warehouse_id}/release", params={"warehouse_id": WAREHOUSE}, body={}, refused=_NOT_FOUND),
     _Refusing(method="POST", route="/management/v1/warehouses/{warehouse_id}/validate", params={"warehouse_id": WAREHOUSE}, refused=_NOT_FOUND),
     _Refusing(method="GET", route="/management/v1/warehouses/{warehouse_id}/trash", params={"warehouse_id": WAREHOUSE}),
+    _Refusing(method="GET", route="/management/v1/warehouses/{warehouse_id}/statistics", params={"warehouse_id": WAREHOUSE}),
     # Maintenance's reclaim of a trash record, every door asked before any record is read, so the uuid names none.
     _Refusing(method="POST", route="/management/v1/trash/{kind}/{uuid}/credentials", params={"kind": "table", "uuid": ROLE}),
     _Refusing(method="POST", route="/management/v1/trash/{kind}/{uuid}/release", params={"kind": "table", "uuid": ROLE}),
@@ -264,6 +265,7 @@ _DOORS: list[_Door] = [
     _Listing(method="GET", route="/management/v1/projects", shown={"projects": [], "page_token": None}),
     _Listing(method="GET", route="/management/v1/warehouses", shown={"warehouses": []}),
     _Listing(method="GET", route="/v1/table", shown={"tables": []}),
+    _Listing(method="GET", route="/management/v1/tables", shown={"tables": []}),
     _Listing(method="GET", route="/management/v1/erasures", shown={"obligations": [], "page_token": None}),
     _Listing(method="GET", route="/management/v1/maintenance/due", shown={"tables": [], "page_token": None}),
     # The commit feed, whose every event is judged on the tables it names, on a bus whose stream holds nothing.

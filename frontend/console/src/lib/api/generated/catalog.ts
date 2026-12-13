@@ -2275,21 +2275,15 @@ export interface paths {
         };
         /**
          * Table History
-         * @description The table's commit log — one row per version, newest first: **what** changed and **when**.
+         * @description The table's commit log, a page at a time — one row per version, newest first: **what** changed, **when**, and
+         *     **who** committed it.
          *
-         *     Answers the question a catalog history view asks, from the format itself rather than from a
-         *     side-table we would have to keep in sync. Lance is immutable and append-only at the manifest level, so
-         *     ``versions()`` gives the timestamps and the transaction log gives the substance: the operation kind, the
-         *     delete predicate exactly as the caller wrote it, which fields an update rewrote, fragment deltas, and
-         *     whether the schema was set at that version.
-         *
-         *     **It does not answer WHO, deliberately.** Lance's transaction log has no notion of a user and should not
-         *     have one — identity is this estate's concern, not the format's. The actor per version already lives in
-         *     the lineage store, on the ``rask_author`` run facet
-         *     (``GET /datasets/{name}/producers`` → ``dataset_version`` + ``author`` + ``operation``), which is written
-         *     from the verified caller's principal key on every governed write. A who/when/what view joins the two on the version
-         *     number. Two sources, each authoritative for its own half — a third that merged them would just be a copy
-         *     of one of them, free to drift.
+         *     WHAT and WHEN come from the format itself: ``versions()`` gives the timestamps and the transaction log the substance
+         *     (the operation kind, the delete predicate exactly as the caller wrote it, which fields an update rewrote, fragment
+         *     deltas, whether the schema was set). WHO is the catalog's own record, not the format's: every commit the catalog
+         *     announces leaves its provenance as a row of its database (ADR 0231), and the page's versions are joined to those rows
+         *     of the table's main in one statement, so each row carries the ``author`` the catalog verified and the ``run_id``,
+         *     ``job_namespace`` and ``job`` its writer named, each absent where none is recorded.
          *
          *     The describer's: ``can_get_metadata`` on the table, the same rung as describe/list-versions. A commit log is
          *     metadata about the data, so it is gated exactly like the schema is rather than being treated as public. One field
@@ -2301,8 +2295,12 @@ export interface paths {
          *     ever arrives. Pinned by
          *     ``services/catalog/tests/test_fga_model_contract.py::test_a_door_admits_the_rung_its_tier_names_and_refuses_the_one_below``.
          *
-         *     ``limit`` bounds the per-version transaction reads — a table with 10k versions must not turn a UI page
-         *     into 10k object-store round trips.
+         *     ``limit`` bounds one page's transaction reads, at most 200, so a table with 10k versions never turns a UI page
+         *     into 10k object-store round trips; ``page_token`` reaches every version below, with no ceiling on the history.
+         *
+         *     Raises:
+         *         InvalidInputError: ``page_token`` is not a token this door gave.
+         *         ServiceUnavailableError: The catalog's database did not answer the provenance read.
          */
         get: operations["table_history_management_v1_table__id__history_get"];
         put?: never;
@@ -2684,6 +2682,30 @@ export interface paths {
          *     ``can_get_metadata`` on the table.
          */
         get: operations["table_upstream_management_v1_table__id__upstream_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/management/v1/tables": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search Tables
+         * @description The tables the caller may see that every filter given matches, a page at a time; none given lists every one.
+         *
+         *     Each table is judged on ``can_get_metadata`` on its own uuid, the rung the table listing (`GET /v1/table`) asks, so
+         *     the answer names only tables the caller could describe, and a page fills from those. The page token is opaque and
+         *     resumes after the last table served; one this door did not give is refused 400.
+         */
+        get: operations["search_tables_management_v1_tables_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3228,6 +3250,38 @@ export interface paths {
          *     delete started and stopped is released too, and its project's admin finishes that delete.
          */
         post: operations["release_warehouse_management_v1_warehouses__warehouse_id__release_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/management/v1/warehouses/{warehouse_id}/statistics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Warehouse Statistics
+         * @description Every table and namespace standing beneath the warehouse, or beneath ``namespace`` in it, and the same counts for
+         *     each namespace directly there that the caller may describe.
+         *
+         *     **The counts include tables and namespaces the caller may not see**: they are read from the catalog's rows and the
+         *     warehouse's index, not judged one by one. So the door asks ``can_get_metadata`` on the warehouse, and, where a
+         *     namespace is named, on that namespace too, a namespace the caller may not describe answered as one that is not there.
+         *     A table stands from the door that makes it until its drop; one in the trash is not counted.
+         *
+         *     Raises:
+         *         PermissionDeniedError: The caller may not describe the warehouse.
+         *         NamespaceNotFoundError: No such warehouse, or no such namespace in it the caller may describe.
+         *         InvalidInputError: ``namespace`` does not lie in the warehouse.
+         *         ServiceUnavailableError: The catalog's database or the warehouse's store did not answer.
+         */
+        get: operations["warehouse_statistics_management_v1_warehouses__warehouse_id__statistics_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -8026,6 +8080,19 @@ export interface components {
             version?: number | null;
         };
         /**
+         * FoundTableAnswer
+         * @description A table the search found: its name (``<warehouse>$<namespace>$<table>``) and the uuid its grants are held by.
+         */
+        FoundTableAnswer: {
+            /** Name */
+            name: string;
+            /**
+             * Uuid
+             * Format: uuid
+             */
+            uuid: string;
+        };
+        /**
          * FragmentStats
          * @description FragmentStats
          */
@@ -8289,13 +8356,21 @@ export interface components {
          *
          *     OPEN ON PURPOSE: beside the fields named here a row carries whichever detail fields its operation has in Lance's
          *     transaction (`tables.versions._TXN_DETAIL_FIELDS`), a list as its count, so an operation a later Lance adds is
-         *     listed with what it carries rather than dropped by a closed shape.
+         *     listed with what it carries rather than dropped by a closed shape. A field the version has no value for is absent.
          */
         HistoryRow: {
+            /** Author */
+            author?: string | null;
+            /** Job */
+            job?: string | null;
+            /** Job Namespace */
+            job_namespace?: string | null;
             /** Operation */
             operation?: string | null;
             /** Predicate */
             predicate?: string | null;
+            /** Run Id */
+            run_id?: string | null;
             /** Schema Set */
             schema_set?: boolean | null;
             /** Timestamp */
@@ -9094,6 +9169,18 @@ export interface components {
             relation: string;
             /** User */
             user: string;
+        };
+        /**
+         * NamespaceCount
+         * @description A namespace directly in the place counted, and the tables and namespaces beneath it at any depth.
+         */
+        NamespaceCount: {
+            /** Namespace */
+            namespace: string;
+            /** Namespaces */
+            namespaces: number;
+            /** Tables */
+            tables: number;
         };
         /**
          * NamespaceExistsRequest
@@ -10255,9 +10342,12 @@ export interface components {
         };
         /**
          * TableHistory
-         * @description The table's commit log, newest first.
+         * @description A page of the table's commit log, newest first, and the token that continues it below the last version served
+         *     (absent once the oldest version is served).
          */
         TableHistory: {
+            /** Page Token */
+            page_token?: string | null;
             /** Table */
             table: string;
             /** Versions */
@@ -10281,6 +10371,16 @@ export interface components {
             tables: components["schemas"]["LineageTable"][];
             /** Uuid */
             uuid: string;
+        };
+        /**
+         * TableSearchListing
+         * @description A page of the tables found, in the order of their names, and the token that resumes after it (absent at the end).
+         */
+        TableSearchListing: {
+            /** Page Token */
+            page_token?: string | null;
+            /** Tables */
+            tables: components["schemas"]["FoundTableAnswer"][];
         };
         /**
          * TableVersion
@@ -10766,6 +10866,25 @@ export interface components {
             /** Root Uri */
             root_uri: string;
             status: components["schemas"]["WarehouseStatus"];
+        };
+        /**
+         * WarehouseStatistics
+         * @description What stands beneath a warehouse, or beneath one of its namespaces where one is named, at any depth.
+         *
+         *     Each count includes the tables and namespaces the caller may not see; ``children`` names only the namespaces directly
+         *     in the place counted that the caller may describe, so their counts need not add up to the place's.
+         */
+        WarehouseStatistics: {
+            /** Children */
+            children: components["schemas"]["NamespaceCount"][];
+            /** Namespace */
+            namespace?: string | null;
+            /** Namespaces */
+            namespaces: number;
+            /** Tables */
+            tables: number;
+            /** Warehouse */
+            warehouse: string;
         };
         /**
          * WarehouseStatus
@@ -16232,6 +16351,8 @@ export interface operations {
         parameters: {
             query?: {
                 limit?: number;
+                /** @description The token a page answered: the next page starts below the last version it served. */
+                page_token?: string | null;
                 /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
                 delimiter?: string | null;
             };
@@ -17161,6 +17282,69 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TableLineage"];
+                };
+            };
+            /** @description Validation Error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    /** @description How many seconds to wait before retrying. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    search_tables_management_v1_tables_get: {
+        parameters: {
+            query?: {
+                /** @description Text a table's name holds, whatever its case (`orders` finds `acme$sales$Orders`), or a table's uuid, which finds that table. At most 255 characters. */
+                q?: string | null;
+                /** @description Only tables in this warehouse. */
+                warehouse?: string | null;
+                /** @description Only tables beneath this namespace, named in full (`acme$sales`). */
+                namespace?: string | null;
+                /** @description Only tables carrying a label of this name. */
+                label?: string | null;
+                page_token?: string | null;
+                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                delimiter?: string | null;
+                /** @description An inclusive upper bound of the number of results. An absent limit, or one above 1000, is answered at most 1000 results and a page_token that continues the listing. Zero and below are refused 400. */
+                limit?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TableSearchListing"];
                 };
             };
             /** @description Validation Error */
@@ -18332,6 +18516,62 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WarehouseResponse"];
+                };
+            };
+            /** @description Validation Error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    /** @description How many seconds to wait before retrying. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    warehouse_statistics_management_v1_warehouses__warehouse_id__statistics_get: {
+        parameters: {
+            query?: {
+                /** @description Count beneath this namespace of the warehouse, named in full (`acme$sales`), rather than beneath the warehouse. */
+                namespace?: string | null;
+                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                delimiter?: string | null;
+            };
+            header?: never;
+            path: {
+                warehouse_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WarehouseStatistics"];
                 };
             };
             /** @description Validation Error */

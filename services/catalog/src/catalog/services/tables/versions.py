@@ -8,7 +8,7 @@ from typing import Any, Final, cast
 import lance
 import pyarrow as pa
 from lance_namespace import DescribeTransactionRequest, ServiceUnavailableError, TableBranchNotFoundError
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from catalog.core import manifest_bytes
 from catalog.core.base_judge import BaseJudge
@@ -372,26 +372,33 @@ _TXN_DETAIL_FIELDS = (
 _TXN_FIELD_RENAMES: Final = frozendict({"version": "restored_from"})
 
 
-def table_history(table: table_claims.DoorTable, so: StorageOptions, limit: int = 50) -> list[dict[str, Any]]:
-    """The table's commit log: one row per version, newest first — what changed, and when.
+class HistoryPage(BaseModel):
+    """A page of a table's commit log, newest first, and the version the next page starts below (``None`` at the end)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    rows: list[dict[str, Any]]
+    before: int | None
+
+
+def table_history(table: table_claims.DoorTable, so: StorageOptions, limit: int = 50, *, before: int | None = None) -> HistoryPage:
+    """A page of the table's commit log: one row per version below ``before`` (every version where ``None``), newest
+    first, at most ``limit`` of them — what changed, and when.
 
     Lance is immutable and append-only at the manifest level, so the history is not something we have to
     keep a side-table for: ``versions()`` supplies the WHEN and the transaction log supplies the WHAT
     (operation kind, the delete predicate as the caller wrote it, which fields an update rewrote, fragment
-    deltas). This reads both and joins them by version.
-
-    It deliberately does NOT answer WHO. Lance's transaction log has no notion of a user and should not —
-    identity is our concern, not the format's. The actor per version lives in the lineage store's
-    ``rask_author`` run facet (``GET /datasets/{name}/producers`` returns ``dataset_version`` + ``author`` +
-    ``operation``), so a caller that wants who/when/what joins this with that on the version number. Two
-    sources, each authoritative for its own half; inventing a third would mean keeping a copy of one of
-    them in sync.
+    deltas). This reads both and joins them by version. WHO made a version is the catalog's own record, not the
+    format's: the door joins its provenance rows to the page (ADR 0231).
 
     ``limit`` bounds the transaction reads, not the versions list: a table with 10k versions should not
-    become 10k object-store round trips because a UI asked for a page.
+    become 10k object-store round trips because a UI asked for a page. The page is keyed by the version, so a deeper
+    page is asked for with the last version served and costs the same.
     """
     dataset = table.open_unchecked(so)
-    versions = sorted(dataset.versions(), key=lambda v: int(v["version"]), reverse=True)[:limit]
+    by_number = {int(entry["version"]): entry for entry in dataset.versions()}
+    below = sorted((number for number in by_number if before is None or number < before), reverse=True)
+    versions = [by_number[number] for number in below[:limit]]
     out: list[dict[str, Any]] = []
     for entry in versions:
         version = int(entry["version"])
@@ -437,4 +444,4 @@ def table_history(table: table_claims.DoorTable, so: StorageOptions, limit: int 
         # a reader is most likely to be hunting for.
         row["schema_set"] = any(getattr(op, name, None) is not None for name in ("new_schema", "schema"))
         out.append(row)
-    return out
+    return HistoryPage(rows=out, before=int(versions[-1]["version"]) if len(below) > limit else None)

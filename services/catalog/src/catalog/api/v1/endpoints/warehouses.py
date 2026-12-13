@@ -641,7 +641,7 @@ async def list_warehouses(*, context: AuthzContextDep, database: DatabaseDep, li
         relation="can_get_metadata",
         fetch=fetch,
         objects_of=judged_on,
-        after=read_listing_token(page_token),
+        after=read_listing_token(page_token, ListingKey),
         limit=limit,
     )
     return WarehouseListing(warehouses=[WarehouseResponse.of(record) for record in page], page_token=listing_token(last))

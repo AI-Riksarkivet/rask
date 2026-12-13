@@ -6,7 +6,7 @@ That is a property of this service's listings, not of pagination in general: an 
 precondition.
 """
 
-__all__ = ["paginate"]
+__all__ = ["paginate", "refuse_nul"]
 
 
 def paginate(names: list[str], page_token: str | None, limit: int | None) -> tuple[list[str], str | None]:
@@ -22,3 +22,15 @@ def paginate(names: list[str], page_token: str | None, limit: int | None) -> tup
         return names, None
     page = names[:limit]
     return page, (page[-1] if page else None)
+
+
+def refuse_nul(value: str) -> str:
+    """``value``, a listing key's text, refused when it holds a NUL: no name holds one and Postgres text cannot carry one,
+    so a page token carrying one was not given by a listing.
+
+    Raises:
+        ValueError: ``value`` holds a NUL.
+    """
+    if "\x00" in value:
+        raise ValueError("a listing key holds no NUL")
+    return value

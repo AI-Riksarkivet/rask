@@ -7354,6 +7354,26 @@
         "title": "FloorRaised",
         "type": "object"
       },
+      "FoundTableAnswer": {
+        "description": "A table the search found: its name (``<warehouse>$<namespace>$<table>``) and the uuid its grants are held by.",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "uuid": {
+            "format": "uuid",
+            "title": "Uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "uuid"
+        ],
+        "title": "FoundTableAnswer",
+        "type": "object"
+      },
       "FragmentStats": {
         "description": "FragmentStats",
         "properties": {
@@ -7959,8 +7979,41 @@
       },
       "HistoryRow": {
         "additionalProperties": true,
-        "description": "One version of the table's commit log.\n\nOPEN ON PURPOSE: beside the fields named here a row carries whichever detail fields its operation has in Lance's\ntransaction (`tables.versions._TXN_DETAIL_FIELDS`), a list as its count, so an operation a later Lance adds is\nlisted with what it carries rather than dropped by a closed shape.",
+        "description": "One version of the table's commit log.\n\nOPEN ON PURPOSE: beside the fields named here a row carries whichever detail fields its operation has in Lance's\ntransaction (`tables.versions._TXN_DETAIL_FIELDS`), a list as its count, so an operation a later Lance adds is\nlisted with what it carries rather than dropped by a closed shape. A field the version has no value for is absent.",
         "properties": {
+          "author": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Author"
+          },
+          "job": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job"
+          },
+          "job_namespace": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Namespace"
+          },
           "operation": {
             "anyOf": [
               {
@@ -7982,6 +8035,18 @@
               }
             ],
             "title": "Predicate"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
           },
           "schema_set": {
             "anyOf": [
@@ -9826,6 +9891,30 @@
           "object"
         ],
         "title": "NamedAccessTuple",
+        "type": "object"
+      },
+      "NamespaceCount": {
+        "description": "A namespace directly in the place counted, and the tables and namespaces beneath it at any depth.",
+        "properties": {
+          "namespace": {
+            "title": "Namespace",
+            "type": "string"
+          },
+          "namespaces": {
+            "title": "Namespaces",
+            "type": "integer"
+          },
+          "tables": {
+            "title": "Tables",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "namespace",
+          "tables",
+          "namespaces"
+        ],
+        "title": "NamespaceCount",
         "type": "object"
       },
       "NamespaceExistsRequest": {
@@ -12512,8 +12601,19 @@
         "type": "object"
       },
       "TableHistory": {
-        "description": "The table's commit log, newest first.",
+        "description": "A page of the table's commit log, newest first, and the token that continues it below the last version served\n(absent once the oldest version is served).",
         "properties": {
+          "page_token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Token"
+          },
           "table": {
             "title": "Table",
             "type": "string"
@@ -12580,6 +12680,34 @@
           "complete"
         ],
         "title": "TableLineage",
+        "type": "object"
+      },
+      "TableSearchListing": {
+        "description": "A page of the tables found, in the order of their names, and the token that resumes after it (absent at the end).",
+        "properties": {
+          "page_token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Token"
+          },
+          "tables": {
+            "items": {
+              "$ref": "#/components/schemas/FoundTableAnswer"
+            },
+            "title": "Tables",
+            "type": "array"
+          }
+        },
+        "required": [
+          "tables"
+        ],
+        "title": "TableSearchListing",
         "type": "object"
       },
       "TableVersion": {
@@ -13625,6 +13753,49 @@
           "created_at"
         ],
         "title": "WarehouseResponse",
+        "type": "object"
+      },
+      "WarehouseStatistics": {
+        "description": "What stands beneath a warehouse, or beneath one of its namespaces where one is named, at any depth.\n\nEach count includes the tables and namespaces the caller may not see; ``children`` names only the namespaces directly\nin the place counted that the caller may describe, so their counts need not add up to the place's.",
+        "properties": {
+          "children": {
+            "items": {
+              "$ref": "#/components/schemas/NamespaceCount"
+            },
+            "title": "Children",
+            "type": "array"
+          },
+          "namespace": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Namespace"
+          },
+          "namespaces": {
+            "title": "Namespaces",
+            "type": "integer"
+          },
+          "tables": {
+            "title": "Tables",
+            "type": "integer"
+          },
+          "warehouse": {
+            "title": "Warehouse",
+            "type": "string"
+          }
+        },
+        "required": [
+          "warehouse",
+          "tables",
+          "namespaces",
+          "children"
+        ],
+        "title": "WarehouseStatistics",
         "type": "object"
       },
       "WarehouseStatus": {
@@ -23627,7 +23798,7 @@
     },
     "/management/v1/table/{id}/history": {
       "get": {
-        "description": "The table's commit log \u2014 one row per version, newest first: **what** changed and **when**.\n\nAnswers the question a catalog history view asks, from the format itself rather than from a\nside-table we would have to keep in sync. Lance is immutable and append-only at the manifest level, so\n``versions()`` gives the timestamps and the transaction log gives the substance: the operation kind, the\ndelete predicate exactly as the caller wrote it, which fields an update rewrote, fragment deltas, and\nwhether the schema was set at that version.\n\n**It does not answer WHO, deliberately.** Lance's transaction log has no notion of a user and should not\nhave one \u2014 identity is this estate's concern, not the format's. The actor per version already lives in\nthe lineage store, on the ``rask_author`` run facet\n(``GET /datasets/{name}/producers`` \u2192 ``dataset_version`` + ``author`` + ``operation``), which is written\nfrom the verified caller's principal key on every governed write. A who/when/what view joins the two on the version\nnumber. Two sources, each authoritative for its own half \u2014 a third that merged them would just be a copy\nof one of them, free to drift.\n\nThe describer's: ``can_get_metadata`` on the table, the same rung as describe/list-versions. A commit log is\nmetadata about the data, so it is gated exactly like the schema is rather than being treated as public. One field\nof it is data: a delete's or an update's ``predicate`` names row values, so a row carries it only for a caller who\nmay read the table's rows (``can_read_data``, [[LH-570]]).\n\nTHE RUNG IS THE ROUTER'S, and this route has to be NAMED in ``read_actions.META_READ_ACTIONS`` to get it:\n``authorize`` is a router-wide dependency, so an unnamed suffix is refused for every caller and no reader\never arrives. Pinned by\n``services/catalog/tests/test_fga_model_contract.py::test_a_door_admits_the_rung_its_tier_names_and_refuses_the_one_below``.\n\n``limit`` bounds the per-version transaction reads \u2014 a table with 10k versions must not turn a UI page\ninto 10k object-store round trips.",
+        "description": "The table's commit log, a page at a time \u2014 one row per version, newest first: **what** changed, **when**, and\n**who** committed it.\n\nWHAT and WHEN come from the format itself: ``versions()`` gives the timestamps and the transaction log the substance\n(the operation kind, the delete predicate exactly as the caller wrote it, which fields an update rewrote, fragment\ndeltas, whether the schema was set). WHO is the catalog's own record, not the format's: every commit the catalog\nannounces leaves its provenance as a row of its database (ADR 0231), and the page's versions are joined to those rows\nof the table's main in one statement, so each row carries the ``author`` the catalog verified and the ``run_id``,\n``job_namespace`` and ``job`` its writer named, each absent where none is recorded.\n\nThe describer's: ``can_get_metadata`` on the table, the same rung as describe/list-versions. A commit log is\nmetadata about the data, so it is gated exactly like the schema is rather than being treated as public. One field\nof it is data: a delete's or an update's ``predicate`` names row values, so a row carries it only for a caller who\nmay read the table's rows (``can_read_data``, [[LH-570]]).\n\nTHE RUNG IS THE ROUTER'S, and this route has to be NAMED in ``read_actions.META_READ_ACTIONS`` to get it:\n``authorize`` is a router-wide dependency, so an unnamed suffix is refused for every caller and no reader\never arrives. Pinned by\n``services/catalog/tests/test_fga_model_contract.py::test_a_door_admits_the_rung_its_tier_names_and_refuses_the_one_below``.\n\n``limit`` bounds one page's transaction reads, at most 200, so a table with 10k versions never turns a UI page\ninto 10k object-store round trips; ``page_token`` reaches every version below, with no ceiling on the history.\n\nRaises:\n    InvalidInputError: ``page_token`` is not a token this door gave.\n    ServiceUnavailableError: The catalog's database did not answer the provenance read.",
         "operationId": "table_history_management_v1_table__id__history_get",
         "parameters": [
           {
@@ -23649,6 +23820,24 @@
               "minimum": 1,
               "title": "Limit",
               "type": "integer"
+            }
+          },
+          {
+            "description": "The token a page answered: the next page starts below the last version it served.",
+            "in": "query",
+            "name": "page_token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The token a page answered: the next page starts below the last version it served.",
+              "title": "Page Token"
             }
           },
           {
@@ -25465,6 +25654,203 @@
         "summary": "Table Upstream",
         "tags": [
           "lineage"
+        ]
+      }
+    },
+    "/management/v1/tables": {
+      "get": {
+        "description": "The tables the caller may see that every filter given matches, a page at a time; none given lists every one.\n\nEach table is judged on ``can_get_metadata`` on its own uuid, the rung the table listing (`GET /v1/table`) asks, so\nthe answer names only tables the caller could describe, and a page fills from those. The page token is opaque and\nresumes after the last table served; one this door did not give is refused 400.",
+        "operationId": "search_tables_management_v1_tables_get",
+        "parameters": [
+          {
+            "description": "Text a table's name holds, whatever its case (`orders` finds `acme$sales$Orders`), or a table's uuid, which finds that table. At most 255 characters.",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 255,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Text a table's name holds, whatever its case (`orders` finds `acme$sales$Orders`), or a table's uuid, which finds that table. At most 255 characters.",
+              "title": "Q"
+            }
+          },
+          {
+            "description": "Only tables in this warehouse.",
+            "in": "query",
+            "name": "warehouse",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only tables in this warehouse.",
+              "title": "Warehouse"
+            }
+          },
+          {
+            "description": "Only tables beneath this namespace, named in full (`acme$sales`).",
+            "in": "query",
+            "name": "namespace",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only tables beneath this namespace, named in full (`acme$sales`).",
+              "title": "Namespace"
+            }
+          },
+          {
+            "description": "Only tables carrying a label of this name.",
+            "in": "query",
+            "name": "label",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only tables carrying a label of this name.",
+              "title": "Label"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page_token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Page Token"
+            }
+          },
+          {
+            "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
+            "in": "query",
+            "name": "delimiter",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
+              "title": "Delimiter"
+            }
+          },
+          {
+            "description": "An inclusive upper bound of the number of results. An absent limit, or one above 1000, is answered at most 1000 results and a page_token that continues the listing. Zero and below are refused 400.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An inclusive upper bound of the number of results. An absent limit, or one above 1000, is answered at most 1000 results and a page_token that continues the listing. Zero and below are refused 400.",
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TableSearchListing"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "How many seconds to wait before retrying.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Search Tables",
+        "tags": [
+          "table-search"
         ]
       }
     },
@@ -27623,6 +28009,119 @@
         "summary": "Release Warehouse",
         "tags": [
           "warehouse"
+        ]
+      }
+    },
+    "/management/v1/warehouses/{warehouse_id}/statistics": {
+      "get": {
+        "description": "Every table and namespace standing beneath the warehouse, or beneath ``namespace`` in it, and the same counts for\neach namespace directly there that the caller may describe.\n\n**The counts include tables and namespaces the caller may not see**: they are read from the catalog's rows and the\nwarehouse's index, not judged one by one. So the door asks ``can_get_metadata`` on the warehouse, and, where a\nnamespace is named, on that namespace too, a namespace the caller may not describe answered as one that is not there.\nA table stands from the door that makes it until its drop; one in the trash is not counted.\n\nRaises:\n    PermissionDeniedError: The caller may not describe the warehouse.\n    NamespaceNotFoundError: No such warehouse, or no such namespace in it the caller may describe.\n    InvalidInputError: ``namespace`` does not lie in the warehouse.\n    ServiceUnavailableError: The catalog's database or the warehouse's store did not answer.",
+        "operationId": "warehouse_statistics_management_v1_warehouses__warehouse_id__statistics_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "warehouse_id",
+            "required": true,
+            "schema": {
+              "title": "Warehouse Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Count beneath this namespace of the warehouse, named in full (`acme$sales`), rather than beneath the warehouse.",
+            "in": "query",
+            "name": "namespace",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Count beneath this namespace of the warehouse, named in full (`acme$sales`), rather than beneath the warehouse.",
+              "title": "Namespace"
+            }
+          },
+          {
+            "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
+            "in": "query",
+            "name": "delimiter",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
+              "title": "Delimiter"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WarehouseStatistics"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "How many seconds to wait before retrying.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Warehouse Statistics",
+        "tags": [
+          "warehouse-statistics"
         ]
       }
     },

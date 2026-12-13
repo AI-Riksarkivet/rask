@@ -7,7 +7,8 @@ ops answer 406, since the catalog judges one table version at a time (:func:`_ba
 
 import logging
 from functools import partial
-from typing import Annotated
+from typing import Annotated, Final
+from uuid import UUID
 
 from fastapi import APIRouter, Query
 from fastapi.concurrency import run_in_threadpool
@@ -79,7 +80,7 @@ class HistoryRow(BaseModel):
 
     OPEN ON PURPOSE: beside the fields named here a row carries whichever detail fields its operation has in Lance's
     transaction (`tables.versions._TXN_DETAIL_FIELDS`), a list as its count, so an operation a later Lance adds is
-    listed with what it carries rather than dropped by a closed shape.
+    listed with what it carries rather than dropped by a closed shape. A field the version has no value for is absent.
     """
 
     model_config = ConfigDict(extra="allow")
@@ -94,49 +95,65 @@ class HistoryRow(BaseModel):
     predicate: str | None = None
     #: Whether the version set the table's columns.
     schema_set: bool | None = None
+    #: Who committed the version, the verified caller the catalog recorded it for; absent where the catalog recorded no
+    #: commit of it (a version committed past every door, or one older than the catalog's provenance).
+    author: str | None = None
+    #: The run that wrote the version, as its writer named it in the commit's Context; absent where it named none.
+    run_id: UUID | None = None
+    job_namespace: str | None = None
+    job: str | None = None
 
 
 class TableHistory(BaseModel):
-    """The table's commit log, newest first."""
+    """A page of the table's commit log, newest first, and the token that continues it below the last version served
+    (absent once the oldest version is served)."""
 
     table: str
     versions: list[HistoryRow]
+    page_token: str | None = None
+
+
+#: The highest version Lance numbers (a u64), and the digits it takes.
+_MOST_VERSION: Final = 2**64 - 1
+_MOST_VERSION_DIGITS: Final = len(str(_MOST_VERSION))
+
+
+def _history_token(page_token: str | None) -> int | None:
+    """The version a history page starts below, read off its token: a version number, as the door gave it.
+
+    Raises:
+        InvalidInputError: The token is not one this door gives.
+    """
+    if not page_token:
+        return None
+    # Measured by length first: Python refuses `int()` of more than 4,300 digits, and a version is Lance's u64.
+    if len(page_token) > _MOST_VERSION_DIGITS or not page_token.isascii() or not page_token.isdigit() or int(page_token) > _MOST_VERSION:
+        raise InvalidInputError(f"page_token must be the version number a history page answered, got {page_token[:_MOST_VERSION_DIGITS]!r}")
+    return int(page_token)
 
 
 @management_router.get("/{id}/history", response_model_exclude_none=True)
-async def table_history(
+async def table_history(  # noqa: PLR0913 — the table, the store, the caller, the database and the page
     *,
     id: str,
     table: DoorTableDep,
     so: StorageOptionsDep,
     token: CurrentToken,
     client: FgaClientDep,
-    # BOUNDED AT THE DOOR, and `ge=1` is the load-bearing half. The implementation slices
-    # `versions()[:limit]`, so a negative value did not mean "no limit" or "one row" — Python read
-    # `?limit=-1` as all-but-the-last and returned nearly the whole history. A bound a minus sign turns
-    # inside out is worse than no bound, because the caller gets a plausible-looking answer.
-    #
-    # `le` makes the ceiling this route's docstring already describes actually true. It is not an
-    # amplification guard: `versions()` cannot manufacture reads that do not exist, so a huge limit on a
-    # five-version table still does five reads. Deeper history should get the keyset cursor the sibling
-    # routes use (`page_token` = last version, `version < page_token`) rather than a raised ceiling.
+    database: DatabaseDep,
+    # `ge=1`: the page is a slice of the versions, and a negative bound would read as all but the last.
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    page_token: Annotated[str | None, Query(description="The token a page answered: the next page starts below the last version it served.")] = None,
 ) -> TableHistory:
-    """The table's commit log — one row per version, newest first: **what** changed and **when**.
+    """The table's commit log, a page at a time — one row per version, newest first: **what** changed, **when**, and
+    **who** committed it.
 
-    Answers the question a catalog history view asks, from the format itself rather than from a
-    side-table we would have to keep in sync. Lance is immutable and append-only at the manifest level, so
-    ``versions()`` gives the timestamps and the transaction log gives the substance: the operation kind, the
-    delete predicate exactly as the caller wrote it, which fields an update rewrote, fragment deltas, and
-    whether the schema was set at that version.
-
-    **It does not answer WHO, deliberately.** Lance's transaction log has no notion of a user and should not
-    have one — identity is this estate's concern, not the format's. The actor per version already lives in
-    the lineage store, on the ``rask_author`` run facet
-    (``GET /datasets/{name}/producers`` → ``dataset_version`` + ``author`` + ``operation``), which is written
-    from the verified caller's principal key on every governed write. A who/when/what view joins the two on the version
-    number. Two sources, each authoritative for its own half — a third that merged them would just be a copy
-    of one of them, free to drift.
+    WHAT and WHEN come from the format itself: ``versions()`` gives the timestamps and the transaction log the substance
+    (the operation kind, the delete predicate exactly as the caller wrote it, which fields an update rewrote, fragment
+    deltas, whether the schema was set). WHO is the catalog's own record, not the format's: every commit the catalog
+    announces leaves its provenance as a row of its database (ADR 0231), and the page's versions are joined to those rows
+    of the table's main in one statement, so each row carries the ``author`` the catalog verified and the ``run_id``,
+    ``job_namespace`` and ``job`` its writer named, each absent where none is recorded.
 
     The describer's: ``can_get_metadata`` on the table, the same rung as describe/list-versions. A commit log is
     metadata about the data, so it is gated exactly like the schema is rather than being treated as public. One field
@@ -148,16 +165,27 @@ async def table_history(
     ever arrives. Pinned by
     ``services/catalog/tests/test_fga_model_contract.py::test_a_door_admits_the_rung_its_tier_names_and_refuses_the_one_below``.
 
-    ``limit`` bounds the per-version transaction reads — a table with 10k versions must not turn a UI page
-    into 10k object-store round trips.
+    ``limit`` bounds one page's transaction reads, at most 200, so a table with 10k versions never turns a UI page
+    into 10k object-store round trips; ``page_token`` reaches every version below, with no ceiling on the history.
+
+    Raises:
+        InvalidInputError: ``page_token`` is not a token this door gave.
+        ServiceUnavailableError: The catalog's database did not answer the provenance read.
     """
-    rows = await run_in_threadpool(versions.table_history, table, so, limit)
+    before = _history_token(page_token)
+    page = await run_in_threadpool(partial(versions.table_history, table, so, limit, before=before))
+    rows = page.rows
+    async with database.reading() as session:
+        recorded = await provenance.commits_among(session, UUID(table.resolved.require_uuid()), versions=[int(row["version"]) for row in rows])
+    for row in rows:
+        if (who := recorded.get(int(row["version"]))) is not None:
+            row.update(who.model_dump(exclude_none=True))
     if client is not None and token is not None and (uuid := table.resolved.uuid) is not None:
         reads = await decisions.check_recording_outage(client, user=token.subject, relation="can_read_data", obj=fga_ids.table_object(uuid))
         if not reads:
             for row in rows:
                 row.pop("predicate", None)
-    return TableHistory.model_validate({"table": id, "versions": rows})
+    return TableHistory.model_validate({"table": id, "versions": rows, "page_token": None if page.before is None else str(page.before)})
 
 
 def _batches_are_not_judged(operation: str) -> UnsupportedOperationError:

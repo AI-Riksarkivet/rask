@@ -65,6 +65,16 @@ MAX_NAMESPACE_DEPTH = 9
 #: The most characters a name holds (ADR 0173 §4).
 MAX_NAME_LENGTH: Final = 255
 
+#: The most bytes of UTF-8 a whole identifier holds, its names joined by the delimiter: the name a table's or namespace's
+#: row keeps (`rask.governed_objects.name`, `dropped_as`), which two btree indexes key, and a btree index row holds at
+#: most 2,704 bytes on Postgres's 8 kB page ("btree version 4 maximum 2704"). A row of revision 0034's name index is the
+#: name and 44 bytes more (its tuple header, the name's length word, the 16-byte uuid, the `owed_step` it carries and
+#: alignment), and one of revision 0012's trash index the name and 28: measured on Postgres 19.0 with names of random
+#: (incompressible) three-byte characters, a 2,700-byte name made rows of 2,744 and 2,728 bytes and was refused, and a
+#: 2,048-byte name made rows of 2,092 and 2,076 and was written. 255 characters of four bytes make a segment of 1,020
+#: bytes, so without this bound three or four names overrun the index's row and every write of such a row answers 500.
+MAX_IDENTIFIER_BYTES: Final = 2048
+
 #: The characters no name holds, beside a control character (ADR 0173 §4). The delimiter, because an identifier is its
 #: names joined by it (`lance_docs/ns_catalog/namespace/object-relationship.md:49-68`), so a name holding it would split
 #: into others ([[LH-508]]). `+`, because the catalog reads a `+` in a request's path as the space pylance's Rust
@@ -77,17 +87,21 @@ def require_names(segments: Sequence[str]) -> None:
     """Refuse an identifier with a segment that is not a name, 400, and never rewrite one (ADR 0173 §4, [[LH-526]]).
 
     A name is Unicode NFC text of 1 to :data:`MAX_NAME_LENGTH` characters holding no `$`, `+`, `/` or control character,
-    and neither beginning nor ending with whitespace. Names compare exactly, case included, so one not in NFC is refused
+    and neither beginning nor ending with whitespace, and the names joined hold at most :data:`MAX_IDENTIFIER_BYTES` bytes. Names compare exactly, case included, so one not in NFC is refused
     rather than normalized: the catalog would otherwise answer a name its client never sent. `*`, `?`, `%`, a space
     between two characters and every other letter are names, since no name reaches a storage key, a credential's policy
     or an FGA object (ADR 0173 §5, §8).
 
     Raises:
-        InvalidInputError: A segment is not a name; the message says which and why.
+        InvalidInputError: A segment is not a name, or the identifier is longer than its bound; the message says which and why.
     """
     for segment in segments:
         if (why := _why_not_a_name(segment)) is not None:
             raise InvalidInputError(f"identifier segment {segment!r} is not a name: {why}")
+    if (size := len(CATALOG_DELIMITER.join(segments).encode())) > MAX_IDENTIFIER_BYTES:
+        raise InvalidInputError(
+            f"an identifier holds at most {MAX_IDENTIFIER_BYTES} bytes of UTF-8, its names joined by {CATALOG_DELIMITER!r}, and this one holds {size}"
+        )
 
 
 def _why_not_a_name(segment: str) -> str | None:

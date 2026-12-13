@@ -7,9 +7,11 @@ from enum import StrEnum
 from typing import Any, Final
 
 from lance_namespace import NamespaceAlreadyExistsError, PermissionDeniedError
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
 from sqlalchemy import case
 from sqlalchemy.orm import Mapped
+
+from catalog.core.pagination import refuse_nul
 
 
 #: The one value of a row's ``managed_by``: git declares it, so its doors refuse a change to what the declaration owns
@@ -94,3 +96,8 @@ class ListingKey(BaseModel):
 
     created_at: datetime
     id: str
+
+    @field_validator("id")
+    @classmethod
+    def _holds_no_nul(cls, value: str) -> str:
+        return refuse_nul(value)

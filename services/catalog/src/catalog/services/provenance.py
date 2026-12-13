@@ -37,6 +37,7 @@ from lakehouse.records import commit_records
 
 __all__ = [
     "MAX_TABLES",
+    "CommitWho",
     "Declaration",
     "Direction",
     "FoundLink",
@@ -44,6 +45,7 @@ __all__ = [
     "Walk",
     "WalkedTable",
     "commit_at",
+    "commits_among",
     "declare",
     "derived_to_the_last",
     "first_declared",
@@ -440,6 +442,36 @@ _RECORDED_AMONG: Final = text(
     " (SELECT 1 FROM rask.provenance AS p WHERE p.table_uuid = :table AND p.ref = :ref AND p.incarnation = :incarnation"
     " AND p.version = asked.version LIMIT 1) AS hit"
 )
+
+
+class CommitWho(BaseModel):
+    """Who made one commit the catalog recorded: its author and the run that names it, each where it is recorded."""
+
+    model_config = ConfigDict(frozen=True)
+
+    author: str | None = None
+    run_id: UUID | None = None
+    job_namespace: str | None = None
+    job: str | None = None
+
+
+#: The commits recorded for some versions of one ref: one probe of the primary key a version asked, the lateral
+#: ``LIMIT`` holding the plan to that shape under a generic plan too (:data:`_RECORDED_AMONG`).
+_COMMITS_AMONG: Final = text(
+    "SELECT asked.version, hit.author, hit.run_id, hit.job_namespace, hit.job FROM unnest(CAST(:versions AS bigint[])) AS asked(version)"
+    " CROSS JOIN LATERAL (SELECT p.author, p.run_id, p.job_namespace, p.job FROM rask.provenance AS p WHERE p.table_uuid = :table"
+    " AND p.ref = :ref AND p.incarnation = :incarnation AND p.version = asked.version LIMIT 1) AS hit"
+)
+
+
+async def commits_among(session: AsyncSession, table: UUID, *, versions: Sequence[int]) -> dict[int, CommitWho]:
+    """Who made each of ``versions`` of ``table``'s main, for those the catalog recorded: one statement, whatever the number
+    of versions asked. Main is the ref ``""`` in the incarnation ``""``, so no branch's version of the same number answers
+    for it."""
+    if not versions:
+        return {}
+    rows = await _execute(session, _COMMITS_AMONG, {"table": table, "ref": "", "incarnation": "", "versions": list(versions)})
+    return {int(row.version): CommitWho(author=row.author, run_id=row.run_id, job_namespace=row.job_namespace, job=row.job) for row in rows}
 
 
 async def recorded_since(session: AsyncSession, table: UUID, *, since: datetime) -> frozenset[tuple[str, int]]:

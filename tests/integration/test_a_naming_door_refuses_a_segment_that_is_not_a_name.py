@@ -1,7 +1,8 @@
 """[[LH-526]] Every door that names a table or namespace refuses a segment that is not a name, 400 (ADR 0173 §4).
 
 A name is Unicode NFC text of 1 to 255 characters holding no `$`, `+`, `/` or control character and neither beginning
-nor ending with whitespace; it is refused, never rewritten. The rule is judged once, by the router's shape rung, on what
+nor ending with whitespace, and a whole identifier, its names joined, holds at most 2,048 bytes of UTF-8, the name a row
+keeps under two btree indexes; it is refused, never rewritten. The rule is judged once, by the router's shape rung, on what
 each door is asked to name: a making door's path id (create, declare, register, namespace and view create), a rename's
 destination and a batch's ids. Each case below pairs one door with one shape, so every shape and every door is driven,
 and a refused request makes and moves nothing.
@@ -26,6 +27,8 @@ from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 INVALID_INPUT = 13
 ARROW = {"content-type": ARROW_STREAM_MEDIA_TYPE}
 ROWS = encode_arrow_stream(pa.table({"id": pa.array([1], pa.int64())}))
+#: A name of 255 characters of three bytes each: four make an identifier of 3,066 bytes, past the bound of 2,048.
+CJK = "\u6f22" * 255
 
 
 @pytest.fixture
@@ -62,6 +65,13 @@ def _send(client: TestClient, door: str, body: dict[str, Any] | None) -> Any:  #
             "whitespace",
             id="rename-into-a-namespace-that-is-not-a-name",
         ),
+        pytest.param(f"/v1/table/lance_catalog${CJK}${CJK}${CJK}${CJK}/register", {"location": "elsewhere"}, "2048 bytes", id="register-past-the-byte-bound"),
+        pytest.param(
+            "/v1/table/lance_catalog$wc$src/rename",
+            {"new_namespace_id": ["lance_catalog", CJK, CJK, CJK], "new_table_name": CJK},
+            "2048 bytes",
+            id="rename-into-a-destination-past-the-byte-bound",
+        ),
         pytest.param(
             "/v1/table/batch-commit",
             {"operations": [{"declare_table": {"id": ["lance_catalog", "wc", ""]}}]},
@@ -81,6 +91,21 @@ def test_a_naming_door_refuses_a_segment_that_is_not_a_name(wc: TestClient, door
     assert named in refused.json()["detail"], refused.text
     assert wc.get("/v1/namespace/lance_catalog$wc/table/list").json()["tables"] == ["src"], "a refused request made or moved a table"
     assert wc.get("/v1/namespace/lance_catalog$wc/list").json()["namespaces"] == [], "a refused request made a namespace"
+
+
+def test_an_identifier_at_the_byte_bound_is_kept(wc: TestClient) -> None:
+    """The other side of the byte bound: a table whose whole name is 2,048 bytes is made, its row and its index entries
+    written, and listed under its namespace."""
+    outer, inner = f"lance_catalog${CJK}", f"lance_catalog${CJK}${CJK}"
+    table = f"{inner}${CJK[:166]}xxxx"
+    assert len(table.encode()) == 2048
+    for namespace in (outer, inner):
+        assert wc.post(f"/v1/namespace/{namespace}/create", json={}).status_code == 200
+
+    declared = wc.post(f"/v1/table/{table}/declare", json={})
+
+    assert declared.status_code == 200, declared.text
+    assert wc.get(f"/v1/namespace/{inner}/table/list", params={"include_declared": "true"}).json()["tables"] == [table.rsplit("$", 1)[1]]
 
 
 @pytest.mark.parametrize(
