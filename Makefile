@@ -1,4 +1,4 @@
-.PHONY: k3s-extra-values-check fga-store-check sbom registry-gc dagger-gc dev-gc help install build test lint lint-imports fmt clean typecheck knip comment-gate check coverage fga-test ci dev dev-k3s frontend-build frontend-check console-image claude-bootstrap k3s-install k3s-fixtures k3s-deps k3s-build k3s-import k3s-up k3s-values k3s-values-check helm-history helm-rollback k3s-down k3s-purge k9s bootstrap dev-registry prod-render-check chart-docs chart-docs-check alert-rules-check alert-rules-drill audit smoke-rustfs rustfs-lifecycle rustfs-provisioning schema-compat upgrade-from-previous backup-restore governance-chain nats-auth release-handoff go-fmt operator-check operator-lane k3s-operator k3s-tenants scan-config scan-secrets scan-image seed-dev maintain-due e2e-isolation e2e-container-deletes e2e-fga-model
+.PHONY: openlineage-models openlineage-models-check k3s-extra-values-check fga-store-check sbom registry-gc dagger-gc dev-gc help install build test lint lint-imports fmt clean typecheck knip comment-gate check coverage fga-test ci dev dev-k3s frontend-build frontend-check console-image claude-bootstrap k3s-install k3s-fixtures k3s-deps k3s-build k3s-import k3s-up k3s-values k3s-values-check helm-history helm-rollback k3s-down k3s-purge k9s bootstrap dev-registry prod-render-check chart-docs chart-docs-check alert-rules-check alert-rules-drill audit smoke-rustfs rustfs-lifecycle rustfs-provisioning schema-compat upgrade-from-previous backup-restore governance-chain nats-auth release-handoff go-fmt operator-check operator-lane k3s-operator k3s-tenants scan-config scan-secrets scan-image seed-dev maintain-due e2e-isolation e2e-container-deletes e2e-fga-model
 
 help:
 	@echo "Targets:"
@@ -170,6 +170,17 @@ openapi-check: openapi
 	  || { echo "!! OpenAPI drift: a route changed without refreshing the spec or its client. Commit the diff above."; exit 1; }
 	@echo "OpenAPI specs match the committed contract"
 
+# ---- OpenLineage models (packages/lakehouse/src/lakehouse/events/openlineage_models.py) -------------------------------
+# Every lineage event is built from models generated from the OpenLineage schemas `spec/lakehouse-events.json` gathers;
+# the module is committed, and the check regenerates it and diffs against HEAD, as `openapi-check` does for the specs.
+openlineage-models:
+	bash scripts/openlineage_models.sh
+
+openlineage-models-check: openlineage-models
+	@git diff HEAD --exit-code -- packages/lakehouse/src/lakehouse/events/openlineage_models.py \
+	  || { echo "!! OpenLineage model drift: a schema or the generator changed without regenerating the models. Commit the diff above."; exit 1; }
+	@echo "OpenLineage models match the committed schemas"
+
 # ---- the console image -----------------------------------------------------
 # The console is one static single-page app served by its own `serve.ts` (.docker/frontend.dockerfile). The build goes
 # through DAGGER (scripts/dagger-image.sh -> `dagger call image --name=frontend`), like every image in this repository;
@@ -243,7 +254,7 @@ coverage: $(OPENFGA_BIN) $(POSTGRES_STAMP) $(OPENBAO_BIN) ## The coverage report
 # `go-fmt` IS IN HERE because a gate that runs nowhere is not a gate. It gated the Go plane from no
 # caller at all: not this target, not the CI gate matrix, only a `make go-fmt` nobody types — and
 # `.dagger/storage.go` was sitting unformatted in a pushed commit when that was measured (2026-09-24).
-check: fmt lint lint-imports typecheck knip fga-test go-fmt operator-check chart-docs-check
+check: fmt lint lint-imports typecheck knip fga-test go-fmt operator-check chart-docs-check openlineage-models-check
 
 chart-docs: ## Regenerate chart/README.md and chart/values.schema.json from values.yaml (helm-docs, helm-schema)
 	@bash scripts/chart_docs.sh

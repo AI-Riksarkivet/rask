@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "LakehouseEvents",
+  "description": "The OpenLineage definitions the lakehouse's lineage events are built from (scripts/openlineage_models.sh): the 2-0-2 core, each standard facet at the version its _schemaURL names, and rask's own facets. Every remote $ref resolves under spec/openlineage/, a copy of what openlineage.io publishes at those immutable URLs.",
+  "$defs": {
+    "RunEvent": { "$ref": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/RunEvent" },
+    "DatasetEvent": { "$ref": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/DatasetEvent" },
+    "CatalogDatasetFacet": { "$ref": "https://openlineage.io/spec/facets/1-1-0/CatalogDatasetFacet.json#/$defs/CatalogDatasetFacet" },
+    "DatasetTypeDatasetFacet": { "$ref": "https://openlineage.io/spec/facets/1-0-1/DatasetTypeDatasetFacet.json#/$defs/DatasetTypeDatasetFacet" },
+    "DatasourceDatasetFacet": { "$ref": "https://openlineage.io/spec/facets/1-0-1/DatasourceDatasetFacet.json#/$defs/DatasourceDatasetFacet" },
+    "DatasetVersionDatasetFacet": { "$ref": "https://openlineage.io/spec/facets/1-0-1/DatasetVersionDatasetFacet.json#/$defs/DatasetVersionDatasetFacet" },
+    "ErrorMessageRunFacet": { "$ref": "https://openlineage.io/spec/facets/1-0-1/ErrorMessageRunFacet.json#/$defs/ErrorMessageRunFacet" },
+    "LifecycleStateChangeDatasetFacet": { "$ref": "https://openlineage.io/spec/facets/1-0-1/LifecycleStateChangeDatasetFacet.json#/$defs/LifecycleStateChangeDatasetFacet" },
+    "ParentRunFacet": { "$ref": "https://openlineage.io/spec/facets/1-2-0/ParentRunFacet.json#/$defs/ParentRunFacet" },
+    "ProcessingEngineRunFacet": { "$ref": "https://openlineage.io/spec/facets/1-1-1/ProcessingEngineRunFacet.json#/$defs/ProcessingEngineRunFacet" },
+    "SchemaDatasetFacet": { "$ref": "https://openlineage.io/spec/facets/1-2-0/SchemaDatasetFacet.json#/$defs/SchemaDatasetFacet" },
+    "SymlinksDatasetFacet": { "$ref": "https://openlineage.io/spec/facets/1-0-1/SymlinksDatasetFacet.json#/$defs/SymlinksDatasetFacet" },
+    "RaskLanceFacet": { "$ref": "facets/rask/RaskLanceFacet.json#/$defs/RaskLanceFacet" },
+    "RaskAuthorFacet": { "$ref": "facets/rask/RaskAuthorFacet.json#/$defs/RaskAuthorFacet" }
+  }
+}

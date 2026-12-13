@@ -12,20 +12,23 @@ it rides on cannot disagree about who is speaking.
 
 from typing import Any
 
-from lakehouse.events.openlineage import CATALOG_FRAMEWORK, catalog_facet, table_type_facet
+from lakehouse.events.openlineage import CATALOG_FRAMEWORK, catalog_facet, table_type_facet, wire
 
 
 _PRODUCER = "https://example.invalid/catalog"
 
 
-def _facet(**over: Any) -> dict[str, Any]:
+def _facet(**over: Any) -> dict[str, Any] | None:
+    """The facet as an event carries it, or ``None`` where the catalog renders none."""
     args = {"impl": "dir", "name": "lance-catalog", "warehouse_uri": "s3://lance-catalog", **over}
-    return catalog_facet(_PRODUCER, **args)
+    facet = catalog_facet(_PRODUCER, **args)
+    return wire(facet) if facet is not None else None
 
 
 def test_the_catalog_names_itself() -> None:
     facet = _facet()
 
+    assert facet is not None
     assert facet["framework"] == CATALOG_FRAMEWORK == "lance"
     assert facet["type"] == "dir"
     assert facet["name"] == "lance-catalog"
@@ -35,17 +38,17 @@ def test_the_catalog_names_itself() -> None:
 def test_an_unnamed_catalog_renders_no_facet() -> None:
     """`type` and `name` are the fields a consumer JOINS on, so a blank one is worse than an absent
     facet: it merges every unnamed catalog into a single node instead of leaving them unjoined."""
-    assert _facet(name="") == {}
-    assert _facet(impl="") == {}
+    assert _facet(name="") is None
+    assert _facet(impl="") is None
 
 
 def test_the_warehouse_uri_is_optional() -> None:
     """It is not required by the spec, and an estate that does not publish where its bytes live should
     omit the key rather than send an empty string a consumer would render as a location."""
-    assert "warehouseUri" not in _facet(warehouse_uri="")
+    assert "warehouseUri" not in (_facet(warehouse_uri="") or {})
 
 
 def test_a_governed_dataset_is_a_table() -> None:
     """The value a governed dataset claims truthfully. The enum also admits FILE, VIEW, TOPIC, STREAM, MODEL
     and JOB_OUTPUT — none of which the catalog serves, so none is emitted."""
-    assert table_type_facet(_PRODUCER)["datasetType"] == "TABLE"
+    assert wire(table_type_facet(_PRODUCER))["datasetType"] == "TABLE"

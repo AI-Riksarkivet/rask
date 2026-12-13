@@ -26,9 +26,11 @@ REFERENCE_PRODUCTS = frozenset({"gravitino", "lakekeeper", "polaris"})
 #: The code trees, and the root files that are code.
 CODE_TREES = ("packages", "services", "tests", "chart", "deploy", "scripts", "frontend", ".dagger", ".docker", ".github")
 CODE_FILES = ("conftest.py", "Makefile", "pyproject.toml", "prek.toml", ".importlinter", ".vulture-whitelist.py")
-#: Vendored upstream files rask does not write, this lint, and its own test, which plants the name to show it refused.
+#: Vendored upstream files rask does not write, the OpenLineage models generated from upstream's schemas (whose field
+#: examples are OpenLineage's text), this lint, and its own test, which plants the name to show it refused.
 EXCLUDED = (
     "/charts/",
+    "packages/lakehouse/src/lakehouse/events/openlineage_models.py",
     "scripts/code_names_no_reference_product.py",
     "tests/unit/test_the_code_names_no_reference_product.py",
 )

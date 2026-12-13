@@ -39,7 +39,7 @@ def test_schema_facet_caps_metadata_bloat(caplog) -> None:
 
     wide = [{"name": f"c{i}", "type": "int64"} for i in range(ol.FACET_MAX_FIELDS + 88)]
     with caplog.at_level(logging.WARNING):
-        facet = ol.schema_facet("producer", wide)
+        facet = ol.wire(ol.schema_facet("producer", wide))
     fields = cast("list[dict[str, str]]", facet["fields"])
     assert len(fields) == ol.FACET_MAX_FIELDS
     assert fields[0]["name"] == "c0" and fields[-1]["name"] == "c511"

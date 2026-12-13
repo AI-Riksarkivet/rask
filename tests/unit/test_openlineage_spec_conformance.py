@@ -1,27 +1,32 @@
 """The OpenLineage spec-fidelity gate every emitter has to pass.
 
-Our services build ``RunEvent`` wire dicts by hand — ``openlineage-python`` is a **dev-only**
-dependency, kept out of the service image by its import gate (``.docker/import-gate.py --absent openlineage``
-in ``.docker/rest-catalog.dockerfile``), so no service constructs an event through the official ``event_v2`` /
-``facet_v2`` classes. That trade is only safe with a gate, and until 2026-07-26 there was none: validating the LIVE ``/events`` feed against
+Our services build each event through the models `lakehouse.events.openlineage_models` generates from the OpenLineage
+schemas, not through ``openlineage-python``: that client is a **dev-only** dependency, kept out of the service image
+by its import gate (``.docker/import-gate.py --absent openlineage`` in ``.docker/rest-catalog.dockerfile``). Measured
+2026-07-26, before this gate: validating the LIVE ``/events`` feed against
 ``https://openlineage.io/spec/2-0-2/OpenLineage.json`` failed 15 of 200 events, and three facet
-``_schemaURL``s had silently drifted a version behind the client.
+``_schemaURL``s were a version behind the client.
 
-So this module is the two halves of that gate:
+So this module is the three halves of that gate:
 
 * **Structure** — every builder's output is validated against the vendored official core schema
-  (``tests/data/openlineage-2-0-2.json``, a byte copy of the published 2-0-2 document our
-  ``RUN_EVENT_SCHEMA_URL`` names). Vendored so the gate is offline and pinned: it tests the version we
-  claim to emit, not whatever openlineage.io serves today.
+  (``spec/openlineage/openlineage.io/spec/2-0-2/OpenLineage.json``, the published 2-0-2 document our
+  ``RUN_EVENT_SCHEMA_URL`` names, which the models are generated from). Vendored so the gate is offline and pinned:
+  it tests the version we claim to emit, not whatever openlineage.io serves today.
 * **Facet versions** — every ``_schemaURL`` constant is asserted EQUAL to the corresponding official
-  ``facet_v2`` class's ``_get_schema()``. Bumping ``openlineage-python`` now reddens CI the moment a
-  facet's published version moves, which is the only thing that made the drift invisible before.
+  ``facet_v2`` class's ``_get_schema()``. Bumping ``openlineage-python`` reddens CI the moment a
+  facet's published version moves.
+* **Signed bytes** — each kind of event a builder writes is pinned by the digest of its RFC 8785 bytes, the bytes its
+  signature covers, as the hand-built builders at 723b38fab wrote them for these inputs (measured 2026-12-13): building
+  through the models changed none of them, and a regenerated model that changes them reddens here.
 """
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
 
+import lance
 import pytest
 from jsonschema import Draft202012Validator, FormatChecker
 from openlineage.client import facet_v2
@@ -29,11 +34,12 @@ from openlineage.client import facet_v2
 from catalog.core import lineage_emit as catalog_emit
 from catalog.core.run_context import RunContext
 from lakehouse.events import openlineage as ol
+from lakehouse.events.signing import canon_2
 from maintenance.core import lineage_emit as compaction_emit
 from tests.unit.rask_facets import rask_facet_errors
 
 
-_SPEC_PATH = Path(__file__).resolve().parents[1] / "data" / "openlineage-2-0-2.json"
+_SPEC_PATH = Path(__file__).resolve().parents[2] / "spec" / "openlineage" / "openlineage.io" / "spec" / "2-0-2" / "OpenLineage.json"
 _SPEC: dict[str, Any] = json.loads(_SPEC_PATH.read_text())
 
 #: A UUID-shaped run id — the spec's ``Run.runId`` carries ``format: uuid`` and a graph backend may reject anything
@@ -64,6 +70,16 @@ def _assert_conforms(event: dict[str, Any]) -> None:
     definition = "DatasetEvent" if "dataset" in event else "RunEvent"
     errors = _errors_against(definition, event) + rask_facet_errors(event)
     assert not errors, f"as {definition}:\n" + "\n".join(errors)
+
+
+def _signed_bytes_digest(event: dict[str, Any]) -> str:
+    return hashlib.sha256(canon_2(event)).hexdigest()
+
+
+@pytest.fixture(autouse=True)
+def _engine_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The engine version a catalog event names, held at the one its digest was measured with, so a pylance bump moves no digest."""
+    monkeypatch.setattr(lance, "__version__", "15.0.0")
 
 
 # Three `_schemaURL` constants have no official class to compare against and are not listed below: rask's own lance,
@@ -114,6 +130,7 @@ def test_catalog_write_event_conforms_and_names_the_table_by_the_catalog_and_its
         run=RunContext(run_id="0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a07", job_namespace="pipelines", job="ingest"),
     )
     _assert_conforms(event)
+    assert _signed_bytes_digest(event) == "e09f39076ca66f36446172e90f80c871398896e496353cc95ca8765036a24413"
     # One dataset in a graph backend for the catalog's event and an engine's naming the table's location: the
     # symlink is the identifier OpenLineage's clients name an S3 location by (`s3://<bucket>`, the key).
     output = event["outputs"][0]
@@ -143,6 +160,7 @@ def test_catalog_versionless_write_event_conforms(operation: str) -> None:
         job_namespace="lance-catalog",
     )
     _assert_conforms(event)
+    assert _signed_bytes_digest(event) == "e44a7ad3594c00eca52cfa0e0fe030288b31364a9ef7f814c815a10c381220c3"
 
 
 def test_maintenance_events_conform_and_name_the_table_as_the_catalog_does() -> None:
@@ -155,6 +173,7 @@ def test_maintenance_events_conform_and_name_the_table_as_the_catalog_does() -> 
         event_time=_EVENT_TIME,
     )
     _assert_conforms(ok)
+    assert _signed_bytes_digest(ok) == "32c6cffd3618727e539ed4a8cdbf1f280afd775bc066613854e27753e655625a"
     output = ok["outputs"][0]
     assert (output["namespace"], output["facets"]["symlinks"]["identifiers"]) == (
         _DATASETS,
@@ -169,3 +188,4 @@ def test_maintenance_events_conform_and_name_the_table_as_the_catalog_does() -> 
         error="commit conflict, retry limit exceeded",
     )
     _assert_conforms(failed)
+    assert _signed_bytes_digest(failed) == "4f8483ad46b906b96b2de6f589ed51af2b36db5aee5302e57f970afe4ddd7c9a"

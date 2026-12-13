@@ -624,21 +624,30 @@ def canon_1(value: object) -> bytes:
     return json.dumps(normal(value), sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
 
 
+#: The `_schemaURL` of the signature facet under each canonicalization: the schema at a tag names one `canon`.
+_SIGNATURE_FACET_SCHEMAS = {
+    1: "https://raw.githubusercontent.com/AI-Riksarkivet/rask/facets-1.0.0/spec/facets/rask/RaskSignatureRunFacet.json",
+    2: "https://raw.githubusercontent.com/AI-Riksarkivet/rask/facets-2.0.0/spec/facets/rask/RaskSignatureRunFacet.json",
+}
+
+
 class EventSigner:
     """An Ed25519 signing identity in the LH-064 wire format, for tests of the doors that verify it ([[LH-064]]).
 
-    Built from the contract alone (NKEY-encoded keys, canon-1, a 16-hex kid, the `rask_signature` facet with only its
-    `signature` member left out of the signed bytes), never from `lakehouse.events.signing`, so a door test checks conformance to the
-    wire format instead of agreeing with the code it tests. A control event ([[XC-078]]) has no facet bag: `sign_control`
-    puts the same facet at the top level of the flat envelope.
+    Built from the contract alone (NKEY-encoded keys, the canonical form `canon` names, a 16-hex kid, the `rask_signature`
+    facet with only its `signature` member left out of the signed bytes), never from `lakehouse.events.signing`, so a door
+    test checks conformance to the wire format instead of agreeing with the code it tests. Canon 2 is RFC 8785 through
+    `rfc8785`, and canon 1 the CPython profile above, the form the lakehouse's signers write. A control event
+    ([[XC-078]]) has no facet bag: `sign_control` puts the same facet at the top level of the flat envelope.
     """
 
-    def __init__(self, identity: str) -> None:
+    def __init__(self, identity: str, *, canon: int = 1) -> None:
         import hashlib
 
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
         self.identity = identity
+        self.canon = canon
         self._key = Ed25519PrivateKey.generate()
         raw_public = self._key.public_key().public_bytes_raw()
         self.seed = _nkey(bytes([(18 << 3) | ((20 << 3) >> 5), ((20 << 3) & 31) << 3]), self._key.private_bytes_raw())
@@ -666,22 +675,26 @@ class EventSigner:
 
         facet: dict[str, object] = {
             "_producer": "https://github.com/AI-Riksarkivet/rask/tree/main/packages/lakehouse",
-            "_schemaURL": "https://raw.githubusercontent.com/AI-Riksarkivet/rask/facets-1.0.0/spec/facets/rask/RaskSignatureRunFacet.json",
+            "_schemaURL": _SIGNATURE_FACET_SCHEMAS[self.canon],
             "alg": "Ed25519",
-            "canon": 1,
+            "canon": self.canon,
             "kid": self.kid,
             "identity": identity or self.identity,
         }
         if on_behalf_of is not None:
             facet["onBehalfOf"] = on_behalf_of
         holder["rask_signature"] = facet
-        facet["signature"] = base64.urlsafe_b64encode(self._key.sign(canon_1(signed))).decode().rstrip("=")
+        import rfc8785
+
+        canonical = canon_1(signed) if self.canon == 1 else rfc8785.dumps(signed)
+        facet["signature"] = base64.urlsafe_b64encode(self._key.sign(canonical)).decode().rstrip("=")
         return signed
 
 
 @pytest.fixture
 def event_signer() -> type[EventSigner]:
-    """The signing-identity factory: `event_signer("service-catalog")` mints a fresh Ed25519 identity."""
+    """The signing-identity factory: `event_signer("service-catalog")` mints a fresh Ed25519 identity, signing under canon 1,
+    the form the lakehouse's signers write, unless `canon=2` asks for RFC 8785."""
     return EventSigner
 
 

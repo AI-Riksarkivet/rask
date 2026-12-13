@@ -17,13 +17,20 @@ user seed, a `U...` public key), the text `nk` mints.
 WIRE FORMAT. `rask_signature` sits on the facet bag the event already carries: `run.facets` of a RunEvent,
 `dataset.facets` of a DatasetEvent. Its members are `_producer`, `_schemaURL`, `alg` ("Ed25519"), `canon` (1),
 `kid`, `identity`, `onBehalfOf` (a declared delegation, optional) and `signature` (base64url, unpadded). The
-signed bytes are canon-1 of the whole OpenLineage event object, the CloudEvent's data or the staged object and
-never an envelope or a model dump, with exactly one member removed: `<bag>.rask_signature.signature`.
+signed bytes are the canonical form `canon` names of the whole OpenLineage event object, the CloudEvent's data or the
+staged object and never an envelope or a model dump, with exactly one member removed: `<bag>.rask_signature.signature`.
 
 A CONTROL EVENT (the flat `CatalogControlEvent` object) has no facet bag, so the same facet rides as a TOP-LEVEL member
-`rask_signature` with the same members, and the signed bytes are canon-1 of the whole control event object with exactly
-`rask_signature.signature` removed. It is signed as the JSON the bus carries (`model_dump_json`, read back), because that
+`rask_signature` with the same members, and the signed bytes are the canonical form of the whole control event object
+with exactly `rask_signature.signature` removed. It is signed as the JSON the bus carries (`model_dump_json`, read back), because that
 is the text a consumer verifies; a model that ignores the member (`extra="ignore"`) parses the same event with or without it.
+
+A VERIFIER ACCEPTS TWO CANONICAL FORMS: RFC 8785, the JSON Canonicalization Scheme (`canon` 2, :func:`canon_2`), which a
+verifier in any language rebuilds with a JCS library of its own, and canon 1 (:func:`canon_1`, a profile of CPython's
+`json.dumps` no other language reproduces). A SIGNER STILL WRITES CANON 1: a release whose verifiers accept canon 1 alone
+refuses a canon-2 event for good wherever `signing.doors` enforces, its default, so during a rolling upgrade a pod of that
+release would drop a newer pod's events. Signers move to canon 2 in a release deployed once this one runs on every pod.
+`canon` is inside the signed bytes, so a hop that rewrites it breaks the signature rather than choosing the form.
 
 ONLY THE VALUE IS LEFT OUT, and that is the part worth stating. A signature cannot cover itself, but every
 other member is a claim a hop could rewrite if it sat outside the bytes: `kid` and `canon` choose the key and the
@@ -50,13 +57,14 @@ import json
 import math
 import re
 import string
-from collections.abc import Generator, Iterable, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, cast
 
+import rfc8785
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError
 
-from lakehouse.events.lineage_events import AUTHOR_FACET, RASK_FACET_SCHEMAS
+from lakehouse.events.lineage_events import AUTHOR_FACET
 from lakehouse.events.openlineage import PRODUCER
 
 
@@ -67,15 +75,16 @@ if TYPE_CHECKING:
 #: The facet's key. IN the event rather than beside it, so a transport change never moves the signature.
 SIGNATURE_FACET = "rask_signature"
 
-#: The schema the facet's `_schemaURL` names, under the tag every rask facet's schema is published at. The URL is inside
-#: the signed bytes, so it cannot be corrected after an event carries it: the tag must exist before the first signed
-#: event is emitted.
-SIGNATURE_FACET_SCHEMA_URL = f"{RASK_FACET_SCHEMAS}/RaskSignatureRunFacet.json"
+#: The schema the facet's `_schemaURL` names: `spec/facets/rask/RaskSignatureRunFacet.json` under the tag `facets-1.0.0`,
+#: where `canon` is 1, the form a signer writes. The URL is inside the signed bytes, so it cannot be corrected after an
+#: event carries it.
+SIGNATURE_FACET_SCHEMA_URL = "https://raw.githubusercontent.com/AI-Riksarkivet/rask/facets-1.0.0/spec/facets/rask/RaskSignatureRunFacet.json"
 
 _SIGNATURE_ALG = "Ed25519"
 
-#: The canonicalization the signed bytes use, carried in the facet so a future profile is a new number.
-_CANON_VERSION = 1
+#: The canonicalization a signer writes, carried in the facet so a later one is a new number: canon 1 until every verifier
+#: accepts canon 2 (the module's docstring).
+_SIGNING_CANON: Final = 1
 
 #: Containers nested deeper than this have no canonical form. A lineage event is a handful of levels deep, and an
 #: unbounded walk over a crafted one is a `RecursionError` where a refusal belongs.
@@ -118,7 +127,7 @@ type RefusalReason = Literal[
 
 
 class CanonError(ValueError):
-    """The value has no canon-1 form, so it cannot be signed or checked."""
+    """The value has no canonical form, so it cannot be signed or checked."""
 
 
 class SignatureError(Exception):
@@ -149,7 +158,7 @@ class KeySourceUnavailableError(RuntimeError):
 
 
 def canon_1(value: object) -> bytes:
-    """The canon-1 bytes of a JSON-shaped value: what a signature is computed over and checked against.
+    """The canon-1 bytes of a JSON-shaped value: what an event signed under `canon` 1 is checked against. No signer writes it.
 
     CANON-1 IS THE BINARY64 (I-JSON) PROFILE OF THIS CPYTHON CALL, and no other implementation is supported.
     A hop that decodes JSON numbers into binary64 and prints them again may turn `5.0` into `5`, so a number is
@@ -191,6 +200,46 @@ def _normalized(value: object, depth: int) -> object:
             raise CanonError("an object key must be a string")
         out[key] = _normalized(item, depth + 1)
     return out
+
+
+def canon_2(value: object) -> bytes:
+    """The canon-2 bytes of a JSON-shaped value: its RFC 8785 (JCS) serialization, what a signature is computed over.
+
+    JCS sorts an object's members by the UTF-16 code units of their names and writes a number as ECMAScript writes a
+    binary64, so a verifier in any language rebuilds these bytes with a JCS implementation of its own and no knowledge
+    of this one. Its I-JSON limits are canon 1's: an integer beyond 2^53-1 and a non-finite number have no form, and
+    neither has a string holding a lone surrogate. Nesting is bounded as in canon 1, before the serializer recurses.
+
+    Raises:
+        CanonError: a number, key, string or type with no canonical form, or nesting beyond `MAX_NESTING`.
+    """
+    _within_nesting(value, 0)
+    try:
+        return rfc8785.dumps(cast("Any", value))
+    except rfc8785.CanonicalizationError as exc:
+        raise CanonError(f"no RFC 8785 form: {exc}") from exc
+    except UnicodeEncodeError as exc:
+        # rfc8785 sorts member names by their UTF-16 encoding, which a lone surrogate in a NAME fails outside its own errors.
+        raise CanonError("a member name holds a lone surrogate, which has no UTF-16 form") from exc
+
+
+def _within_nesting(value: object, depth: int) -> None:
+    if not isinstance(value, dict | list):
+        return
+    if depth >= MAX_NESTING:
+        raise CanonError(f"nesting deeper than {MAX_NESTING} has no canonical form")
+    for item in value.values() if isinstance(value, dict) else value:
+        _within_nesting(item, depth + 1)
+
+
+#: Each canonicalization a verifier accepts, by the number a facet's `canon` names.
+#:
+#: CANON 1 HAS AN END. It is accepted only while events signed under it can still be read, and it is removed (with
+#: `canon_1`, its entry here, the root conftest's canon-1 writer and their tests) once both hold: one
+#: `nats.streamMaxAgeSeconds` (a week by default) has passed since the release whose signers write canon 2 was deployed,
+#: and `rask.events_owed` holds no row signed under canon 1, owed or refused, the refused ones settled by the estate
+#: admin. #911 stays open until that removal.
+_CANONS: Final[frozendict[int, Callable[[object], bytes]]] = frozendict({1: canon_1, 2: canon_2})
 
 
 def _encode_nkey(prefix: bytes, raw: bytes) -> str:
@@ -283,7 +332,7 @@ class SigningKey(BaseModel):
 class Signature(BaseModel):
     """The `rask_signature` facet an event carries, read strictly: a member of the wrong type is malformed.
 
-    `canon` must be the int 1 (not `true`, not `1.0`) and `kid` 16 lowercase hex characters, so a facet that cannot
+    `canon` must be an int (not `true`, not `1.0`) and `kid` 16 lowercase hex characters, so a facet that cannot
     name a key is refused before any key is read. Members this model does not name are ignored here and still
     covered by the signed bytes.
     """
@@ -445,7 +494,7 @@ def _signature_facet(key: SigningKey, identity: str, on_behalf_of: str | None) -
         "_producer": PRODUCER,
         "_schemaURL": SIGNATURE_FACET_SCHEMA_URL,
         "alg": _SIGNATURE_ALG,
-        "canon": _CANON_VERSION,
+        "canon": _SIGNING_CANON,
         "kid": key.kid,
         "identity": identity,
     }
@@ -460,7 +509,7 @@ def _signed_copy(signed: dict[str, Any], facet: dict[str, Any], key: SigningKey)
     ``signed`` shares ``facet`` and the assignment evaluates its right side first, so the bytes signed are the ones
     that leave the value out, which is what a verifier rebuilds.
     """
-    facet["signature"] = base64.urlsafe_b64encode(key.sign(canon_1(signed))).decode("ascii").rstrip("=")
+    facet["signature"] = base64.urlsafe_b64encode(key.sign(_CANONS[_SIGNING_CANON](signed))).decode("ascii").rstrip("=")
     return copy.deepcopy(signed)
 
 
@@ -484,7 +533,7 @@ def attach_signature(payload: Mapping[str, Any], *, key: SigningKey, identity: s
     Raises:
         TypeError: `key` is not a `SigningKey`.
         ValueError: an empty `identity` or `on_behalf_of`, or an event with no run or dataset to carry the facet.
-        CanonError: the event has no canon-1 form (a non-finite number, an integer beyond 2^53-1, nesting beyond 64).
+        CanonError: the event has no canonical form (a non-finite number, an integer beyond 2^53-1, nesting beyond 64).
     """
     facet = _signature_facet(key, identity, on_behalf_of)
     holder = _holder_key(payload)
@@ -510,7 +559,7 @@ def attach_control_signature(envelope: Mapping[str, Any], *, key: SigningKey, id
     Raises:
         TypeError: `key` is not a `SigningKey`.
         ValueError: an empty `identity` or `on_behalf_of`, or a person actor with no `on_behalf_of`.
-        CanonError: the event has no canon-1 form (a datetime, a non-finite number, an integer beyond 2^53-1, nesting beyond 64).
+        CanonError: the event has no canonical form (a datetime, a non-finite number, an integer beyond 2^53-1, nesting beyond 64).
     """
     facet = _signature_facet(key, identity, on_behalf_of)
     if on_behalf_of is None and _person_actor(envelope) is not None:
@@ -526,8 +575,8 @@ def _check_claimed_signer(claim: Signature, *, signers: frozenset[str]) -> None:
     """The first checks, which need neither a key nor the event's author: the algorithm, the canonicalization and whether the signer may sign at all."""
     if claim.alg != _SIGNATURE_ALG:
         raise _refused("alg", f"the signature names algorithm {claim.alg!r}, not {_SIGNATURE_ALG}")
-    if claim.canon != _CANON_VERSION:
-        raise _refused("canon", f"the signature names canonicalization {claim.canon}, not {_CANON_VERSION}")
+    if claim.canon not in _CANONS:
+        raise _refused("canon", f"the signature names canonicalization {claim.canon}, not one of {sorted(_CANONS)}")
     if claim.identity not in signers:
         raise _refused("signer", f"{claim.identity!r} is not an identity that may sign")
 
@@ -629,10 +678,11 @@ def _ed25519_verifies(raw_public: bytes, signature: bytes, message: bytes) -> bo
     return True
 
 
-def _check_signature(unsigned: Mapping[str, Any], raw_public: bytes, signature: bytes) -> None:
-    """Check ``signature`` over the canon-1 bytes of ``unsigned``, the event as it was signed (its facet without the value)."""
+def _check_signature(unsigned: Mapping[str, Any], raw_public: bytes, signature: bytes, *, canon: int) -> None:
+    """Check ``signature`` over the bytes canonicalization ``canon`` makes of ``unsigned``, the event as it was signed (its
+    facet without the value)."""
     try:
-        message = canon_1(unsigned)
+        message = _CANONS[canon](unsigned)
     except CanonError as exc:
         raise _refused("uncanonical", f"the event has no canonical form: {exc}") from exc
     if not _ed25519_verifies(raw_public, signature, message):
@@ -647,7 +697,7 @@ def verify_signature(event: Mapping[str, Any], *, source: PublicKeySource, signe
     1. No facet: `UnsignedEventError`. Absence is a refusal, never a pass: a verifier that treats unsigned as fine
        admits any forger who simply leaves the facet out.
     2. Without reading any key, `SignatureRefusedError`: a malformed facet, an `alg` other than Ed25519, a `canon`
-       other than 1, an identity outside `signers`, a delegation from outside `delegators` or one that names a
+       other than 1 or 2, an identity outside `signers`, a delegation from outside `delegators` or one that names a
        subject other than the stamped author, a signer that stamped another author and declared no delegation, a
        signature that is not canonical base64url.
     3. The identity's published keys are read; unreadable or empty is `KeySourceUnavailableError`, which this raises
@@ -671,7 +721,7 @@ def verify_signature(event: Mapping[str, Any], *, source: PublicKeySource, signe
         raw_signature = _raw_signature(claim.value)
     raw_public = _published_raw_key(claim, source)
     with _unexpected_is_a_refusal():
-        _check_signature(_without_signature_value(event, holder), raw_public, raw_signature)
+        _check_signature(_without_signature_value(event, holder), raw_public, raw_signature, canon=claim.canon)
     return VerifiedSignature(identity=claim.identity, kid=claim.kid, on_behalf_of=claim.on_behalf_of)
 
 
@@ -702,7 +752,7 @@ def verify_control_signature(envelope: Mapping[str, Any], *, source: PublicKeySo
         raw_signature = _raw_signature(claim.value)
     raw_public = _published_raw_key(claim, source)
     with _unexpected_is_a_refusal():
-        _check_signature(_control_without_signature_value(envelope), raw_public, raw_signature)
+        _check_signature(_control_without_signature_value(envelope), raw_public, raw_signature, canon=claim.canon)
     return VerifiedSignature(identity=claim.identity, kid=claim.kid, on_behalf_of=claim.on_behalf_of)
 
 
@@ -724,6 +774,7 @@ __all__ = [
     "attach_signature",
     "author_of",
     "canon_1",
+    "canon_2",
     "control_signature_of",
     "parse_published_keys",
     "signature_of",

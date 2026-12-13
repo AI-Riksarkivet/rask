@@ -25,7 +25,7 @@ from datetime import UTC, datetime
 from typing import Any, Final, Protocol, runtime_checkable
 
 import lance
-from pydantic import BaseModel, ConfigDict, InstanceOf, SkipValidation
+from pydantic import BaseModel, ConfigDict, InstanceOf, SkipValidation, ValidationError
 
 from catalog.core.commit_ids import CommitIds, UnkeyedCommitIds, commit_run_id, lifecycle_run_id
 from catalog.core.identifiers import warehouse_of
@@ -33,27 +33,28 @@ from catalog.core.provenance_commits import Commit, CommitInput
 from catalog.core.run_context import RunContext, RunInput
 from catalog.core.schema_facet import SchemaFields
 from lakehouse.events.cloud_events import CloudEvent
-from lakehouse.events.lineage_events import AUTHOR_FACET, LANCE_FACET, DatasetUuids, with_dataset_uuids
+from lakehouse.events.lineage_events import AUTHOR_FACET, LANCE_FACET, DatasetUuids
 from lakehouse.events.openlineage import (
-    BRANCH_IDENTIFIER,
     DATASET_EVENT_SCHEMA_URL,
-    DATASOURCE_FACET_SCHEMA_URL,
     RUN_EVENT_SCHEMA_URL,
     SYMLINKS_FACET,
-    VERSION_FACET_SCHEMA_URL,
-    JobRef,
-    ParentRunFacet,
-    RunRef,
     author_facet,
     catalog_facet,
+    dataset_lance_facet,
+    datasource_facet,
+    facet_bag,
     lance_facet,
     lifecycle_facet,
     lifecycle_state,
+    parent_run_facet,
     processing_engine_facet,
     schema_facet,
     symlinks_facet,
     table_type_facet,
+    version_facet,
+    wire,
 )
+from lakehouse.events.openlineage_models import BaseFacet, DatasetEvent, InputDataset, Job, OutputDataset, RaskLanceFacet, Run, RunEvent, StaticDataset
 from lakehouse.events.undelivered import Undelivered
 from lakehouse.governed import fga_ids
 from lakehouse.governed.signing_key import SigningKeyUnavailableError
@@ -118,17 +119,6 @@ LIFECYCLE_MARKERS = frozenset({DROP_TABLE, DEREGISTER_TABLE, DECLARE_TABLE, REGI
 #: OpenLineage ``producer`` URI — identifies the software that emitted the event (spec-required,
 #: and what a Marquez-style consumer records as the event source).
 _PRODUCER = "https://github.com/AI-Riksarkivet/rask/tree/main/services/catalog/src/catalog/core/lineage_emit.py"
-
-#: OpenLineage standard ``DatasetVersionDatasetFacet`` schema URL. The output dataset carries this
-#: facet so a graph backend records the Lance version on every edge the write asserts, read from
-#: ``outputs[].facets.version.datasetVersion`` — without it the edge is versionless (a backend reads no version from
-#: the custom ``rask_lance`` run facet).
-_VERSION_FACET_SCHEMA = VERSION_FACET_SCHEMA_URL
-
-#: OpenLineage standard ``DatasourceDatasetFacet`` schema URL. The output dataset carries this facet with
-#: the **physical storage URI**, the standard field a graph backend the feed is forwarded to records as where
-#: the dataset lives.
-_DATASOURCE_FACET_SCHEMA = DATASOURCE_FACET_SCHEMA_URL
 
 
 class UuidReader(Protocol):
@@ -203,16 +193,12 @@ def run_inputs(run: RunContext | None, *, judged: Mapping[str, RunInput] | None)
     return [InputPin(segments=list(entry.table), version=entry.version, branch=entry.branch, uuid=by_name.get(tuple(entry.table))) for entry in run.inputs]
 
 
-def _input_dataset(ref: InputRef, *, namespace: str) -> dict[str, Any]:
+def _input_dataset(ref: InputRef, *, namespace: str) -> InputDataset:
     """An OpenLineage INPUT dataset under the catalog's dataset ``namespace``, carrying the standard
     ``DatasetVersionDatasetFacet`` of the version it read, and rask's ``rask_lance`` facet naming the branch that version
-    is on."""
-    facets: dict[str, Any] = {"version": {"_producer": _PRODUCER, "_schemaURL": _VERSION_FACET_SCHEMA, "datasetVersion": str(ref.version)}}
-    if ref.branch is not None:
-        identifier = {BRANCH_IDENTIFIER: ref.branch_identifier} if ref.branch_identifier is not None else {}
-        facets[LANCE_FACET] = lance_facet(_PRODUCER, ref=ref.branch, **identifier)
-    dataset: dict[str, Any] = {"namespace": namespace, "name": ref.name, "facets": facets}
-    return with_dataset_uuids(dataset, ref.uuids, producer=_PRODUCER)
+    is on, its incarnation and the uuids of its table."""
+    lance = dataset_lance_facet(_PRODUCER, ref.uuids, ref=ref.branch, branch_identifier=(ref.branch_identifier or None) if ref.branch is not None else None)
+    return InputDataset(namespace=namespace, name=ref.name, facets=facet_bag({"version": version_facet(_PRODUCER, ref.version), LANCE_FACET: lance}))
 
 
 def _is_ddl(operation: str) -> bool:
@@ -231,7 +217,7 @@ def _is_ddl(operation: str) -> bool:
     return state is not None and state != "OVERWRITE"
 
 
-def _as_dataset_event(*, output: dict[str, Any], run_facets: dict[str, Any], event_time: str) -> dict[str, Any]:
+def _as_dataset_event(write: _Write, *, event_time: str) -> DatasetEvent:
     """The same write, shaped as the spec's ``DatasetEvent``: no run, no job, no event type.
 
     THE RUN FACETS MOVE ONTO THE DATASET, they are not dropped. `author` and `lance` are rask's OWN
@@ -246,20 +232,20 @@ def _as_dataset_event(*, output: dict[str, Any], run_facets: dict[str, Any], eve
     `ProcessingEngineRunFacet` is typed for a run, and this event has none. Nothing is lost that a
     reader can act on — the `catalog` facet already names who governs this table, and for a DDL change
     the engine is always the catalog committing in-process.
+
+    The dataset's `rask_lance` facet is the run's joined with the dataset's own, which names the table's uuids (ADR 0173 §10).
     """
-    facets = dict(output.get("facets") or {})
-    for name in (AUTHOR_FACET, LANCE_FACET):
-        if name in run_facets:
-            facets[name] = run_facets[name]
-    # The dataset's own `rask_lance` facet names the table's uuids (ADR 0173 §10); the run's joins it rather than replacing it.
-    if LANCE_FACET in run_facets and isinstance(own := (output.get("facets") or {}).get(LANCE_FACET), dict):
-        facets[LANCE_FACET] = {**own, **run_facets[LANCE_FACET]}
-    return {
-        "eventTime": event_time,
-        "producer": _PRODUCER,
-        "schemaURL": DATASET_EVENT_SCHEMA_URL,
-        "dataset": {"namespace": output["namespace"], "name": output["name"], "facets": facets},
+    facets = {
+        **_output_facets_of(write),
+        AUTHOR_FACET: author_facet(_PRODUCER, write.author) if write.author is not None else None,
+        LANCE_FACET: _run_lance_of(write, uuids=write.uuids),
     }
+    return DatasetEvent(
+        event_time=event_time,
+        producer=_PRODUCER,
+        schema_url=DATASET_EVENT_SCHEMA_URL,
+        dataset=StaticDataset(namespace=write.namespace, name=write.table_id, facets=facet_bag(facets)),
+    )
 
 
 def build_write_event(
@@ -333,28 +319,32 @@ def build_write_event(
         uuids=uuids,
         renamed_from=renamed_from,
     )
-    run_facets = _run_facets_of(write)
-    output = _output_dataset_of(write)
     # A DDL change that DERIVED the table from another one keeps its run, and the spec is why: a
     # `DatasetEvent` has only `dataset` — no `inputs` — and a graph backend builds every edge from a run's
     # inputs, so moving it would sever the edge its run declared.
     # A definition change that committed rows keeps its run for the same reason an Overwrite
     # does: those rows are a write at this version, and a follower acting on writes reads them off a run.
     if _is_ddl(operation) and not inputs and not commits_rows:
-        return _as_dataset_event(output=output, run_facets=run_facets, event_time=event_time)
-    return {
-        "eventType": "COMPLETE",
-        "eventTime": event_time,
-        "producer": _PRODUCER,
-        "schemaURL": RUN_EVENT_SCHEMA_URL,
-        "run": {"runId": run_id, "facets": run_facets},
+        return wire(_as_dataset_event(write, event_time=event_time))
+    output = OutputDataset(
+        namespace=namespace,
+        name=table_id,
+        facets=facet_bag({**_output_facets_of(write), LANCE_FACET: dataset_lance_facet(_PRODUCER, uuids or DatasetUuids())}),
+    )
+    event = RunEvent(
+        event_type="COMPLETE",
+        event_time=event_time,
+        producer=_PRODUCER,
+        schema_url=RUN_EVENT_SCHEMA_URL,
+        run=Run(run_id=run_id, facets=facet_bag(_run_facets_of(write))),
         # Job identity is per-TABLE (``<operation>.<table_id>``), not the bare op — else every table's
         # writes lump into one job (``insert``) whose output set spans every table, in the feed and in a
         # forwarded graph backend. Per-table keeps a job's output set scoped to the one table it wrote.
-        "job": {"namespace": job_namespace, "name": f"{operation}.{table_id}"},
-        "inputs": [_input_dataset(ref, namespace=namespace) for ref in (inputs or [])],
-        "outputs": [output],
-    }
+        job=Job(namespace=job_namespace, name=f"{operation}.{table_id}"),
+        inputs=[_input_dataset(ref, namespace=namespace) for ref in (inputs or [])],
+        outputs=[output],
+    )
+    return wire(event)
 
 
 class _Write(BaseModel):
@@ -381,13 +371,10 @@ class _Write(BaseModel):
     renamed_from: str | None
 
 
-def _run_facets_of(write: _Write) -> dict[str, Any]:
-    """The run facets of a catalog write's event: the ``rask_lance`` facet, the engine, the parent run and the author."""
-    operation, version, branch, branch_identifier = write.operation, write.version, write.branch, write.branch_identifier
-    project, originator, run, author = write.project, write.originator, write.run, write.author
-    lance_fields: dict[str, Any] = {"operation": operation}
-    if version is not None:
-        lance_fields["version"] = version
+def _run_lance_of(write: _Write, *, uuids: DatasetUuids | None = None) -> RaskLanceFacet:
+    """The ``rask_lance`` facet of a catalog write's run: the operation, the version and ref it committed, the tenant and
+    the person a service wrote for; with ``uuids`` when it rides a DatasetEvent's dataset, which has no run to ride."""
+    branch, branch_identifier, project, originator = write.branch, write.branch_identifier, write.project, write.originator
     # THE REF THE WRITE LANDED ON, because the version alone does not identify a snapshot. A branch is a
     # whole parallel dataset under `tree/<name>/` with its OWN version sequence
     # (`core/namespace.py::open_resolved_dataset`), so one number names two different states. Measured on the
@@ -398,14 +385,12 @@ def _run_facets_of(write: _Write) -> dict[str, Any]:
     # ABSENT for main rather than the literal "main": every historical write carries no ref, so a literal
     # would make them all look like a different one, and a consumer asking "was this a branch write?" by
     # testing presence would get yes for everything.
-    if branch:
-        lance_fields["ref"] = branch
-        # WHICH INCARNATION of that ref. A deleted and recreated branch restarts its numbering, so
-        # `(table, ref, N)` names two different commits; pylance 12 records a fresh `branch_identifier`
-        # UUID for each create, and it differs across a delete-and-recreate in the same second while
-        # `parentVersion` and `createAt` are identical (measured on 12.0.0). Main has no identifier.
-        if branch_identifier:
-            lance_fields[BRANCH_IDENTIFIER] = branch_identifier
+    #
+    # WHICH INCARNATION of that ref rides beside it. A deleted and recreated branch restarts its numbering, so
+    # `(table, ref, N)` names two different commits; pylance 12 records a fresh `branch_identifier`
+    # UUID for each create, and it differs across a delete-and-recreate in the same second while
+    # `parentVersion` and `createAt` are identical (measured on 12.0.0). Main has no identifier.
+    #
     # THE TENANT, and it is WATCH targeting's only key. A notifier reads
     # `run.facets.rask_lance.project` and its fan-out skips the
     # watcher loop ENTIRELY when it is absent — so while this facet carried only operation/version,
@@ -416,50 +401,52 @@ def _run_facets_of(write: _Write) -> dict[str, Any]:
     # a value outside the path-safe shape must never become a lineage-name qualifier. Omitting is the
     # safe direction — a project-less run reaches its author and no watchers, whereas a coerced one
     # could reach the WRONG tenant's watchers, which is a disclosure rather than a miss.
-    if project and is_safe_project(project):
-        lance_fields["project"] = project
-    # `enforce_author` overwrites `author` with the authenticating service's sub, so a service-made
+    #
+    # THE ORIGINATOR: `enforce_author` overwrites `author` with the authenticating service's sub, so a service-made
     # write can only name its human here. Targeting only — it authorizes nothing.
-    if is_person_subject(originator):
-        lance_fields["originator"] = originator
-    run_facets: dict[str, Any] = {LANCE_FACET: lance_facet(_PRODUCER, **lance_fields)}
+    return lance_facet(
+        _PRODUCER,
+        operation=write.operation,
+        version=write.version,
+        ref=branch or None,
+        branch_identifier=(branch_identifier or None) if branch else None,
+        project=project if project and is_safe_project(project) else None,
+        originator=originator if is_person_subject(originator) else None,
+        uuids=uuids,
+    )
+
+
+def _run_facets_of(write: _Write) -> dict[str, BaseFacet | None]:
+    """The run facets of a catalog write's event: the ``rask_lance`` facet, the engine, the parent run and the author."""
+    run, author = write.run, write.author
     # WHICH ENGINE WROTE THIS, in the field a non-rask consumer reads. The catalog commits through
     # pylance in-process while a user's pipeline writes through whatever engine it runs, so "what produced
     # this table" has more than one answer and, without this facet, no way for a forwarded graph backend
     # to tell them apart. Stamped
     # beside `lance` rather than inside it: `rask_lance.operation` is rask's own vocabulary and opaque to
     # anyone else, and the engine is exactly the part that is not rask-specific.
-    run_facets["processing_engine"] = processing_engine_facet(_PRODUCER, name="lance", version=lance.__version__)
-    if run is not None:
-        parent = ParentRunFacet(producer=_PRODUCER, run=RunRef(run_id=str(run.run_id)), job=JobRef(namespace=run.job_namespace, name=run.job))
-        run_facets["parent"] = parent.model_dump(by_alias=True, exclude_none=True)
-    if author is not None:
-        run_facets[AUTHOR_FACET] = author_facet(_PRODUCER, author)
-    return run_facets
+    return {
+        LANCE_FACET: _run_lance_of(write),
+        "processing_engine": processing_engine_facet(_PRODUCER, name="lance", version=lance.__version__),
+        "parent": parent_run_facet(_PRODUCER, run_id=str(run.run_id), job_namespace=run.job_namespace, job=run.job) if run is not None else None,
+        AUTHOR_FACET: author_facet(_PRODUCER, author) if author is not None else None,
+    }
 
 
-def _output_dataset_of(write: _Write) -> dict[str, Any]:
-    """The output dataset of a catalog write's event: the table under its canonical id, its facets and its uuids."""
-    table_id, namespace, version, operation, job_namespace = write.table_id, write.namespace, write.version, write.operation, write.job_namespace
+def _output_facets_of(write: _Write) -> dict[str, BaseFacet | None]:
+    """The facets of a catalog write's output dataset, the table under its canonical id, but its ``rask_lance`` facet."""
+    namespace, version, operation, job_namespace = write.namespace, write.version, write.operation, write.job_namespace
     source_uri, schema_fields, catalog_impl, warehouse_uri = write.source_uri, write.schema_fields, write.catalog_impl, write.warehouse_uri
-    uuids, renamed_from = write.uuids, write.renamed_from
-    output: dict[str, Any] = {"namespace": namespace, "name": table_id}
-    facets: dict[str, Any] = {}
+    renamed_from = write.renamed_from
+    facets: dict[str, BaseFacet | None] = {}
     if version is not None:
-        # Standard version facet → the edges this write asserts carry the Lance version (#20).
-        facets["version"] = {
-            "_producer": _PRODUCER,
-            "_schemaURL": _VERSION_FACET_SCHEMA,
-            "datasetVersion": str(version),
-        }
+        # Standard version facet → the edges this write asserts carry the Lance version, read from
+        # `outputs[].facets.version.datasetVersion`; without it the edge is versionless (#20).
+        facets["version"] = version_facet(_PRODUCER, version)
     if source_uri:
-        # Standard dataSource facet → the physical Lance URI, where a graph backend records the dataset lives.
-        facets["dataSource"] = {
-            "_producer": _PRODUCER,
-            "_schemaURL": _DATASOURCE_FACET_SCHEMA,
-            "name": source_uri,
-            "uri": source_uri,
-        }
+        # Standard dataSource facet → the physical Lance URI, where a graph backend the feed is forwarded to records the
+        # dataset lives.
+        facets["dataSource"] = datasource_facet(_PRODUCER, source_uri)
         # The same location as the IDENTIFIER an engine reading the table by it names (`s3://<bucket>` and the key), so a
         # graph backend joins that engine's events to this table's ([[LH-553]]; Marquez keys a dataset by every symlink it
         # was first seen under, `DatasetSymlinkDao`, 0.51.1). Absent where the door names no location: a drop or a
@@ -469,8 +456,7 @@ def _output_dataset_of(write: _Write) -> dict[str, Any]:
     # carries rask's more specific name and stays — this is the half a standard consumer can read, and
     # without it a create, a drop and an alter are one event with a different opaque string. Empty for
     # a DATA operation, deliberately: see `lifecycle_facet`.
-    if lifecycle := lifecycle_facet(_PRODUCER, operation, renamed_from=(namespace, renamed_from) if renamed_from is not None else None):
-        facets["lifecycleStateChange"] = lifecycle
+    facets["lifecycleStateChange"] = lifecycle_facet(_PRODUCER, operation, renamed_from=(namespace, renamed_from) if renamed_from is not None else None)
     if schema_fields:
         # Standard schema facet → the per-version column schema (blob/vector-aware) (#24), so a
         # catalog-written table carries its real columns in the feed and in a forwarded graph backend.
@@ -480,16 +466,12 @@ def _output_dataset_of(write: _Write) -> dict[str, Any]:
     # graph backend. `job_namespace` is reused as the catalog's NAME rather than taking a second parameter:
     # it is already this catalog's identity on every event it emits, and a separate value could drift
     # into the facet and the job disagreeing about who is speaking.
-    if catalog := catalog_facet(_PRODUCER, impl=catalog_impl, name=job_namespace, warehouse_uri=warehouse_uri):
-        facets["catalog"] = catalog
+    facets["catalog"] = catalog_facet(_PRODUCER, impl=catalog_impl, name=job_namespace, warehouse_uri=warehouse_uri)
     # WHAT KIND of thing this is. Unconditionally TABLE: this builder serves CATALOG writes, and the
     # catalog writes governed Lance tables and nothing else — an external source reaches the feed as
     # an INPUT ref, never as something this event wrote.
     facets["datasetType"] = table_type_facet(_PRODUCER)
-    if facets:
-        output["facets"] = facets
-    output = with_dataset_uuids(output, uuids or DatasetUuids(), producer=_PRODUCER)
-    return output
+    return facets
 
 
 #: How the emitter learns which TENANT a write belongs to, given the warehouse the table's name begins with ([[LH-593]]).
@@ -835,6 +817,12 @@ class BaseLineageEmitter:
             # key lost between the gate and here reaches this; the reconciler announces the commit once the key is back.
             self._undelivered.withheld("derive")
             log.warning("lineage_emit_withheld_underived", extra={"operation": operation, "table": table_id, "error": str(exc)})
+            return
+        except ValidationError as exc:
+            # A value the event's schema refuses (an empty author, a ref with no name) is a lost announcement, counted and
+            # logged, and never a failed request: this runs after the commit.
+            self._undelivered.withheld("unbuilt")
+            log.error("lineage_emit_unbuilt", extra={"operation": operation, "table": table_id, "error": str(exc)[:300]}, exc_info=exc)
             return
         commit = provenance_commit(table_id=table_id, author=author, version=version, operation=operation, fields=fields)
         await self._send(event, operation=operation, table_id=table_id, commit=commit)

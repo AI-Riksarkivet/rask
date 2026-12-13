@@ -207,7 +207,7 @@ def test_a_derived_write_event_pins_each_input_at_its_version_and_branch_under_t
         run_id="r1",
         event_time="2026-07-21T00:00:00Z",
         job_namespace="catalog",
-        inputs=[InputRef(name="db$cleaned", version=4), InputRef(name="db$review", version=2, branch="draft")],
+        inputs=[InputRef(name="db$cleaned", version=4), InputRef(name="db$review", version=2, branch="draft", branch_identifier="")],
         run=RunContext(run_id=_PIPELINE_RUN, job_namespace="pipelines", job="nightly"),
     )
     parent = {key: value for key, value in event["run"]["facets"]["parent"].items() if not key.startswith("_")}
@@ -217,7 +217,16 @@ def test_a_derived_write_event_pins_each_input_at_its_version_and_branch_under_t
     )
     on_main, on_branch = event["inputs"]
     assert (on_main["facets"]["version"]["datasetVersion"], "rask_lance" in on_main["facets"]) == ("4", False)
-    assert (on_branch["facets"]["version"]["datasetVersion"], on_branch["facets"]["rask_lance"]["ref"]) == ("2", "draft")
+    # An empty incarnation is none, as on the run's own facet.
+    assert (
+        on_branch["facets"]["version"]["datasetVersion"],
+        on_branch["facets"]["rask_lance"]["ref"],
+        "branchIdentifier" in on_branch["facets"]["rask_lance"],
+    ) == (
+        "2",
+        "draft",
+        False,
+    )
 
 
 def test_emit_write_event_carries_the_pinned_source_version_through() -> None:

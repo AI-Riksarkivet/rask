@@ -9,9 +9,10 @@ facet is a top-level member. The `control-` rows drive `verify_control_signature
 differs is only whom a signer may vouch for: a delegator for a `user:` actor, any listed signer for a service.
 
 WHAT PINS THE WIRE FORMAT IS NOT THIS PACKAGE. The root conftest's `EventSigner` writes the contract's NKEY keys,
-canon-1 and `rask_signature` facet from the contract alone, so the signatures here are compared with an
-independent writer's rather than checked against the code that made them, and an RFC 8032 vector anchors the key
-text and the Ed25519 itself. The doors that call the verifier have their own tests; this file
+canonical bytes and `rask_signature` facet from the contract alone, so the signatures here are compared with an
+independent writer's rather than checked against the code that made them; an RFC 8032 vector anchors the key
+text and the Ed25519 itself, RFC 8785's own vectors anchor canon 2, and an event a JavaScript signer canonicalized and
+signed anchors it against another language. The doors that call the verifier have their own tests; this file
 pins the function: what it accepts, the order in which it refuses, and when it reads a key at all.
 
 THE TAMPER ROWS ARE CHOSEN SO ONLY THE SIGNATURE CAN OBJECT, wherever the structural checks would not already
@@ -24,6 +25,7 @@ signature value, turns those rows green: that is the mutation they exist to catc
 import base64
 import binascii
 import json
+import struct
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, cast
@@ -44,6 +46,7 @@ from lakehouse.events.signing import (
     attach_control_signature,
     attach_signature,
     canon_1,
+    canon_2,
     control_signature_of,
     parse_published_keys,
     signature_of,
@@ -60,7 +63,7 @@ DELEGATORS = frozenset({CATALOG, OTHER_DELEGATOR})
 
 _REPO = Path(__file__).resolve().parents[4]
 _FACET_SCHEMA = _REPO / "spec" / "facets" / "rask" / "RaskSignatureRunFacet.json"
-_OPENLINEAGE_SCHEMA = _REPO / "tests" / "data" / "openlineage-2-0-2.json"
+_OPENLINEAGE_SCHEMA = _REPO / "spec" / "openlineage" / "openlineage.io" / "spec" / "2-0-2" / "OpenLineage.json"
 
 _BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
 _BASE64URL = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
@@ -234,6 +237,7 @@ def test_a_signature_is_the_wire_format_the_contract_writes_and_verifies_against
         pytest.param("nested-600-deep", "uncanonical", ["published"], id="an-event-nested-far-beyond-the-bound"),
         pytest.param("tamper-alg", "alg", [], id="the-algorithm-rewritten"),
         pytest.param("tamper-canon", "canon", [], id="the-canonicalization-rewritten"),
+        pytest.param("signed-under-canon-2", "verified", ["published"], id="an-event-signed-under-canon-2-before-any-signer-writes-it"),
         pytest.param("tamper-schema-url", "signature", ["published"], id="the-schema-url-rewritten"),
         pytest.param("tamper-author", "signature", ["published"], id="the-person-retargeted-in-the-author-and-the-delegation"),
         pytest.param("a-fault-in-the-crypto-library", "error", ["published"], id="an-exception-nothing-anticipated"),
@@ -261,6 +265,11 @@ def test_the_verifier_accepts_what_a_published_key_signed_and_refuses_the_rest_r
         bomb = {**self_signed, "run": {**self_signed["run"], "facets": {**self_signed["run"]["facets"], "rask_lance": {"deep": _nested(600)}}}}
         return bomb, _Source(published)
 
+    def signed_under_canon_2() -> tuple[dict[str, Any], _Source]:
+        # Every verifier accepts canon 2 before any signer writes it, so no pod of this release refuses a later one's events.
+        rfc8785_signer = event_signer(STAGE, canon=2)
+        return rfc8785_signer.sign(_event(STAGE)), _Source({STAGE: [rfc8785_signer.public]})
+
     def a_fault_in_the_crypto_library() -> tuple[dict[str, Any], _Source]:
         def fail(_raw: bytes) -> None:
             raise RuntimeError("the library failed in a way nothing anticipated")
@@ -279,7 +288,8 @@ def test_the_verifier_accepts_what_a_published_key_signed_and_refuses_the_rest_r
         "second-spelling-of-the-signature": lambda: (_with_signature_members(self_signed, signature=second_spelling), _Source(published)),
         "nested-600-deep": nested_600_deep,
         "tamper-alg": lambda: (_with_signature_members(self_signed, alg="Ed25519ph"), _Source(published)),
-        "tamper-canon": lambda: (_with_signature_members(self_signed, canon=2), _Source(published)),
+        "tamper-canon": lambda: (_with_signature_members(self_signed, canon=3), _Source(published)),
+        "signed-under-canon-2": signed_under_canon_2,
         "tamper-schema-url": lambda: (_with_signature_members(self_signed, _schemaURL="https://example.invalid/other.json"), _Source(published)),
         "tamper-author": lambda: (
             _with_signature_members(_with_author(delegated, "someone-else"), onBehalfOf="someone-else"),
@@ -358,13 +368,114 @@ def test_canon_1_writes_the_binary64_profile_of_canonical_json() -> None:
 
 
 @pytest.mark.parametrize(
-    ("value", "why"),
+    ("canon", "value", "why"),
     [
-        pytest.param({1: "x"}, "key", id="a-key-that-is-not-a-string"),
-        pytest.param("\ud800", "surrogate", id="a-lone-surrogate"),
-        pytest.param((1, 2), "tuple", id="a-type-json-has-no-name-for"),
+        pytest.param(canon_1, {1: "x"}, "key", id="canon-1-a-key-that-is-not-a-string"),
+        pytest.param(canon_1, "\ud800", "surrogate", id="canon-1-a-lone-surrogate"),
+        pytest.param(canon_1, (1, 2), "tuple", id="canon-1-a-type-json-has-no-name-for"),
+        pytest.param(canon_2, {1: "x"}, "keys must be strings", id="canon-2-a-key-that-is-not-a-string"),
+        pytest.param(canon_2, "\ud800", "non-UTF-8", id="canon-2-a-lone-surrogate"),
+        pytest.param(canon_2, {"\ud800": 1}, "member name holds a lone surrogate", id="canon-2-a-lone-surrogate-in-a-member-name"),
+        pytest.param(canon_2, 2**53, "safe integer domain", id="canon-2-an-integer-a-binary64-hop-rounds"),
+        pytest.param(canon_2, float("nan"), "not representable", id="canon-2-a-non-finite-number"),
+        pytest.param(canon_2, _nested(MAX_NESTING + 1), "nesting deeper", id="canon-2-nesting-beyond-the-bound"),
     ],
 )
-def test_canon_1_refuses_what_has_no_canonical_form(value: object, why: str) -> None:
+def test_a_canonicalization_refuses_what_has_no_canonical_form(canon: Callable[[object], bytes], value: object, why: str) -> None:
     with pytest.raises(CanonError, match=why):
-        canon_1(value)
+        canon(value)
+
+
+def test_canon_2_writes_rfc_8785s_own_vectors() -> None:
+    # RFC 8785 section 3.2.2's sample as parsed, and section 3.2.4's bytes for it.
+    sample = {
+        "numbers": [333333333.33333329, 1e30, 4.50, 2e-3, 0.000000000000000000000000001],
+        "string": "\u20ac$\u000f\u000aA'\u0042\u0022\u005c\\\"/",
+        "literals": [None, True, False],
+    }
+    assert canon_2(sample) == bytes.fromhex(
+        "7b226c69746572616c73223a5b6e756c6c2c747275652c66616c73655d2c226e756d62657273223a5b3333333333333333332e333333333333332c31"
+        "652b33302c342e352c302e3030322c31652d32375d2c22737472696e67223a22e282ac245c75303030665c6e4127425c225c5c5c5c5c222f227d"
+    )
+    # Section 3.2.3's sorting sample: members ordered by their UTF-16 code units, which puts U+1F600 before U+FB33.
+    sorting = {
+        "\u20ac": "Euro Sign",
+        "\r": "Carriage Return",
+        "\ufb33": "Hebrew Letter Dalet With Dagesh",
+        "1": "One",
+        "\U0001f600": "Emoji: Grinning Face",
+        "\u0080": "Control",
+        "\u00f6": "Latin Small Letter O With Diaeresis",
+    }
+    assert list(json.loads(canon_2(sorting)).values()) == [
+        "Carriage Return",
+        "One",
+        "Control",
+        "Latin Small Letter O With Diaeresis",
+        "Euro Sign",
+        "Emoji: Grinning Face",
+        "Hebrew Letter Dalet With Dagesh",
+    ]
+    # Appendix B, the binary64 each sample's IEEE 754 column names and the JSON it serializes to.
+    samples = {
+        "0000000000000000": "0",
+        "8000000000000000": "0",
+        "0000000000000001": "5e-324",
+        "7fefffffffffffff": "1.7976931348623157e+308",
+        "4340000000000000": "9007199254740992",
+        "4430000000000000": "295147905179352830000",
+        "44b52d02c7e14af6": "1e+23",
+        "444b1ae4d6e2ef50": "1e+21",
+        "3eb0c6f7a0b5ed8d": "0.000001",
+        "3eb0c6f7a0b5ed8c": "9.999999999999997e-7",
+        "becbf647612f3696": "-0.0000033333333333333333",
+        "43143ff3c1cb0959": "1424953923781206.2",
+    }
+    assert {bits: canon_2(struct.unpack(">d", bytes.fromhex(bits))[0]).decode() for bits in samples} == samples
+    assert canon_2(_nested(MAX_NESTING)) == b"[" * MAX_NESTING + b"]" * MAX_NESTING, "the deepest permitted nesting is refused"
+
+
+#: A lineage event `canonicalize` 2.1.0 (the JavaScript implementation by an author of RFC 8785) canonicalized under Bun
+#: 1.4.2, and Bun's `node:crypto` signed with RFC 8032 section 7.1 test 1's key as identity `service-pipeline-a`
+#: (measured 2026-12-13): a signer that shares no code with this package. Its `example_measures` facet holds what canon 1
+#: writes otherwise: numbers a binary64 prints in ECMAScript's notation (`0.000001`, `1e-7`) and member names outside
+#: the Basic Multilingual Plane, which UTF-16 code units order apart from code points.
+_JS_CANONICAL = (
+    '{"eventTime":"2026-12-13T09:00:00.000000+00:00","eventType":"COMPLETE","inputs":[],"job":{"name":"measure","namespace":"pipelines"},"outputs'
+    '":[{"name":"acme$silver$measures","namespace":"lance-namespace://rask.example.org/api/catalog"}],"producer":"https://example.invalid/a-pipel'
+    'ine-in-another-language","run":{"facets":{"example_measures":{"_producer":"https://example.invalid/a-pipeline-in-another-language","_schemaU'
+    'RL":"https://example.invalid/ExampleMeasures.json","one_millionth":0.000001,"sextillion":1e+21,"ten_millionth":1e-7,"third":333333333.333333'
+    '3,"\u20ac":"Euro Sign","\U0001f600":"Emoji: Grinning Face","\ufb33":"Hebrew Letter Dalet With Dagesh"},"rask_author":{"_producer":"https://e'
+    'xample.invalid/a-pipeline-in-another-language","_schemaURL":"https://raw.githubusercontent.com/AI-Riksarkivet/rask/facets-1.0.0/spec/facets/'
+    'rask/RaskAuthorFacet.json#/$defs/RaskAuthorFacet","name":"service-pipeline-a","sub":"service-pipeline-a"},"rask_signature":{"_producer":"htt'
+    'ps://example.invalid/a-pipeline-in-another-language","_schemaURL":"https://raw.githubusercontent.com/AI-Riksarkivet/rask/facets-2.0.0/spec/f'
+    'acets/rask/RaskSignatureRunFacet.json","alg":"Ed25519","canon":2,"identity":"service-pipeline-a","kid":"21fe31dfa154a261"}},"runId":"0199a1b'
+    '2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"},"schemaURL":"https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/RunEvent"}'
+)
+
+_JS_SIGNED_EVENT = (
+    '{"eventType":"COMPLETE","eventTime":"2026-12-13T09:00:00.000000+00:00","producer":"https://example.invalid/a-pipeline-in-another-language","'
+    'schemaURL":"https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/RunEvent","run":{"runId":"0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b","facet'
+    's":{"rask_author":{"_producer":"https://example.invalid/a-pipeline-in-another-language","_schemaURL":"https://raw.githubusercontent.com/AI-R'
+    'iksarkivet/rask/facets-1.0.0/spec/facets/rask/RaskAuthorFacet.json#/$defs/RaskAuthorFacet","name":"service-pipeline-a","sub":"service-pipeli'
+    'ne-a"},"example_measures":{"_producer":"https://example.invalid/a-pipeline-in-another-language","_schemaURL":"https://example.invalid/Exampl'
+    'eMeasures.json","\u20ac":"Euro Sign","\ufb33":"Hebrew Letter Dalet With Dagesh","\U0001f600":"Emoji: Grinning Face","one_millionth":0.000001'
+    ',"ten_millionth":1e-7,"sextillion":1e+21,"third":333333333.3333333},"rask_signature":{"_producer":"https://example.invalid/a-pipeline-in-ano'
+    'ther-language","_schemaURL":"https://raw.githubusercontent.com/AI-Riksarkivet/rask/facets-2.0.0/spec/facets/rask/RaskSignatureRunFacet.json"'
+    ',"alg":"Ed25519","canon":2,"kid":"21fe31dfa154a261","identity":"service-pipeline-a","signature":"52K4Q7TGwhL44UsCqfSWKeREuapO6XkJKxz6BDbfpmk'
+    '2Pe_ZBYUeYrTDkjDYE_aFUEzwJrp24RZ4RQfQA76fBg"}}},"job":{"namespace":"pipelines","name":"measure"},"inputs":[],"outputs":[{"namespace":"lance-'
+    'namespace://rask.example.org/api/catalog","name":"acme$silver$measures"}]}'
+)
+
+
+def test_an_event_canonicalized_and_signed_in_another_language_verifies() -> None:
+    signed = json.loads(_JS_SIGNED_EVENT)
+    unsigned = {**signed, "run": {**signed["run"], "facets": {**signed["run"]["facets"], "rask_signature": dict(signed["run"]["facets"]["rask_signature"])}}}
+    del unsigned["run"]["facets"]["rask_signature"]["signature"]
+    assert canon_2(unsigned) == _JS_CANONICAL.encode()
+    assert canon_1(unsigned) != _JS_CANONICAL.encode(), "the vector no longer tells canon 2 from canon 1"
+
+    rfc = SigningKey.from_seed("SUAJ2YNRTXX72WTAXKCEV5ES5QWMIRCJYVUXWMTJDFYDXLADDSXH6YALCA")
+    verified = verify_signature(signed, source=_Source({STAGE: [rfc.public_nkey]}), signers=SIGNERS, delegators=DELEGATORS)
+
+    assert verified == VerifiedSignature(identity=STAGE, kid=rfc.kid)

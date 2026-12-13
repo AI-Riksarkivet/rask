@@ -98,7 +98,8 @@ so an OpenLineage backend ingests a feed event unchanged. The facets rask adds:
 The bus's permission table says which user may publish on a topic, not who wrote a given event, so the author an event
 stamps is a claim until a signature proves it. Every producer that publishes to `lineage.events.v1` signs each event
 with its own Ed25519 key. The signature rides inside the event, in the `rask_signature` facet of `run.facets` (or
-`dataset.facets` for a catalog change), over the canon-1 bytes of the whole event. The facet names the signer
+`dataset.facets` for a catalog change), over the canonical bytes of the whole event that its `canon` names (RFC 8785
+under `canon` 2; how any client verifies one: [COMMIT-EVENTS.md](COMMIT-EVENTS.md) § Verifying a signature). The facet names the signer
 (`identity`), its key (`kid`) and, for a delegation, `onBehalfOf`. A verifier holds public keys only, so it can admit or
 refuse an event and cannot forge one (`packages/lakehouse/src/lakehouse/events/signing.py` owns the format).
 
@@ -106,7 +107,7 @@ refuse an event and cannot forge one (`packages/lakehouse/src/lakehouse/events/s
   maintenance. A signer is its own author. The one exception is
   the catalog, the sole entry in `RASK_EVENT_DELEGATORS`, which signs for the person it authenticated.
 - **Control events.** A `CatalogControlEvent` on `catalog.control.v1` is a flat envelope with no facet bag, so the same
-  facet rides as its top-level `rask_signature` member, and the signed bytes are canon-1 of the whole envelope with only
+  facet rides as its top-level `rask_signature` member, and the signed bytes are the canonical bytes of the whole envelope with only
   `rask_signature.signature` removed. The envelope's `actor` plays the author: a `user:` actor, the OpenFGA user of a
   caller the catalog authenticated, verifies only under a delegation (`onBehalfOf` equal to the whole actor) declared by
   a delegator, and an absent or non-`user:` actor is a service acting for itself, signed with no delegation. The

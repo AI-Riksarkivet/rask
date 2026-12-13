@@ -286,6 +286,13 @@ def _no_envelope(_envelope: object) -> str:
     raise ValueError("an envelope that does not serialize")
 
 
+def _refused_by_its_schema(**_write: object) -> dict[str, object]:
+    """A write's event with a member its schema refuses: an author with no subject."""
+    from lakehouse.events.openlineage import author_facet
+
+    return {"run": author_facet("https://example.invalid/catalog", "")}
+
+
 #: The lineage lane's count of what did not reach the bus, every series at 0.
 _NOTHING = frozendict(
     {("publish", "true"): 0, ("publish", "false"): 0, ("unsigned", "false"): 0, ("derive", "false"): 0, ("unbuilt", "false"): 0, ("no_row", "false"): 0}
@@ -300,6 +307,7 @@ class _Announcing(BaseModel):
 
     emitting: bool = True
     envelope_fails: bool = False
+    event_unbuilt: bool = False
     row_refused: bool = False
     failing: Exception | None = None
     on_the_bus: int
@@ -324,6 +332,7 @@ class _Announcing(BaseModel):
         pytest.param(_Announcing(failing=TimeoutError("the bus did not answer"), on_the_bus=0, rows=1, counted={("publish", "true"): 1}), id="a-row-holds-it"),
         pytest.param(_Announcing(emitting=False, on_the_bus=0, rows=0), id="emission-off"),
         pytest.param(_Announcing(envelope_fails=True, on_the_bus=0, rows=0, counted={("unbuilt", "false"): 1}), id="the-envelope-fails"),
+        pytest.param(_Announcing(event_unbuilt=True, on_the_bus=0, rows=0, counted={("unbuilt", "false"): 1}), id="the-event-its-schema-refuses"),
     ],
 )
 def test_a_commits_announcement_is_published_held_and_counted_by_what_the_database_and_the_bus_take(  # noqa: PLR0913 — the root conftest's fixtures and the case
@@ -338,7 +347,7 @@ def test_a_commits_announcement_is_published_held_and_counted_by_what_the_databa
     """A commit's announcement whose row the database refuses after the commit is published once with no row behind it,
     as the catalog built it: named under the catalog's endpoint, at the version committed, for the caller, and counted as
     one no row holds however its publish went. One the bus does not take is held by its row for the relay and counted so;
-    one that cannot be enveloped after the commit is withheld and counted; with emission off nothing is published or
+    one whose event its schema refuses or that cannot be enveloped after the commit is withheld and counted; with emission off nothing is published or
     held. The door answers as it would have in every case."""
     from catalog.core.config import get_settings
 
@@ -355,6 +364,10 @@ def test_a_commits_announcement_is_published_held_and_counted_by_what_the_databa
             from catalog.services import owed_lineage
 
             monkeypatch.setattr(owed_lineage, "owed_body", _no_envelope)
+        if case.event_unbuilt:
+            from catalog.core import lineage_emit
+
+            monkeypatch.setattr(lineage_emit, "build_write_event", _refused_by_its_schema)
         estate.bus.failing = case.failing
 
         inserted = catalog.client.post(

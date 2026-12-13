@@ -580,6 +580,9 @@ name, in the `lakehouse` library:
 - `lakehouse.events.lineage_events`: the `rask_lance` and `rask_author` facet keys and their schema URLs, `dataset_uuids`
   and `with_dataset_uuids`, and `event_identity` and `static_event_id`, the one derivation of an event's identity
   (§ An event's identity below), so a notifier reading the bus and one walking the feed key a change alike;
+- `lakehouse.events.openlineage_models`: the models every lineage event is built from, generated from the OpenLineage
+  schemas and rask's facet schemas that `spec/lakehouse-events.json` gathers (`make openlineage-models`), so an emitter
+  writes no member its schema does not name;
 - `lakehouse.governed.subjects`: `is_person_subject`, the address rule above;
 - `lakehouse.events.signature_doors`: `SignatureDoorSettings`, a verifying door's mode (`RASK_SIGNATURE_DOORS`) and the
   identities that sign the lakehouse's events (`RASK_EVENT_SIGNERS`, `RASK_EVENT_DELEGATORS`,
@@ -605,4 +608,58 @@ Every field a `DatasetEvent`'s identity is derived from can be read by a writer 
 could build an event under the identity the catalog's own announcement carries. Only the signature tells them apart:
 the feed serves only what verifies as signed by a signer the estate lists.
 
-The signature an event carries is verified as `docs/LINEAGE.md` § Signed events (the `rask_signature` facet) describes.
+The signature an event carries is verified as § Verifying a signature below describes; who signs which event and what
+each door does with a refusal is `docs/LINEAGE.md` § Signed events.
+
+### Verifying a signature
+
+Every event the lakehouse publishes carries an Ed25519 signature over its canonical bytes. Under `canon` 2 those are
+RFC 8785's, so a client in any language verifies it with a JSON Canonicalization Scheme (JCS) library and an Ed25519
+one, and needs nothing of the lakehouse's code. The signature is the `rask_signature` facet: in `run.facets` of a RunEvent, in `dataset.facets` of a DatasetEvent,
+and a top-level member of a control event (`spec/facets/rask/RaskSignatureRunFacet.json`).
+
+| member | what it says |
+| --- | --- |
+| `alg` | `Ed25519` |
+| `canon` | `2`: the signed bytes are RFC 8785's; `1`: a CPython-only profile (below) |
+| `identity` | the signer, whose published keys verify it |
+| `kid` | the key: the first 16 hex characters of the SHA-256 of the raw 32-byte public key |
+| `onBehalfOf` | the person a delegator signs for, present only on a delegation |
+| `signature` | the 64-byte signature, base64url with no padding (86 characters) |
+
+To verify an event as it arrived (the envelope's `data`, or a feed row's `event.data`):
+
+1. **Read the facet.** An event without one is unsigned. Refuse an `alg` other than `Ed25519` and a `canon` you cannot
+   rebuild.
+2. **Judge the signer before any key.** Its `identity` is one your configuration lists (`RASK_EVENT_SIGNERS` names the
+   lakehouse's: the catalog's and maintenance's). It is the event's author, `rask_author.sub`, or it is a delegator
+   (`RASK_EVENT_DELEGATORS`, the catalog) and `onBehalfOf` equals that author. On a control event the `actor` plays the
+   author: a `user:` actor is signed only by a delegator with `onBehalfOf` equal to the whole actor, any other actor by a
+   listed signer with no delegation, and only by the role its action names (§ Whom a control event names).
+3. **Find the key** the `kid` names among the keys the identity publishes: the field `keys` of the secret
+   `signing-public-<key name>` in the platform's secret store, comma-separated NKEY public keys, current first. An NKEY
+   public key is the RFC 4648 base32 text, without padding, of the byte `0xA0`, the 32-byte key and a CRC-16/XMODEM of
+   those 33 bytes in little-endian order. Read the list again once for a `kid` it does not hold, since the signer may
+   have rotated since your read.
+4. **Rebuild the bytes.** Remove exactly one member, the facet's `signature`; everything else, the rest of the facet
+   included, stays. Serialize the event under RFC 8785 and encode it in UTF-8. Parse the event as it arrived and
+   canonicalize what you parsed: JCS writes each number as ECMAScript writes the binary64 it parses to, and the
+   lakehouse signs no integer beyond 2^53-1, so every reader rebuilds the same bytes.
+5. **Check the signature** with Ed25519 over those bytes.
+
+The lakehouse checks its own JCS against RFC 8785's vectors and against an event a JavaScript signer canonicalized
+(`canonicalize`) and signed (`packages/lakehouse/tests/events/test_a_producer_signature_binds_the_author_it_stamps.py`).
+JCS libraries exist for every common language: `canonicalize` for JavaScript, `github.com/cyberphone/json-canonicalization`
+for Go and for Java, `serde_jcs` for Rust, `rfc8785` for Python.
+
+**Events signed under `canon` 1.** The lakehouse's signers still write `canon` 1, a profile of CPython's `json.dumps`
+that names its facet schema at the tag `facets-1.0.0`; no other language rebuilds it. Its verifiers accept canon 1 and
+canon 2, and its signers move to canon 2 in a release deployed once every pod verifies both, since a pod that verifies
+canon 1 alone would refuse a canon-2 event for good. Events signed under canon 1 then stay on the streams until their
+`max_age` passes (`nats.streamMaxAgeSeconds`, a week by default) and in the catalog's events owed until the relay sends
+them or the estate admin settles a refused one, and the lakehouse's own verifiers accept both forms until both of these
+hold: one `nats.streamMaxAgeSeconds` has passed since the release whose signers
+write canon 2 was deployed, and `rask.events_owed` holds no row signed under canon 1, owed or refused. The release
+after that verifies canon 2 alone. The catalog's commit feed verifies each event before it serves it, in the mode
+`RASK_SIGNATURE_DOORS` names, so where it enforces, an event signed under canon 1 that a client cannot rebuild has
+already been verified by the feed it came from.

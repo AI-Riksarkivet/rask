@@ -78,7 +78,7 @@ LINEAGE_TOPIC = "lineage.events.v1"
 CONTROL_TOPIC = "catalog.control.v1"
 
 _REPO = Path(__file__).resolve().parents[2]
-_OPENLINEAGE: dict[str, Any] = json.loads((_REPO / "tests" / "data" / "openlineage-2-0-2.json").read_text())
+_OPENLINEAGE: dict[str, Any] = json.loads((_REPO / "spec" / "openlineage" / "openlineage.io" / "spec" / "2-0-2" / "OpenLineage.json").read_text())
 _SIGNATURE_FACET: dict[str, Any] = json.loads((_REPO / "spec" / "facets" / "rask" / "RaskSignatureRunFacet.json").read_text())
 #: The facet schema refers to OpenLineage's `RunFacet` by its published URL, served here from the vendored copy.
 _REGISTRY: Registry[Any] = Registry().with_resource(_OPENLINEAGE["$id"], Resource.from_contents(_OPENLINEAGE, default_specification=DRAFT202012))

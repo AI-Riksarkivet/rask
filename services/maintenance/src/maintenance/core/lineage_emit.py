@@ -33,16 +33,20 @@ from typing import Any, Final, Protocol, runtime_checkable
 
 from lakehouse.database import Database
 from lakehouse.events.cloud_events import lineage_envelope
-from lakehouse.events.lineage_events import AUTHOR_FACET, LANCE_FACET, DatasetUuids, with_dataset_uuids
+from lakehouse.events.lineage_events import AUTHOR_FACET, LANCE_FACET, DatasetUuids
 from lakehouse.events.openlineage import (
-    ERROR_MESSAGE_FACET_SCHEMA_URL,
     RUN_EVENT_SCHEMA_URL,
     SYMLINKS_FACET,
     author_facet,
+    dataset_lance_facet,
+    error_message_facet,
+    facet_bag,
     lance_facet,
     run_id_for,
     symlinks_facet,
+    wire,
 )
+from lakehouse.events.openlineage_models import BaseFacet, ErrorMessageRunFacet, Job, OutputDataset, Run, RunEvent
 from lakehouse.events.owed_rows import owe_event
 from lakehouse.events.signing import CanonError, SigningKey, attach_signature
 from lakehouse.events.undelivered import Undelivered
@@ -58,10 +62,6 @@ EXPIRE_VERSIONS = "expire_versions"
 
 #: OpenLineage ``producer`` URI — identifies the software that emitted the event (spec-required).
 _PRODUCER = "https://github.com/AI-Riksarkivet/rask/tree/main/services/maintenance/src/maintenance/core/lineage_emit.py"
-
-#: Standard ``ErrorMessageRunFacet`` schema URL, shared from ``lakehouse.events.openlineage`` so every FAIL emitter
-#: stamps one spec version.
-_ERROR_FACET_SCHEMA_URL = ERROR_MESSAGE_FACET_SCHEMA_URL
 
 #: Exception strings embed full s3:// URIs and Rust backtraces — cap the facet message so a failing
 #: dataset can't turn every FAIL event into a multi-KB payload (events must stay small JSON).
@@ -118,34 +118,25 @@ def build_maintenance_fail_event(
     best-effort ``retryable`` classification rides the facet as a custom extra field (OpenLineage facets admit extra
     fields) only when the heuristic is confident.
     """
-    error_facet: dict[str, Any] = {
-        "_producer": _PRODUCER,
-        "_schemaURL": _ERROR_FACET_SCHEMA_URL,
-        "message": error[:_ERROR_MESSAGE_MAX_CHARS],
-        "programmingLanguage": "PYTHON",
-    }
-    retryable = classify_retryable(error)
-    if retryable is not None:
-        error_facet["retryable"] = retryable
-    # Derive from the COMPLETE builder rather than duplicating the envelope: the two events MUST share the
+    # Built on the COMPLETE builder's core rather than a copy of it: the two events MUST share the
     # job identity + bare-output key or a dataset's failures and successes split across different jobs and
     # datasets in any reader's graph — building on one core makes that drift impossible.
-    event = build_maintenance_event(
-        table_id=table_id,
-        namespace=namespace,
-        job_namespace=job_namespace,
-        location=location,
-        run_id=run_id,
-        event_time=event_time,
-        # A FAILURE especially must be attributable: an unattributed failure is the one a person is
-        # most likely to have to chase, and the COMPLETE twin carrying a signature while the FAIL did
-        # not would be the more misleading of the two states.
-        author=author,
-        uuids=uuids,
+    return wire(
+        _maintenance_event(
+            table_id=table_id,
+            namespace=namespace,
+            job_namespace=job_namespace,
+            location=location,
+            run_id=run_id,
+            event_time=event_time,
+            # A FAILURE especially must be attributable: an unattributed failure is the one a person is
+            # most likely to have to chase, and the COMPLETE twin carrying a signature while the FAIL did
+            # not would be the more misleading of the two states.
+            author=author,
+            uuids=uuids,
+            failure=error_message_facet(_PRODUCER, error[:_ERROR_MESSAGE_MAX_CHARS], retryable=classify_retryable(error)),
+        )
     )
-    event["eventType"] = "FAIL"
-    event["run"]["facets"]["errorMessage"] = error_facet
-    return event
 
 
 def build_maintenance_event(
@@ -180,29 +171,52 @@ def build_maintenance_event(
     the pass on the catalog's dataset ([[LH-553]]); ``location`` is the dataset the pass opened, named in the output's
     ``symlinks`` facet as the catalog names it.
     """
-    facets: dict[str, Any] = {LANCE_FACET: lance_facet(_PRODUCER, operation=EXPIRE_VERSIONS)}
-    if author:
-        facets[AUTHOR_FACET] = author_facet(_PRODUCER, author)
-    return {
-        "eventType": "COMPLETE",
-        "eventTime": event_time,
-        "producer": _PRODUCER,
-        "schemaURL": RUN_EVENT_SCHEMA_URL,
-        "run": {"runId": run_id, "facets": facets},
+    return wire(
+        _maintenance_event(
+            table_id=table_id,
+            namespace=namespace,
+            job_namespace=job_namespace,
+            location=location,
+            run_id=run_id,
+            event_time=event_time,
+            author=author,
+            uuids=uuids,
+        )
+    )
+
+
+def _maintenance_event(
+    *,
+    table_id: str,
+    namespace: str,
+    job_namespace: str,
+    location: str | None,
+    run_id: str,
+    event_time: str,
+    author: str,
+    uuids: DatasetUuids,
+    failure: ErrorMessageRunFacet | None = None,
+) -> RunEvent:
+    """One dataset's expiry pass as a ``RunEvent``: ``COMPLETE``, or ``FAIL`` carrying ``failure`` as its ``errorMessage``."""
+    facets: dict[str, BaseFacet | None] = {
+        LANCE_FACET: lance_facet(_PRODUCER, operation=EXPIRE_VERSIONS),
+        AUTHOR_FACET: author_facet(_PRODUCER, author) if author else None,
+        "errorMessage": failure,
+    }
+    # The pass's output: the table under the catalog's dataset namespace, with its location's symlink when it is known.
+    output = facet_bag({SYMLINKS_FACET: symlinks_facet(_PRODUCER, location=location) if location else None, LANCE_FACET: dataset_lance_facet(_PRODUCER, uuids)})
+    return RunEvent(
+        event_type="COMPLETE" if failure is None else "FAIL",
+        event_time=event_time,
+        producer=_PRODUCER,
+        schema_url=RUN_EVENT_SCHEMA_URL,
+        run=Run(run_id=run_id, facets=facet_bag(facets)),
         # Per-table job identity (like the catalog write emitter) — else every dataset's expiry lumps into one job
         # whose output set spans the whole lakehouse.
-        "job": {"namespace": job_namespace, "name": f"{EXPIRE_VERSIONS}.{table_id}"},
-        "inputs": [],
-        "outputs": [with_dataset_uuids(_output(namespace, table_id, location), uuids, producer=_PRODUCER)],
-    }
-
-
-def _output(namespace: str, table_id: str, location: str | None) -> dict[str, Any]:
-    """The pass's output: the table under the catalog's dataset namespace, with its location's symlink when it is known."""
-    output: dict[str, Any] = {"namespace": namespace, "name": table_id}
-    if location:
-        output["facets"] = {SYMLINKS_FACET: symlinks_facet(_PRODUCER, location=location)}
-    return output
+        job=Job(namespace=job_namespace, name=f"{EXPIRE_VERSIONS}.{table_id}"),
+        inputs=[],
+        outputs=[OutputDataset(namespace=namespace, name=table_id, facets=output or None)],
+    )
 
 
 @runtime_checkable

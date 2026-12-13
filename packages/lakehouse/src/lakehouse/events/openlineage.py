@@ -1,22 +1,15 @@
-"""Shared OpenLineage spec constants + helpers for every lance-ns event emitter.
+"""The facets every lakehouse lineage emitter builds its events from, and the one way an event becomes the JSON it signs.
 
-Keeping these in one place is what makes our hand-built ``RunEvent``s spec-true (and therefore
-reusable by a Marquez-style consumer): a valid **UUID** ``runId``, the **required** top-level
-``schemaURL``, and the ``_producer`` / ``_schemaURL`` every facet — standard OR custom — must carry.
+Every event and facet is a model of `lakehouse.events.openlineage_models`, which `scripts/openlineage_models.sh`
+generates from the OpenLineage 2-0-2 core, the standard facets at the versions their ``_schemaURL`` names, and rask's
+own facets (`spec/lakehouse-events.json`), so a builder that names a member the spec does not, or leaves out one it
+requires, fails where it builds rather than reaching a reader. The schemas are copies (`spec/openlineage/`), and the
+models are generated with each format read as an annotation, so a time, a URI or a uuid stays the text its producer
+wrote: the bytes a signature covers are the producer's.
 
-We hand-build the wire dicts rather than importing ``openlineage-python``: the client is a **dev-only**
-dependency (``[dependency-groups] dev`` in ``pyproject.toml``), and the lakehouse image's import gate refuses it
-(``.docker/import-gate.py --absent openlineage``), so no service constructs an event through the official
-``event_v2`` / ``facet_v2`` classes. What makes the hand-built path safe is that these constants
-are asserted EQUAL to the official facet classes' ``_get_schema()`` by
-``tests/unit/test_openlineage_spec_conformance.py`` — bumping ``openlineage-python`` reddens CI the moment
-a facet's published version moves. That gate was missing until 2026-07-26, and three of the URLs below had
-already drifted (``SchemaDatasetFacet`` 1-1-1→1-2-0, ``DatasourceDatasetFacet`` and ``ErrorMessageRunFacet``
-1-0-0→1-0-1 — the 1-0-0 facets ``$ref`` the retired ``1-0-2`` core spec while our envelope declares 2-0-2).
-
-The standard ``parent`` run facet is a pydantic model here (``ParentRunFacet``) because it crosses services: the
-catalog writes it with ``model_dump(by_alias=True, exclude_none=True)`` and lineage reads the writer's run back with
-``ParentRunFacet.model_validate``.
+``openlineage-python`` stays a dev-only dependency, which the lakehouse image's import gate refuses
+(``.docker/import-gate.py --absent openlineage``). Its facet classes are what each ``_schemaURL`` below is asserted equal
+to (``tests/unit/test_openlineage_spec_conformance.py``), so a facet version the client moves reddens there.
 
 What a READER of the events needs (rask's own facet keys and schemas, the uuids a dataset carries, an event's identity)
 is `lakehouse.events.lineage_events`, which the lakehouse's readers share; the builders here are its emitters' and build on it.
@@ -25,11 +18,31 @@ A client reads the same events by their published contract (`docs/COMMIT-EVENTS.
 
 import logging
 import uuid
-from typing import Final
+from collections.abc import Mapping, Sequence
+from typing import Any, Final
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel
 
-from lakehouse.events.lineage_events import AUTHOR_FACET_SCHEMA_URL, LANCE_FACET_SCHEMA_URL
+from lakehouse.events.lineage_events import AUTHOR_FACET_SCHEMA_URL, LANCE_FACET_SCHEMA_URL, DatasetUuids
+from lakehouse.events.openlineage_models import (
+    BaseFacet,
+    CatalogDatasetFacet,
+    DatasetTypeDatasetFacet,
+    DatasetVersionDatasetFacet,
+    DatasourceDatasetFacet,
+    ErrorMessageRunFacet,
+    LifecycleStateChangeDatasetFacet,
+    LifecycleStateChangeDatasetFacetPreviousIdentifier,
+    ParentRunFacet,
+    ParentRunFacetJob,
+    ParentRunFacetRun,
+    ProcessingEngineRunFacet,
+    RaskAuthorFacet,
+    RaskLanceFacet,
+    SchemaDatasetFacet,
+    SymlinksDatasetFacet,
+    SymlinksDatasetFacetIdentifier,
+)
 from lakehouse.naming import CATALOG_DATASET_SCHEME, is_catalog_dataset_namespace, location_identifier
 
 
@@ -71,16 +84,88 @@ def run_id_for(seed: str) -> str:
     return str(uuid.uuid5(_RUN_ID_NAMESPACE, seed))
 
 
-def lance_facet(producer: str, **fields: object) -> dict[str, object]:
-    """A ``rask_lance`` payload (`lakehouse.events.lineage_events.LANCE_FACET`) carrying ``fields``, with the ``_producer`` and
-    the ``_schemaURL`` every facet needs."""
-    return {"_producer": producer, "_schemaURL": LANCE_FACET_SCHEMA_URL, **fields}
+def wire(model: BaseModel) -> dict[str, Any]:
+    """``model`` as the JSON object an event is signed over and the bus carries: each member under its wire name, and a
+    member the builder left out absent rather than ``null``."""
+    return model.model_dump(mode="json", by_alias=True, exclude_none=True)
 
 
-def author_facet(producer: str, subject: str) -> dict[str, object]:
+def facet_bag(facets: Mapping[str, BaseFacet | None]) -> dict[str, dict[str, Any]]:
+    """A run's or a dataset's facets, by key, as the JSON an event model holds them in; a facet that is ``None`` is left out.
+
+    Each facet is built as its own model and handed on as its JSON, because the spec types a bag's members only as a
+    run or a dataset facet, which every member here extends with the members its own schema names.
+    """
+    return {key: wire(facet) for key, facet in facets.items() if facet is not None}
+
+
+def lance_facet(
+    producer: str,
+    *,
+    operation: str | None = None,
+    version: int | None = None,
+    ref: str | None = None,
+    branch_identifier: str | None = None,
+    project: str | None = None,
+    originator: str | None = None,
+    uuids: DatasetUuids | None = None,
+) -> RaskLanceFacet:
+    """A ``rask_lance`` facet (`lakehouse.events.lineage_events.LANCE_FACET`) carrying what its producer knows, with the
+    ``_producer`` and the ``_schemaURL`` every facet needs."""
+    return RaskLanceFacet(
+        producer=producer,
+        schema_url=LANCE_FACET_SCHEMA_URL,
+        operation=operation,
+        version=version,
+        ref=ref,
+        branch_identifier=branch_identifier,
+        project=project,
+        originator=originator,
+        table_uuid=uuids.table_uuid if uuids is not None and uuids.table_uuid else None,
+        namespace_uuid=uuids.namespace_uuid if uuids is not None and uuids.namespace_uuid else None,
+    )
+
+
+def dataset_lance_facet(producer: str, uuids: DatasetUuids, *, ref: str | None = None, branch_identifier: str | None = None) -> RaskLanceFacet | None:
+    """The ``rask_lance`` facet a dataset carries: the ref it was read on, its incarnation, and the uuids of its table and
+    namespace; ``None`` where it would name none of them (`lakehouse.events.lineage_events.with_dataset_uuids`)."""
+    facet = lance_facet(producer, ref=ref, branch_identifier=branch_identifier, uuids=uuids)
+    return facet if wire(facet).keys() - {"_producer", "_schemaURL"} else None
+
+
+def author_facet(producer: str, subject: str) -> RaskAuthorFacet:
     """The ``rask_author`` facet (`lakehouse.events.lineage_events.AUTHOR_FACET`) naming ``subject``, a principal key, as both
     its ``sub`` and its ``name``."""
-    return {"_producer": producer, "_schemaURL": AUTHOR_FACET_SCHEMA_URL, "name": subject, "sub": subject}
+    return RaskAuthorFacet(producer=producer, schema_url=AUTHOR_FACET_SCHEMA_URL, name=subject, sub=subject)
+
+
+def version_facet(producer: str, version: int) -> DatasetVersionDatasetFacet:
+    """The standard ``version`` facet naming the Lance version a dataset was read or written at."""
+    return DatasetVersionDatasetFacet(producer=producer, schema_url=VERSION_FACET_SCHEMA_URL, dataset_version=str(version))
+
+
+def datasource_facet(producer: str, uri: str) -> DatasourceDatasetFacet:
+    """The standard ``dataSource`` facet naming a dataset's physical storage ``uri``, as its name and its uri."""
+    return DatasourceDatasetFacet(producer=producer, schema_url=DATASOURCE_FACET_SCHEMA_URL, name=uri, uri=uri)
+
+
+def error_message_facet(producer: str, message: str, *, retryable: bool | None = None) -> ErrorMessageRunFacet:
+    """The standard ``errorMessage`` facet of a failed Python run, with ``retryable`` beside it when the producer can say
+    (a facet admits members its schema does not name)."""
+    extra = {} if retryable is None else {"retryable": retryable}
+    return ErrorMessageRunFacet.model_validate(
+        {"_producer": producer, "_schemaURL": ERROR_MESSAGE_FACET_SCHEMA_URL, "message": message, "programmingLanguage": "PYTHON", **extra}
+    )
+
+
+def parent_run_facet(producer: str, *, run_id: str, job_namespace: str, job: str) -> ParentRunFacet:
+    """The standard ``parent`` run facet naming the run and job a run answers to."""
+    return ParentRunFacet(
+        producer=producer,
+        schema_url=PARENT_RUN_FACET_SCHEMA_URL,
+        run=ParentRunFacetRun(run_id=run_id),
+        job=ParentRunFacetJob(namespace=job_namespace, name=job),
+    )
 
 
 #: Metadata-bloat cap on the schema facet (§9 P2, 2026-07-11): a thousands-of-columns table makes
@@ -91,22 +176,22 @@ def author_facet(producer: str, subject: str) -> dict[str, object]:
 FACET_MAX_FIELDS = 512
 
 
-def schema_facet(producer: str, fields: object) -> dict[str, object]:
-    """The standard ``SchemaDatasetFacet`` payload for an output dataset's column schema.
+def schema_facet(producer: str, fields: Sequence[Mapping[str, Any]]) -> SchemaDatasetFacet:
+    """The standard ``SchemaDatasetFacet`` for an output dataset's column schema, each field a ``{"name", "type"}``.
 
     The one builder of this facet, so the ``_schemaURL`` spec version the catalog stamps onto an output
     dataset is written in one place (#24).
     Caps at ``FACET_MAX_FIELDS`` (loudly): the facet stays spec-true (a shorter ``fields`` list is
     still a valid SchemaDatasetFacet), and the full schema remains readable from storage.
     """
-    items = list(fields) if isinstance(fields, (list, tuple)) else fields
-    if isinstance(items, list) and len(items) > FACET_MAX_FIELDS:
+    items = list(fields)
+    if len(items) > FACET_MAX_FIELDS:
         log.warning(
             "schema_facet_truncated",
             extra={"fields": len(items), "cap": FACET_MAX_FIELDS},
         )
         items = items[:FACET_MAX_FIELDS]
-    return {"_producer": producer, "_schemaURL": SCHEMA_FACET_SCHEMA_URL, "fields": items}
+    return SchemaDatasetFacet.model_validate({"_producer": producer, "_schemaURL": SCHEMA_FACET_SCHEMA_URL, "fields": items})
 
 
 #: Standard ``LifecycleStateChangeDatasetFacet`` schema URL — what a DDL operation did to the dataset's
@@ -165,10 +250,10 @@ def lifecycle_state(operation: str) -> str | None:
     return _LIFECYCLE_BY_OPERATION.get(operation.lower())
 
 
-def lifecycle_facet(producer: str, operation: str, *, renamed_from: tuple[str, str] | None = None) -> dict[str, object]:
-    """The standard ``lifecycleStateChange`` payload for ``operation``, or ``{}`` when it is not DDL.
+def lifecycle_facet(producer: str, operation: str, *, renamed_from: tuple[str, str] | None = None) -> LifecycleStateChangeDatasetFacet | None:
+    """The standard ``lifecycleStateChange`` facet for ``operation``, or ``None`` when it is not DDL.
 
-    Returning ``{}`` rather than guessing is the point: an operation this map does not name is one the
+    Returning ``None`` rather than guessing is the point: an operation this map does not name is one the
     estate has added without deciding what it does to the dataset, and a wrong value here is worse than
     an absent one — a reader acts on ``DROP``.
 
@@ -182,11 +267,11 @@ def lifecycle_facet(producer: str, operation: str, *, renamed_from: tuple[str, s
     if renamed_from is not None and state != "RENAME":
         raise ValueError(f"only a rename names the identifier it moved from, not {operation!r}")
     if not state:
-        return {}
-    facet: dict[str, object] = {"_producer": producer, "_schemaURL": LIFECYCLE_FACET_SCHEMA_URL, "lifecycleStateChange": state}
-    if renamed_from is not None:
-        facet["previousIdentifier"] = {"namespace": renamed_from[0], "name": renamed_from[1]}
-    return facet
+        return None
+    previous = LifecycleStateChangeDatasetFacetPreviousIdentifier(namespace=renamed_from[0], name=renamed_from[1]) if renamed_from is not None else None
+    return LifecycleStateChangeDatasetFacet.model_validate(
+        {"_producer": producer, "_schemaURL": LIFECYCLE_FACET_SCHEMA_URL, "lifecycleStateChange": state, "previousIdentifier": previous}
+    )
 
 
 #: Standard ``ProcessingEngineRunFacet`` schema URL — WHICH ENGINE produced the run.
@@ -199,9 +284,9 @@ def lifecycle_facet(producer: str, operation: str, *, renamed_from: tuple[str, s
 PROCESSING_ENGINE_FACET_SCHEMA_URL = "https://openlineage.io/spec/facets/1-1-1/ProcessingEngineRunFacet.json#/$defs/ProcessingEngineRunFacet"
 
 
-def processing_engine_facet(producer: str, *, name: str, version: str) -> dict[str, object]:
+def processing_engine_facet(producer: str, *, name: str, version: str) -> ProcessingEngineRunFacet:
     """The standard ``processing_engine`` run facet naming the engine and its version."""
-    return {"_producer": producer, "_schemaURL": PROCESSING_ENGINE_FACET_SCHEMA_URL, "name": name, "version": version}
+    return ProcessingEngineRunFacet(producer=producer, schema_url=PROCESSING_ENGINE_FACET_SCHEMA_URL, name=name, version=version)
 
 
 #: Standard ``CatalogDatasetFacet`` schema URL — WHICH CATALOG governs this dataset.
@@ -217,8 +302,8 @@ CATALOG_FACET_SCHEMA_URL = "https://openlineage.io/spec/facets/1-1-0/CatalogData
 CATALOG_FRAMEWORK: Final = "lance"
 
 
-def catalog_facet(producer: str, *, impl: str, name: str, warehouse_uri: str = "") -> dict[str, object]:
-    """The standard ``catalog`` payload, or ``{}`` when the catalog cannot identify itself.
+def catalog_facet(producer: str, *, impl: str, name: str, warehouse_uri: str = "") -> CatalogDatasetFacet | None:
+    """The standard ``catalog`` facet, or ``None`` when the catalog cannot identify itself.
 
     ``impl`` is the Lance Namespace implementation (``dir``, ``rest``, …) — the spec's ``type``, i.e. HOW the
     catalog is reached. ``name`` is the
@@ -231,27 +316,19 @@ def catalog_facet(producer: str, *, impl: str, name: str, warehouse_uri: str = "
     There is no metadata endpoint to name, and inventing one — the REST door, say — would describe a
     component that is not where the commits live.
 
-    ``{}`` when either required field is empty: a facet whose `type` or `name` is blank is worse than
+    ``None`` when either required field is empty: a facet whose `type` or `name` is blank is worse than
     no facet, because a consumer joins on those.
     """
     if not impl or not name:
-        return {}
-    facet: dict[str, object] = {
-        "_producer": producer,
-        "_schemaURL": CATALOG_FACET_SCHEMA_URL,
-        "framework": CATALOG_FRAMEWORK,
-        "type": impl,
-        "name": name,
-    }
-    if warehouse_uri:
-        facet["warehouseUri"] = warehouse_uri
-    return facet
-
-
-#: The ``rask_lance`` facet key (`lakehouse.events.lineage_events.LANCE_FACET`) for the incarnation of the ref it names: the
-#: last uuid of pylance's ``branch_identifier`` chain, on a run's facet for the ref it wrote and on an input's for the ref
-#: it was read on ([[LH-413]]).
-BRANCH_IDENTIFIER: Final = "branchIdentifier"
+        return None
+    return CatalogDatasetFacet(
+        producer=producer,
+        schema_url=CATALOG_FACET_SCHEMA_URL,
+        framework=CATALOG_FRAMEWORK,
+        type=impl,
+        name=name,
+        warehouse_uri=warehouse_uri or None,
+    )
 
 
 #: Standard ``DatasetTypeDatasetFacet`` schema URL — WHAT KIND of thing this dataset is.
@@ -262,18 +339,14 @@ DATASET_TYPE_FACET_SCHEMA_URL = "https://openlineage.io/spec/facets/1-0-1/Datase
 _DATASET_TYPE_TABLE: Final = "TABLE"
 
 
-def table_type_facet(producer: str) -> dict[str, object]:
+def table_type_facet(producer: str) -> DatasetTypeDatasetFacet:
     """The standard ``datasetType`` payload a governed dataset carries: ``TABLE``.
 
     ``subType`` is not emitted. The spec's examples (MATERIALIZED, EXTERNAL, TEMPORARY) describe
     properties of a TABLE this estate does not have: nothing here is materialised from a query,
     nothing is temporary, and nothing the catalog governs is external.
     """
-    return {
-        "_producer": producer,
-        "_schemaURL": DATASET_TYPE_FACET_SCHEMA_URL,
-        "datasetType": _DATASET_TYPE_TABLE,
-    }
+    return DatasetTypeDatasetFacet(producer=producer, schema_url=DATASET_TYPE_FACET_SCHEMA_URL, dataset_type=_DATASET_TYPE_TABLE)
 
 
 #: The dataset namespace a lakehouse emitter names the catalog's tables under when its deployment names none: the chart
@@ -303,24 +376,24 @@ SYMLINKS_FACET_SCHEMA_URL: Final = "https://openlineage.io/spec/facets/1-0-1/Sym
 _SYMLINK_TYPE_LOCATION: Final = "LOCATION"
 
 
-def symlinks_facet(producer: str, *, location: str) -> dict[str, object]:
+def symlinks_facet(producer: str, *, location: str) -> SymlinksDatasetFacet:
     """The standard ``symlinks`` payload naming a table's storage ``location`` as the identifier an engine reading it by
     location sends (:func:`lakehouse.naming.location_identifier`), so a graph backend holds the two as one dataset
     ([[LH-553]]). The dataset itself keeps the catalog's name, as OpenLineage's S3 Tables handler keeps the catalog's
     table and links its bucket (``S3TablesCatalogTypeHandler``), because the catalog's name is the one its grants and
     its commit feed are read by."""
     namespace, name = location_identifier(location)
-    return {
-        "_producer": producer,
-        "_schemaURL": SYMLINKS_FACET_SCHEMA_URL,
-        "identifiers": [{"namespace": namespace, "name": name, "type": _SYMLINK_TYPE_LOCATION}],
-    }
+    return SymlinksDatasetFacet(
+        producer=producer,
+        schema_url=SYMLINKS_FACET_SCHEMA_URL,
+        identifiers=[SymlinksDatasetFacetIdentifier(namespace=namespace, name=name, type=_SYMLINK_TYPE_LOCATION)],
+    )
 
 
-#: This library, as the ``_producer`` a facet's model stamps by default and the producer the signing seam names.
+#: This library, as the producer the signing seam names.
 PRODUCER: Final = "https://github.com/AI-Riksarkivet/rask/tree/main/packages/lakehouse"
 
-#: Standard ``ParentRunFacet`` schema URL — the run a write's own tooling answers to (``ParentRunFacet``).
+#: Standard ``ParentRunFacet`` schema URL — the run a write's own tooling answers to (:func:`parent_run_facet`).
 PARENT_RUN_FACET_SCHEMA_URL: Final = "https://openlineage.io/spec/facets/1-2-0/ParentRunFacet.json#/$defs/ParentRunFacet"
 
 
@@ -329,48 +402,11 @@ PARENT_RUN_FACET_SCHEMA_URL: Final = "https://openlineage.io/spec/facets/1-2-0/P
 TERMINAL_STATES: Final = frozenset({"COMPLETE", "ABORT", "FAIL"})
 
 
-class _WireModel(BaseModel):
-    """Base: alias-tolerant (wire keys OR pythonic names), ignores unknown wire keys."""
-
-    model_config = ConfigDict(validate_by_name=True, validate_by_alias=True, extra="ignore")
-
-
-class RunRef(_WireModel):
-    """A reference to a run by id (the parent facet's ``run`` / ``root.run``)."""
-
-    run_id: str = Field(alias="runId")
-
-
-class JobRef(_WireModel):
-    """A reference to a job by namespace + name."""
-
-    namespace: str
-    name: str
-
-
-class RootRef(_WireModel):
-    """The topmost run of a hierarchy (``ParentRunFacet.root``)."""
-
-    run: RunRef
-    job: JobRef
-
-
-class ParentRunFacet(_WireModel):
-    """``parent`` run facet — what links a run to the run and job it answers to."""
-
-    producer: str = Field(default=PRODUCER, alias="_producer")
-    schema_url: str = Field(default=PARENT_RUN_FACET_SCHEMA_URL, alias="_schemaURL")
-    run: RunRef
-    job: JobRef
-    root: RootRef | None = None
-
-
 #: OpenLineage's spec URL for a `DatasetEvent` — a dataset change that no job performed.
 DATASET_EVENT_SCHEMA_URL: Final = "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/DatasetEvent"
 
 
 __all__ = [
-    "BRANCH_IDENTIFIER",
     "CATALOG_FACET_SCHEMA_URL",
     "CATALOG_FRAMEWORK",
     "DATASET_EVENT_SCHEMA_URL",
@@ -389,19 +425,22 @@ __all__ = [
     "SYMLINKS_FACET_SCHEMA_URL",
     "TERMINAL_STATES",
     "VERSION_FACET_SCHEMA_URL",
-    "JobRef",
-    "ParentRunFacet",
-    "RootRef",
-    "RunRef",
     "author_facet",
     "catalog_facet",
+    "dataset_lance_facet",
+    "datasource_facet",
+    "error_message_facet",
+    "facet_bag",
     "lance_facet",
     "lifecycle_facet",
     "lifecycle_state",
+    "parent_run_facet",
     "processing_engine_facet",
     "require_dataset_namespace",
     "run_id_for",
     "schema_facet",
     "symlinks_facet",
     "table_type_facet",
+    "version_facet",
+    "wire",
 ]

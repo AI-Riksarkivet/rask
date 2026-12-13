@@ -15,7 +15,7 @@ from referencing.jsonschema import DRAFT202012
 
 
 _REPO = Path(__file__).resolve().parents[2]
-_OPENLINEAGE: dict[str, Any] = json.loads((_REPO / "tests" / "data" / "openlineage-2-0-2.json").read_text())
+_OPENLINEAGE: dict[str, Any] = json.loads((_REPO / "spec" / "openlineage" / "openlineage.io" / "spec" / "2-0-2" / "OpenLineage.json").read_text())
 REGISTRY: Registry[Any] = Registry().with_resource(_OPENLINEAGE["$id"], Resource.from_contents(_OPENLINEAGE, default_specification=DRAFT202012))
 #: rask's custom facets, by the key each rides under, with the schema each facet's `_schemaURL` names.
 SCHEMAS: Final[frozendict[str, dict[str, Any]]] = frozendict(
