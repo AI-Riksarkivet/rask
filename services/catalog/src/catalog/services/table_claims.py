@@ -80,7 +80,7 @@ class ResolvedTable(BaseModel):
 
         Raises:
             TableNotFoundError: The name named no table.
-            UnidentifiedTableError: No row holds the table's location, which no door leaves.
+            UnidentifiedTableError: No row holds the table's location; the estate admin's deregister or a cascade of its namespace or warehouse ends it.
         """
         return self.require_row().uuid
 
@@ -89,12 +89,12 @@ class ResolvedTable(BaseModel):
 
         Raises:
             TableNotFoundError: The name named no table.
-            UnidentifiedTableError: No row holds the table's location, which no door leaves.
+            UnidentifiedTableError: No row holds the table's location; the estate admin's deregister or a cascade of its namespace or warehouse ends it.
         """
         if self.location is None:
             raise TableNotFoundError(f"table not found: {self.segments}")
         if self.claim is None:
-            log.error("table_uuid_unrecorded", extra={"table": self.segments, "location": self.location})
+            log.warning("table_uuid_unrecorded", extra={"table": self.segments, "location": self.location})
             raise UnidentifiedTableError(self.segments, location=self.location)
         return self.claim
 
@@ -652,7 +652,7 @@ def uuid_at(database: Database, location: str, segments: list[str]) -> str:
     """
     held = database.read_blocking(partial(rows.at_path, location=location))
     if held is None:
-        log.error("table_uuid_unrecorded", extra={"table": segments, "location": location})
+        log.warning("table_uuid_unrecorded", extra={"table": segments, "location": location})
         raise UnidentifiedTableError(segments, location=location)
     return held.uuid
 
@@ -905,13 +905,13 @@ def take_declared(database: Database, location: str, *, table: str) -> Marked:
     """Owe the first write of the table declared at ``location`` to this request. Blocking.
 
     Raises:
-        UnidentifiedTableError: No row holds the location, which no declaration leaves.
+        UnidentifiedTableError: No row holds the location, which no declaration leaves; the estate admin's deregister or a cascade ends such a table.
         ConcurrentModificationError: The table was dropped, or a change of its name is under way.
         ServiceUnavailableError: The catalog's database did not answer.
     """
     held = database.read_blocking(partial(rows.at_path, location=location))
     if held is None:
-        log.error("table_uuid_unrecorded", extra={"table": table, "location": location})
+        log.warning("table_uuid_unrecorded", extra={"table": table, "location": location})
         raise UnidentifiedTableError(table.split(CATALOG_DELIMITER), location=location)
     by = uuid4().hex
     taken = database.write_blocking(partial(table_rows.take_declared, table_uuid=held.uuid, by=by))
