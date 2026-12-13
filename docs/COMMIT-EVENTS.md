@@ -652,13 +652,11 @@ The lakehouse checks its own JCS against RFC 8785's vectors and against an event
 JCS libraries exist for every common language: `canonicalize` for JavaScript, `github.com/cyberphone/json-canonicalization`
 for Go and for Java, `serde_jcs` for Rust, `rfc8785` for Python.
 
-**Events signed under `canon` 1.** The lakehouse's signers still write `canon` 1, a profile of CPython's `json.dumps`
-that names its facet schema at the tag `facets-1.0.0`; no other language rebuilds it. Its verifiers accept canon 1 and
-canon 2, and its signers move to canon 2 in a release deployed once every pod verifies both, since a pod that verifies
-canon 1 alone would refuse a canon-2 event for good. Events signed under canon 1 then stay on the streams until their
-`max_age` passes (`nats.streamMaxAgeSeconds`, a week by default) and in the catalog's events owed until the relay sends
-them or the estate admin settles a refused one, and the lakehouse's own verifiers accept both forms until both of these
-hold: one `nats.streamMaxAgeSeconds` has passed since the release whose signers
+**Events signed under `canon` 1.** Events signed before the release that moved to canon 2 carry `canon` 1, a profile of
+CPython's `json.dumps` that names its facet schema at the tag `facets-1.0.0`; no other language rebuilds it. They stay
+on the streams until their `max_age` passes (`nats.streamMaxAgeSeconds`, a week by default) and in the catalog's
+events owed until the relay sends them or the estate admin settles a refused one, and the lakehouse's own verifiers
+accept both forms until both of these hold: one `nats.streamMaxAgeSeconds` has passed since the release whose signers
 write canon 2 was deployed, and `rask.events_owed` holds no row signed under canon 1, owed or refused. The release
 after that verifies canon 2 alone. The catalog's commit feed verifies each event before it serves it, in the mode
 `RASK_SIGNATURE_DOORS` names, so where it enforces, an event signed under canon 1 that a client cannot rebuild has

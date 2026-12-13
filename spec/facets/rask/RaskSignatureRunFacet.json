@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://raw.githubusercontent.com/AI-Riksarkivet/rask/facets-1.0.0/spec/facets/rask/RaskSignatureRunFacet.json",
+  "$id": "https://raw.githubusercontent.com/AI-Riksarkivet/rask/facets-2.0.0/spec/facets/rask/RaskSignatureRunFacet.json",
   "title": "RaskSignatureRunFacet",
-  "description": "An Ed25519 signature over an OpenLineage event, made by the identity that produced it. It rides the run facets of a RunEvent and the dataset facets of a DatasetEvent. The signed bytes are canon-1 of the whole event with exactly one member removed, <facets>.rask_signature.signature; canon-1 is the binary64 (I-JSON) profile of json.dumps(sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False) over the event with every integral float below 2^53 written as an integer. The signer is the event's author, or declares onBehalfOf equal to that author and is a delegator the verifier names.",
+  "description": "An Ed25519 signature over an OpenLineage event, made by the identity that produced it. It rides the run facets of a RunEvent and the dataset facets of a DatasetEvent. The signed bytes are the RFC 8785 (JSON Canonicalization Scheme) serialization of the whole event with exactly one member removed, <facets>.rask_signature.signature; an integer beyond 2^53-1, a non-finite number and a lone surrogate have no such serialization and are never signed. The signer is the event's author, or declares onBehalfOf equal to that author and is a delegator the verifier names.",
   "$defs": {
     "RaskSignatureRunFacet": {
       "allOf": [
@@ -17,8 +17,8 @@
               "const": "Ed25519"
             },
             "canon": {
-              "description": "The canonicalization the signed bytes use. A new profile is a new number.",
-              "const": 1
+              "description": "The canonicalization the signed bytes use: 2 is RFC 8785. A new canonicalization is a new number and a new schema.",
+              "const": 2
             },
             "kid": {
               "description": "Names the signing key: the first 16 hex characters of the sha256 of the raw 32-byte public key. It is derived from the key, so a re-minted key has a new kid and a kid is never shared by two keys.",

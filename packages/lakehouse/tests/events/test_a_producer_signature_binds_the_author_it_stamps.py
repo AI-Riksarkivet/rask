@@ -237,7 +237,7 @@ def test_a_signature_is_the_wire_format_the_contract_writes_and_verifies_against
         pytest.param("nested-600-deep", "uncanonical", ["published"], id="an-event-nested-far-beyond-the-bound"),
         pytest.param("tamper-alg", "alg", [], id="the-algorithm-rewritten"),
         pytest.param("tamper-canon", "canon", [], id="the-canonicalization-rewritten"),
-        pytest.param("signed-under-canon-2", "verified", ["published"], id="an-event-signed-under-canon-2-before-any-signer-writes-it"),
+        pytest.param("stored-under-canon-1", "verified", ["published"], id="an-event-still-stored-that-was-signed-under-canon-1"),
         pytest.param("tamper-schema-url", "signature", ["published"], id="the-schema-url-rewritten"),
         pytest.param("tamper-author", "signature", ["published"], id="the-person-retargeted-in-the-author-and-the-delegation"),
         pytest.param("a-fault-in-the-crypto-library", "error", ["published"], id="an-exception-nothing-anticipated"),
@@ -265,10 +265,10 @@ def test_the_verifier_accepts_what_a_published_key_signed_and_refuses_the_rest_r
         bomb = {**self_signed, "run": {**self_signed["run"], "facets": {**self_signed["run"]["facets"], "rask_lance": {"deep": _nested(600)}}}}
         return bomb, _Source(published)
 
-    def signed_under_canon_2() -> tuple[dict[str, Any], _Source]:
-        # Every verifier accepts canon 2 before any signer writes it, so no pod of this release refuses a later one's events.
-        rfc8785_signer = event_signer(STAGE, canon=2)
-        return rfc8785_signer.sign(_event(STAGE)), _Source({STAGE: [rfc8785_signer.public]})
+    def stored_under_canon_1() -> tuple[dict[str, Any], _Source]:
+        # The streams and the events owed hold events signed before canon 2, so a verifier rebuilds their bytes as canon 1.
+        stored = event_signer(STAGE, canon=1)
+        return stored.sign(_event(STAGE)), _Source({STAGE: [stored.public]})
 
     def a_fault_in_the_crypto_library() -> tuple[dict[str, Any], _Source]:
         def fail(_raw: bytes) -> None:
@@ -289,7 +289,7 @@ def test_the_verifier_accepts_what_a_published_key_signed_and_refuses_the_rest_r
         "nested-600-deep": nested_600_deep,
         "tamper-alg": lambda: (_with_signature_members(self_signed, alg="Ed25519ph"), _Source(published)),
         "tamper-canon": lambda: (_with_signature_members(self_signed, canon=3), _Source(published)),
-        "signed-under-canon-2": signed_under_canon_2,
+        "stored-under-canon-1": stored_under_canon_1,
         "tamper-schema-url": lambda: (_with_signature_members(self_signed, _schemaURL="https://example.invalid/other.json"), _Source(published)),
         "tamper-author": lambda: (
             _with_signature_members(_with_author(delegated, "someone-else"), onBehalfOf="someone-else"),

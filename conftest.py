@@ -637,11 +637,11 @@ class EventSigner:
     Built from the contract alone (NKEY-encoded keys, the canonical form `canon` names, a 16-hex kid, the `rask_signature`
     facet with only its `signature` member left out of the signed bytes), never from `lakehouse.events.signing`, so a door
     test checks conformance to the wire format instead of agreeing with the code it tests. Canon 2 is RFC 8785 through
-    `rfc8785`, and canon 1 the CPython profile above, the form the lakehouse's signers write. A control event
+    `rfc8785`, and canon 1 the CPython profile above, which an event still stored was signed under. A control event
     ([[XC-078]]) has no facet bag: `sign_control` puts the same facet at the top level of the flat envelope.
     """
 
-    def __init__(self, identity: str, *, canon: int = 1) -> None:
+    def __init__(self, identity: str, *, canon: int = 2) -> None:
         import hashlib
 
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -693,8 +693,8 @@ class EventSigner:
 
 @pytest.fixture
 def event_signer() -> type[EventSigner]:
-    """The signing-identity factory: `event_signer("service-catalog")` mints a fresh Ed25519 identity, signing under canon 1,
-    the form the lakehouse's signers write, unless `canon=2` asks for RFC 8785."""
+    """The signing-identity factory: `event_signer("service-catalog")` mints a fresh Ed25519 identity, signing under canon 2
+    unless `canon=1` asks for the form an event still stored was signed under."""
     return EventSigner
 
 

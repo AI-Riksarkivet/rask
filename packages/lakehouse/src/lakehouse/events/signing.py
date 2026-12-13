@@ -15,7 +15,7 @@ compromised verifier can admit or refuse events but cannot forge one. Keys trave
 user seed, a `U...` public key), the text `nk` mints.
 
 WIRE FORMAT. `rask_signature` sits on the facet bag the event already carries: `run.facets` of a RunEvent,
-`dataset.facets` of a DatasetEvent. Its members are `_producer`, `_schemaURL`, `alg` ("Ed25519"), `canon` (1),
+`dataset.facets` of a DatasetEvent. Its members are `_producer`, `_schemaURL`, `alg` ("Ed25519"), `canon` (2),
 `kid`, `identity`, `onBehalfOf` (a declared delegation, optional) and `signature` (base64url, unpadded). The
 signed bytes are the canonical form `canon` names of the whole OpenLineage event object, the CloudEvent's data or the
 staged object and never an envelope or a model dump, with exactly one member removed: `<bag>.rask_signature.signature`.
@@ -25,12 +25,12 @@ A CONTROL EVENT (the flat `CatalogControlEvent` object) has no facet bag, so the
 with exactly `rask_signature.signature` removed. It is signed as the JSON the bus carries (`model_dump_json`, read back), because that
 is the text a consumer verifies; a model that ignores the member (`extra="ignore"`) parses the same event with or without it.
 
-A VERIFIER ACCEPTS TWO CANONICAL FORMS: RFC 8785, the JSON Canonicalization Scheme (`canon` 2, :func:`canon_2`), which a
-verifier in any language rebuilds with a JCS library of its own, and canon 1 (:func:`canon_1`, a profile of CPython's
-`json.dumps` no other language reproduces). A SIGNER STILL WRITES CANON 1: a release whose verifiers accept canon 1 alone
-refuses a canon-2 event for good wherever `signing.doors` enforces, its default, so during a rolling upgrade a pod of that
-release would drop a newer pod's events. Signers move to canon 2 in a release deployed once this one runs on every pod.
-`canon` is inside the signed bytes, so a hop that rewrites it breaks the signature rather than choosing the form.
+THE CANONICAL FORM IS RFC 8785, the JSON Canonicalization Scheme (`canon` 2, :func:`canon_2`), so a verifier in any
+language rebuilds the signed bytes with a JCS library of its own. A signer writes only canon 2. A verifier also accepts
+canon 1 (:func:`canon_1`, a profile of CPython's `json.dumps` no other language reproduces), because events signed
+under it are still held: on the lineage and control streams for their `max_age` (`nats.streamMaxAgeSeconds`, a week by
+default) and in the catalog's events owed, where a refused row is kept until the estate admin settles it. `canon` is
+inside the signed bytes, so a hop that rewrites it breaks the signature rather than choosing the form.
 
 ONLY THE VALUE IS LEFT OUT, and that is the part worth stating. A signature cannot cover itself, but every
 other member is a claim a hop could rewrite if it sat outside the bytes: `kid` and `canon` choose the key and the
@@ -75,16 +75,16 @@ if TYPE_CHECKING:
 #: The facet's key. IN the event rather than beside it, so a transport change never moves the signature.
 SIGNATURE_FACET = "rask_signature"
 
-#: The schema the facet's `_schemaURL` names: `spec/facets/rask/RaskSignatureRunFacet.json` under the tag `facets-1.0.0`,
-#: where `canon` is 1, the form a signer writes. The URL is inside the signed bytes, so it cannot be corrected after an
-#: event carries it.
-SIGNATURE_FACET_SCHEMA_URL = "https://raw.githubusercontent.com/AI-Riksarkivet/rask/facets-1.0.0/spec/facets/rask/RaskSignatureRunFacet.json"
+#: The schema the facet's `_schemaURL` names: `spec/facets/rask/RaskSignatureRunFacet.json` under the tag `facets-2.0.0`,
+#: where `canon` is 2. The URL is inside the signed bytes, so it cannot be corrected after an event carries it: the tag
+#: must exist before the first event signed under canon 2 is emitted. An event signed under canon 1 names the schema at
+#: `facets-1.0.0`, where `canon` is 1, and `rask_lance` and `rask_author` keep naming theirs there.
+SIGNATURE_FACET_SCHEMA_URL = "https://raw.githubusercontent.com/AI-Riksarkivet/rask/facets-2.0.0/spec/facets/rask/RaskSignatureRunFacet.json"
 
 _SIGNATURE_ALG = "Ed25519"
 
-#: The canonicalization a signer writes, carried in the facet so a later one is a new number: canon 1 until every verifier
-#: accepts canon 2 (the module's docstring).
-_SIGNING_CANON: Final = 1
+#: The canonicalization a signer writes, carried in the facet so a later one is a new number.
+_SIGNING_CANON: Final = 2
 
 #: Containers nested deeper than this have no canonical form. A lineage event is a handful of levels deep, and an
 #: unbounded walk over a crafted one is a `RecursionError` where a refusal belongs.
