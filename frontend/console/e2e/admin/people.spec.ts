@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { mockMe, signIn, TOKEN } from './session';
 import { MOCK_CATALOG } from './ports';
+import { pasteSubject } from '../principal-field';
 
 // A project's Members and Roles pages (FE-025): each principal by the name the catalog keeps, with its
 // key to copy, a machine by its ServiceAccount's name; each write through the members and role doors,
@@ -142,9 +143,13 @@ test('Members lists each principal by name with its key to copy, and adds, chang
 	});
 
 	// Add, found in the directory by name.
-	await page.getByLabel('Member to add').fill('nils');
-	await page.getByRole('button', { name: /Nils Holm/ }).click();
-	await expect(page.getByLabel('Member to add')).toHaveValue('dex~nils');
+	// The design system's combobox: found by name in the directory, picked from its list.
+	await page.getByRole('combobox', { name: 'Member to add', exact: true }).click();
+	await page.getByLabel('Member to add: search').fill('nils');
+	await page.getByRole('option', { name: /Nils Holm/ }).click();
+	await expect(page.getByRole('combobox', { name: 'Member to add', exact: true })).toHaveText(
+		'dex~nils',
+	);
 	await page.getByRole('button', { name: 'Add member' }).click();
 	await expect(page.getByTestId('members-message')).toHaveText('Added dex~nils as member.');
 
@@ -203,7 +208,7 @@ test('Roles lists, creates, fills, empties and deletes through the role doors, a
 
 	await stewards.getByRole('button', { name: 'stewards', exact: true }).click();
 	await expect(stewards.getByTestId('assignee')).toContainText('Gina Ek');
-	await stewards.getByLabel('Principal to add to role stewards').fill(OLLE);
+	await pasteSubject(page, stewards, 'Principal to add to role stewards', OLLE);
 	await stewards.getByRole('button', { name: 'Add', exact: true }).click();
 	await expect(stewards).toContainText('Added to role stewards.');
 	await stewards.getByRole('button', { name: `Remove ${GINA} from role stewards` }).click();

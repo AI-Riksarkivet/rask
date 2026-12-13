@@ -29,9 +29,6 @@ const ACL = {
 const DETAIL_ROUTES = {
 	[`POST /v1/table/${TABLE}/describe`]: DESCRIBE,
 	[`POST /v1/table/${TABLE}/stats`]: { num_rows: 1, total_bytes: 10, num_indices: 0 },
-	[`POST /v1/table/${TABLE}/version/list`]: {
-		versions: [{ version: 1, timestamp_millis: 1_700_000_000_000, manifest_size: 512 }],
-	},
 	[`POST /v1/table/${TABLE}/tags/list`]: { tags: {} },
 	[`POST /v1/table/${TABLE}/branches/list`]: { branches: {} },
 	[`POST /v1/table/${TABLE}/index/list`]: { indexes: [] },
@@ -86,7 +83,8 @@ test('grant writes a base rung and shows the result', async ({ page }) => {
 	await page.goto('/projects/acme/tables/db1%24t');
 	await page.getByRole('tab', { name: 'access' }).click();
 	await expect(page.locator('table.acl')).toContainText('can_read_data');
-	await page.getByLabel('Grant to: principal id').fill('bob');
+	// The object belongs to no project the reader can name, so the picker is a plain field for a key.
+	await page.getByRole('textbox', { name: 'Grant to', exact: true }).fill('bob');
 	// The manage form's rung picker is the design system's Select (bits-ui) — open by its aria-label, click option.
 	await page.getByLabel('Grant rung').click();
 	await page.getByRole('option', { name: 'reader', exact: true }).click();
@@ -104,7 +102,8 @@ test('grant writes a base rung and shows the result', async ({ page }) => {
 test('revoke hits the revoke endpoint', async ({ page }) => {
 	await page.goto('/projects/acme/tables/db1%24t');
 	await page.getByRole('tab', { name: 'access' }).click();
-	await page.getByLabel('Grant to: principal id').fill('bob');
+	// The object belongs to no project the reader can name, so the picker is a plain field for a key.
+	await page.getByRole('textbox', { name: 'Grant to', exact: true }).fill('bob');
 	await page.getByLabel('Grant rung').click();
 	await page.getByRole('option', { name: 'writer', exact: true }).click();
 	await page.getByRole('button', { name: 'Revoke', exact: true }).click();

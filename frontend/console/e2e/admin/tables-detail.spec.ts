@@ -40,18 +40,11 @@ const DESCRIBE = {
 	},
 };
 
-const MANIFESTS = [
-	{ version: 1, timestamp_millis: 1_700_000_000_000, manifest_size: 512 },
-	{ version: 2, timestamp_millis: 1_700_000_100_000, manifest_size: 1024 },
-	{ version: 3, timestamp_millis: 1_700_000_200_000, manifest_size: 2048 },
-];
-
 /** The six POST-shaped catalog reads the detail aggregate fans out to, seeded part by part — the
  *  page is gated on `describe`, the rest are per-part optional. */
 const DETAIL_ROUTES: Record<string, unknown> = {
 	[`POST /v1/table/${TABLE}/describe`]: DESCRIBE,
 	[`POST /v1/table/${TABLE}/stats`]: { num_rows: 100, total_bytes: 2048, num_indices: 1 },
-	[`POST /v1/table/${TABLE}/version/list`]: { versions: MANIFESTS },
 	[`POST /v1/table/${TABLE}/tags/list`]: { tags: { blessed: { version: 2 } } },
 	[`POST /v1/table/${TABLE}/branches/list`]: {
 		branches: {
@@ -78,9 +71,17 @@ const DETAIL_ROUTES: Record<string, unknown> = {
 const HISTORY = {
 	table: 'db1$t',
 	versions: [
-		{ version: 3, timestamp: '2026-07-26T16:18:04.105289', operation: 'Append' },
-		{ version: 2, timestamp: '2026-07-26T16:18:04.060495', operation: 'Append' },
-		{ version: 1, timestamp: '2026-07-26T16:18:04.026416', operation: 'Overwrite' },
+		{
+			version: 3,
+			timestamp: '2023-11-14T22:16:40+00:00',
+			operation: 'Append',
+			author: 'dex~alice',
+			job: 'load-orders',
+			job_namespace: 'pipelines',
+			run_id: '0198c3a1-0000-7000-8000-000000000003',
+		},
+		{ version: 2, timestamp: '2023-11-14T22:15:00+00:00', operation: 'Append' },
+		{ version: 1, timestamp: '2023-11-14T22:13:20+00:00', operation: 'Overwrite' },
 	],
 };
 
@@ -125,7 +126,6 @@ const WRITE_ROUTES: Record<string, unknown> = {
 const RENAMED_ROUTES: Record<string, unknown> = {
 	'POST /v1/table/db1%24t2/describe': { ...DESCRIBE, location: 's3://lance-catalog/db1$t2' },
 	'POST /v1/table/db1%24t2/stats': { num_rows: 100, total_bytes: 2048, num_indices: 1 },
-	'POST /v1/table/db1%24t2/version/list': { versions: MANIFESTS },
 	'POST /v1/table/db1%24t2/tags/list': { tags: {} },
 	'POST /v1/table/db1%24t2/branches/list': { branches: {} },
 	'POST /v1/table/db1%24t2/index/list': { indexes: [] },
@@ -935,17 +935,23 @@ test('a table dropped from its danger zone leaves the sidebar’s tree, which li
 	});
 	await page.goto(`/projects/acme/tables/${NESTED}`);
 	const tree = page.getByTestId('project-tree');
-	await expect(tree.getByRole('link', { name: 't', exact: true })).toBeVisible();
-	// Held open by the reader, so they stay open once the page leaves the table.
-	for (const node of ['warehouse db1', 'namespace ns']) {
-		await tree.getByRole('button', { name: `Close ${node}` }).click();
-		await tree.getByRole('button', { name: `Open ${node}` }).click();
+	const row = (name: string) => tree.getByRole('treeitem', { name, exact: true });
+	// The page's table is the selected row, every level above it opened to it.
+	await expect(row('t')).toHaveAttribute('aria-current', 'page');
+	await expect(row('t')).toHaveAttribute('aria-selected', 'true');
+	// Held open by the reader (closed and opened again from the keyboard), so they stay open once the
+	// page leaves the table.
+	for (const node of ['db1', 'ns']) {
+		await row(node).press('ArrowLeft');
+		await expect(row(node)).toHaveAttribute('aria-expanded', 'false');
+		await row(node).press('ArrowRight');
+		await expect(row(node)).toHaveAttribute('aria-expanded', 'true');
 	}
 	await page.locator('section.dangerzone').getByRole('button', { name: 'Drop table' }).click();
 	await page.getByRole('alertdialog').getByRole('button', { name: 'Drop', exact: true }).click();
 	await expect(page).toHaveURL(/\/projects\/acme\?tab=tables$/);
-	await expect(tree.getByRole('link', { name: 'u', exact: true })).toBeVisible();
-	await expect(tree.getByRole('link', { name: 't', exact: true })).toHaveCount(0);
+	await expect(row('u')).toBeVisible();
+	await expect(row('t')).toHaveCount(0);
 });
 
 test('danger-zone deregister confirms via its own AlertDialog copy (#85)', async ({ page }) => {
@@ -1022,7 +1028,9 @@ test('update rows posts the exact {predicate, updates} wire body and surfaces th
 	page,
 }) => {
 	await page.goto('/projects/acme/tables/db1%24t');
-	const section = page.locator('section', { hasText: 'Update / delete rows' });
+	const section = page.locator('section', {
+		has: page.getByRole('heading', { name: 'Update / delete rows' }),
+	});
 	await section.getByLabel('Row predicate').fill('id > 3');
 	await section.getByLabel('SET column 1').fill('name');
 	await section.getByLabel('SET expression 1').fill("'x'");
@@ -1041,7 +1049,9 @@ test('a partially-filled SET pair blocks the update with an inline hint (#85)', 
 	// A half-filled pair must BLOCK, not be silently dropped — else the write that fires differs from
 	// the form on screen (audit 2026-07-23).
 	await page.goto('/projects/acme/tables/db1%24t');
-	const section = page.locator('section', { hasText: 'Update / delete rows' });
+	const section = page.locator('section', {
+		has: page.getByRole('heading', { name: 'Update / delete rows' }),
+	});
 	const update = section.getByRole('button', { name: 'Update rows' });
 	await section.getByLabel('SET column 1').fill('name');
 	// column without expression → disabled + the hint names the problem
@@ -1061,7 +1071,9 @@ test('a partially-filled SET pair blocks the update with an inline hint (#85)', 
 
 test('update with an empty predicate omits the key (all rows) (#85)', async ({ page }) => {
 	await page.goto('/projects/acme/tables/db1%24t');
-	const section = page.locator('section', { hasText: 'Update / delete rows' });
+	const section = page.locator('section', {
+		has: page.getByRole('heading', { name: 'Update / delete rows' }),
+	});
 	await section.getByLabel('SET column 1').fill('flag');
 	await section.getByLabel('SET expression 1').fill('true');
 	await section.getByRole('button', { name: 'Update rows' }).click();
@@ -1073,7 +1085,9 @@ test('update with an empty predicate omits the key (all rows) (#85)', async ({ p
 
 test('delete rows is a two-click confirm and posts {predicate} only (#85)', async ({ page }) => {
 	await page.goto('/projects/acme/tables/db1%24t');
-	const section = page.locator('section', { hasText: 'Update / delete rows' });
+	const section = page.locator('section', {
+		has: page.getByRole('heading', { name: 'Update / delete rows' }),
+	});
 	await section.getByLabel('Row predicate').fill('id = 9');
 	await section.getByRole('button', { name: 'Delete rows' }).click();
 	// first click only arms the confirm — no write yet
@@ -1092,7 +1106,9 @@ test('a 403 row update renders the writer-denied state (#85)', async ({ page }) 
 		[`POST /v1/table/${TABLE}/update`]: { status: 403, body: { detail: 'forbidden' } },
 	});
 	await page.goto('/projects/acme/tables/db1%24t');
-	const section = page.locator('section', { hasText: 'Update / delete rows' });
+	const section = page.locator('section', {
+		has: page.getByRole('heading', { name: 'Update / delete rows' }),
+	});
 	await section.getByLabel('SET column 1').fill('name');
 	await section.getByLabel('SET expression 1').fill("'x'");
 	await section.getByRole('button', { name: 'Update rows' }).click();
@@ -1115,12 +1131,9 @@ test('the backfill affordance is shown gated, and reaches no catalog (#85)', asy
 
 	// Shown, never hidden — hiding it would teach the reader the capability does not exist.
 	await expect(backfill).toBeVisible();
-	// Gated by the design system's GatedAction: `aria-disabled` on the wrapper, not `disabled` on the button,
-	// so the control keeps hover + focus and its reason stays reachable.
-	await expect(section.locator('[data-slot="gated-action"]').first()).toHaveAttribute(
-		'aria-disabled',
-		'true',
-	);
+	// Gated by the design system's GatedAction: `aria-disabled` on the button, never `disabled`, so the
+	// control keeps hover + focus and its reason stays reachable.
+	await expect(backfill).toHaveAttribute('aria-disabled', 'true');
 
 	await backfill.click({ force: true });
 

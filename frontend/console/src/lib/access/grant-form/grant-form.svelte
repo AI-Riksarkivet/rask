@@ -37,7 +37,7 @@
 	// button names and the subject advisory are decided once. `grant` and `revoke` arrive as props,
 	// bound to the object.
 	import { Button } from '@riksarkivet/ui/button';
-	import { PrincipalPicker } from '../principal-picker/index.ts';
+	import PrincipalField from '#lib/people/PrincipalField.svelte';
 	import { Select } from '@riksarkivet/ui/select';
 	import { TriangleAlert } from '@lucide/svelte';
 	import { principalKey } from '../principal.ts';
@@ -225,7 +225,7 @@
 			managers.
 		</p>
 	{:else}
-		<PrincipalPicker {project} label="Grant to" bind:value={subject} />
+		<PrincipalField {project} label="Grant to" bind:value={subject} />
 		<Select
 			bind:value={relation}
 			ariaLabel="Grant rung"

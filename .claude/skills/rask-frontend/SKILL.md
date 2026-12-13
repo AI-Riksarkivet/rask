@@ -129,9 +129,12 @@ panel renders all the same, because Why offers its actions and is gated on it. U
 object's `access/check` (all four kinds have it) and drawn as the graph around the object (`#lib/data/AccessGraph.svelte`
 over `access/graph`), read one hop at a time: each container's grants and each role's assignees
 (`GET /management/v1/projects/{id}/roles/{role_id}`) on the reader's ask, drawing the same graph reads the grants table made; the check clears the listing's bar, so a
-refused listing says so instead. The principal is picked, never typed as a tuple (`#lib/access/principal-picker`): the
-project's roles and members as the catalog names them (`#lib/remote/people.api.ts`), plus "Paste an id…" for anyone
-else; a refused members or roles read leaves paste with one line saying why. The grant form (`#lib/access/grant-form`)
+refused listing says so instead. The principal is picked, never typed as a tuple, in the console's ONE person picker
+(`#lib/people/PrincipalField.svelte`, the design system's combobox, used by the grant form, Why, Members and Roles):
+the project's roles and members as the catalog names them (`#lib/remote/people.api.ts`), the principal directory
+(`principals/search`) where the page says the reader may grant, and whatever is typed offered as itself ("Use …"), so a
+pasted key always works; with no list asked for (no project and no directory) it is a plain field for the key; a
+refused members or roles read says why in one line. The grant form (`#lib/access/grant-form`)
 uses the same picker and renders only what the object's `my-permissions` allows: the rungs the reader may grant (every rung when they may revoke), Grant and Revoke only where allowed, and, where nothing is, one line saying they cannot change access there. A warehouse's page lists its trash (`WarehouseTrash.svelte`, `GET /management/v1/warehouses/{id}/trash`, every page): each dropped table and namespace by its path, when it was dropped and its deadline, and an Undrop for each entry the catalog does not mark `expired`, sent to that kind's undrop door with the entry's `?uuid=`; nothing there ends a record or releases bytes. A table's Overview shows its data contract
 (`#lib/data/TableContract.svelte`, ADR 0212), read from `POST /management/v1/table/{id}/contract/describe`
 (`fetchTableContract`, `#lib/data/contract.ts`): the ODCS document's id, version and status, who set it and when, and its
@@ -150,8 +153,11 @@ line beside what the other door answered. A version's run is on the Versions tab
 `fetchVersionProvenance`, `GET /management/v1/table/{id}/provenance?version=<n>`): the selected commit's panel opens with
 its author (`Subject`), job, run id, time and the tables it read, each by its path at the version (and branch) it read
 and linked to that commit while it stands; `complete: false` is one line, and a 404 `TableVersionNotFoundError` says the
-catalog recorded no run for that version. The log's job column (`RunJobCell.svelte`) reads that same door for the rows
-of the page on screen only (25 by default), never for every version read. The selection is the page's address
+catalog recorded no run for that version. The log itself (`TableHistory.svelte` over `fetchTableLog`, a page of 50 from
+`GET /management/v1/table/{id}/history`, an older page on "Load older commits" through its `page_token`) carries each
+version's `author`, `job`, `job_namespace` and `run_id`: its author column draws the author with `Subject` and its job
+column reads the row, so no row asks the provenance door, and the console reads no `version/list` for it. Its times
+are the row's aware `timestamp`; one without an offset is shown verbatim (`committedAt`). The selection is the page's address
 (`?version=`, `?branch=`): a commit the log does not list (one on a branch, or older than the newest commits read) gets
 a panel holding its run alone. Both Overviews hold the object's labels
 (`#lib/data/ObjectLabels.svelte`, ADR 0211): its chips and, for whoever the catalog lets label it, an add form offering the
@@ -173,18 +179,23 @@ listing's one declaration), which `/`, the picker (`galleryOf`) and the switcher
 `pending`, and one that failed is in `failed` with its reason in words (`failedInWords`) and said where the list is
 shown, with a retry, never read as empty. Which project is open is the URL alone (`page.params.project`): nothing is kept in a
 cookie or storage. `consoleSidebar(me, project, …)` in `#lib/nav.ts` builds the rows: with a project open, its Overview,
-Warehouses (a tree the app draws through a row's `render` snippet, `#lib/sidebar/ProjectTree.svelte`: the project's
-warehouses from its record, each opening into its namespaces and a namespace into its own namespaces and tables, one
-listing read per expand and none before, a level holding the page on screen opened by itself), Members, Roles, Access and Activity;
+Warehouses (a tree the app draws through a row's `render` snippet, `#lib/sidebar/ProjectTree.svelte` on the design
+system's `FileTree`: the project's warehouses from its record, each opening into its namespaces and a namespace into its
+own namespaces and tables, one listing read per expand and none before, each row a link to its object's page (an ARIA
+treeitem: arrows move and open, the chevron opens without following), the page on screen the selected row and every
+level above it opened by itself; a row's id is its kind and catalog id, `#lib/sidebar/tree.ts`), Members, Roles, Access and Activity;
 then an Estate group (Users & roles, Events, and a row for each warehouse the root listing names
-and the registry does not, the estate's own, `/estate/warehouses/<id>`); and Workbench pinned at the foot. Each tree
-level is one row of the shell's list (`Sidebar.MenuItem` holds the `Collapsible`), so every child of a `ul` is an
-`li`. A write that changes what a level lists re-reads it in its own flight: `tablesChanged`, `namespacesChanged` and
+and the registry does not, the estate's own, `/estate/warehouses/<id>`); and Workbench pinned at the foot. The tree is
+one row of the shell's list (`Sidebar.MenuItem` holds the `Collapsible` and the tree inside it), so every child of a
+`ul` is an `li`. A write that changes what a level lists re-reads it in its own flight: `tablesChanged`, `namespacesChanged` and
 `warehousesChanged` in the commands' modules call `read.refreshIfRead(args)` (`#lib/reads.svelte.ts`), which re-reads
 the instance those arguments name only if something read it, so a level nobody opened costs nothing. The console's shell
 (`#lib/shell`) renders it (`app-sidebar`, `page-nav`) inside one `<nav aria-label="Pages">`, the switcher above it. The
 top bar holds only the sidebar's toggle, the breadcrumb (the route's own path, `pathCrumbs`, named and linked by
-`AppShell`'s `pages`; a group such as Estate is plain text), the bell and the account menu. A row the caller may not
+`AppShell`'s `pages`; a group such as Estate is plain text), Jump to a table (`#lib/search/TablePalette.svelte`, the
+design system's command palette through `AppShell`'s `headerActions`, also on ⌘K / Ctrl+K: it searches the catalog's
+`GET /management/v1/tables?q=` once typing settles and each row is a link to the table's page under the open project),
+the bell and the account menu. A row the caller may not
 open (the Estate rows for anyone but an estate admin) renders DISABLED
 with a plain-words reason ("Only estate admins can open this.", or the sign-in reason when `me` is unresolved), printed
 once under its group and set as each row's `aria-describedby`, so a keyboard and a touch reach it (the icon rail's

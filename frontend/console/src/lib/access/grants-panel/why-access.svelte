@@ -7,7 +7,7 @@
 	import { Select } from '@riksarkivet/ui/select';
 	import AccessGraph from '#lib/data/AccessGraph.svelte';
 	import { checkAccess } from '#lib/data/remote/access-objects.api.ts';
-	import { PrincipalPicker } from '../principal-picker/index.ts';
+	import PrincipalField from '#lib/people/PrincipalField.svelte';
 	import Subject from '../identity/subject.svelte';
 	import { refusalReason, type Level } from '../levels.ts';
 
@@ -42,7 +42,7 @@
 
 <div class="flex flex-col gap-2">
 	<div class="flex flex-wrap items-center gap-1.5">
-		<PrincipalPicker {project} label="Check for" bind:value={user} />
+		<PrincipalField {project} label="Check for" bind:value={user} />
 		<Select
 			bind:value={relation}
 			ariaLabel="Action to check"

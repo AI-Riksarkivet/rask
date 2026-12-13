@@ -9,7 +9,7 @@
 	// affirmative empty state that would invite an overwriting write.
 	import { Trash2 } from '@lucide/svelte';
 	import { Button } from '@riksarkivet/ui/button';
-	import { GatedAction } from '#lib/access/gated-action/index.ts';
+	import { GatedAction } from '@riksarkivet/ui/gated-action';
 	import type { PolicyDraft } from '#lib/policies.ts';
 	import { policyRequestFrom } from './namespace';
 	import {

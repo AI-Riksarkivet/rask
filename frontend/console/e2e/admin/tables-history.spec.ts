@@ -7,8 +7,9 @@ import { MOCK_CATALOG } from './ports';
 //    backend and real pylance writes (create → insert → delete → update → create_scalar_index) — note
 //    `operation` is Lance's vocabulary, the detail keys are ABSENT rather than null per operation, the
 //    predicate is verbatim, and `fields_modified` is 0 on an Update that did modify a column.
-// What this suite guards is the honesty of the rendering: never claim a 0, never reinterpret the
-// offset-less timestamp, and never list a version the format does not report.
+// What this suite guards is the honesty of the rendering: never claim a 0, never reinterpret an
+// offset-less timestamp, and never list a version the log does not report. Who committed each version and
+// the job that wrote it ride the log's own row (ADR 0231), so no row asks the provenance door.
 //
 // The detail aggregate and the restore are seeded on — and asserted through — the mock catalog; the
 // commit log's per-test knobs (status, payload, the `?limit=` it asked for) stay on page.route.
@@ -20,19 +21,25 @@ type Body = Record<string, unknown>;
 
 const TABLE = 'db1%24t';
 
-/** The real `/history` payload (scratchpad/histpayload.py, dir backend + pylance). */
+const ALICE = 'dex~alice';
+const MAINTENANCE = 'kubernetes~system:serviceaccount:rask:rask-maintenance';
+
+/** The real `/history` payload (scratchpad/histpayload.py, dir backend + pylance), with the commit the
+ *  catalog recorded behind v4 and v5. Its times are aware UTC, as the catalog serves them; v1's is one with
+ *  no offset, which the view must not reinterpret. */
 const HISTORY = {
 	table: 'db1$t',
 	versions: [
 		{
 			version: 5,
-			timestamp: '2026-07-26T16:18:04.105289',
+			timestamp: '2023-11-14T22:20:00+00:00',
 			operation: 'CreateIndex',
 			schema_set: false,
+			author: MAINTENANCE,
 		},
 		{
 			version: 4,
-			timestamp: '2026-07-26T16:18:04.060495',
+			timestamp: '2023-11-14T22:18:20+00:00',
 			operation: 'Update',
 			update_mode: 'rewrite_rows',
 			fields_modified: 0,
@@ -40,10 +47,14 @@ const HISTORY = {
 			new_fragments: 1,
 			removed_fragment_ids: 0,
 			schema_set: false,
+			author: ALICE,
+			job: 'clean-orders',
+			job_namespace: 'pipelines',
+			run_id: '0198c3a1-0000-7000-8000-000000000001',
 		},
 		{
 			version: 3,
-			timestamp: '2026-07-26T16:18:04.048439',
+			timestamp: '2023-11-14T22:16:40+00:00',
 			operation: 'Delete',
 			predicate: 'id = 2',
 			updated_fragments: 1,
@@ -52,7 +63,7 @@ const HISTORY = {
 		},
 		{
 			version: 2,
-			timestamp: '2026-07-26T16:18:04.037954',
+			timestamp: '2023-11-14T22:15:00+00:00',
 			operation: 'Append',
 			fragments: 1,
 			schema_set: false,
@@ -67,16 +78,7 @@ const HISTORY = {
 	],
 };
 
-/** The manifest list the detail aggregate carries — the format's own version list, with UNAMBIGUOUS
- *  epoch-millis commit times. Note v1 is absent: GC reclaimed it. */
-const MANIFESTS = [
-	{ version: 2, timestamp_millis: 1_700_000_100_000, manifest_size: 1024 },
-	{ version: 3, timestamp_millis: 1_700_000_200_000, manifest_size: 2048 },
-	{ version: 4, timestamp_millis: 1_700_000_300_000, manifest_size: 3072 },
-	{ version: 5, timestamp_millis: 1_700_000_400_000, manifest_size: 4096 },
-];
-
-/** The six parts the detail aggregate fans out to in the browser. */
+/** The parts the detail aggregate fans out to in the browser. */
 const DETAIL_ROUTES: Record<string, unknown> = {
 	[`POST /v1/table/${TABLE}/describe`]: {
 		version: 5,
@@ -85,7 +87,6 @@ const DETAIL_ROUTES: Record<string, unknown> = {
 		metadata: {},
 	},
 	[`POST /v1/table/${TABLE}/stats`]: { num_rows: 3, total_bytes: 2048, num_indices: 1 },
-	[`POST /v1/table/${TABLE}/version/list`]: { versions: MANIFESTS },
 	[`POST /v1/table/${TABLE}/tags/list`]: { tags: { blessed: { version: 3 } } },
 	[`POST /v1/table/${TABLE}/branches/list`]: {
 		branches: { main: { createAt: 1_700_000_000, manifestSize: 512 } },
@@ -104,6 +105,9 @@ let token: string;
 let historyStatus: number;
 let historyBody: unknown;
 let historyCalls: string[];
+/** The status the restore's one-version tip read answers, and the page an older-commits read answers. */
+let tipStatus: number;
+let olderBody: unknown;
 
 const seed = async (page: Page, routes: Record<string, unknown>): Promise<void> => {
 	await page.request.post(`${MOCK_CATALOG}/__mock/seed`, { data: { bearer: token, routes } });
@@ -123,6 +127,10 @@ async function stub(page: Page): Promise<void> {
 	// The commit log's own read — a GET through the keep-bytes proxy, so it stays interceptable here.
 	await page.route('**/api/catalog/management/v1/table/*/history*', (route) => {
 		historyCalls.push(new URL(route.request().url()).search);
+		const search = new URL(route.request().url()).searchParams;
+		if (search.get('limit') === '1' && tipStatus !== 200)
+			return json(route, { detail: 'Not Found' }, tipStatus);
+		if (search.get('page_token') !== null) return json(route, olderBody);
 		return historyStatus === 200
 			? json(route, historyBody)
 			: json(route, { detail: 'Not Found' }, historyStatus);
@@ -134,6 +142,8 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 	historyStatus = 200;
 	historyBody = HISTORY;
 	historyCalls = [];
+	tipStatus = 200;
+	olderBody = { table: 'db1$t', versions: [] };
 	await signIn(context, { token });
 	await mockMe(page);
 	await stub(page);
@@ -179,31 +189,15 @@ test('an Update that reports fields_modified: 0 never claims 0 fields (#113)', a
 	await expect(row).not.toContainText('-0 fragment');
 });
 
-test('a version the format no longer reports is not listed (#113)', async ({ page }) => {
-	await openLog(page);
-	// GC reclaimed v1's manifest, the transaction log still has the commit — the log is driven by the
-	// FORMAT, so v1 appears exactly because /history reports it…
-	await expect(rowFor(page, 1)).toBeVisible();
-	// …and when /history is unavailable, the manifest list is the source and v1 is NOT invented.
-	historyStatus = 404;
-	await page.reload();
-	await page.getByRole('tab', { name: 'versions' }).click();
-	await expect(page.getByTestId('commit-log').locator('tbody tr')).toHaveCount(4);
-	await expect(page.getByTestId('commit-log')).not.toContainText('v1');
-});
-
-test('the when column never reinterprets the offset-less wire timestamp (#113)', async ({
+test('the when column reads an aware time in UTC and never reinterprets one without an offset (#113)', async ({
 	page,
 }) => {
 	await openLog(page);
-	// 1_700_000_400_000 is 2023-11-14 22:20 UTC. The catalog's own `timestamp` for that commit is the
-	// naive local string "2026-07-26T16:18:04…" — if the view parsed THAT with new Date(), the cell would
-	// read 2026. The manifest epoch is the only unambiguous source, and the cell says Z.
 	await expect(rowFor(page, 5)).toContainText('2023-11-14 22:20Z');
-	await expect(rowFor(page, 5)).not.toContainText('2026-07-26');
-	// The wire's own string is still available, verbatim, on the commit panel.
-	await page.getByRole('button', { name: 'details for v5', exact: true }).click();
-	await expect(page.getByTestId('commit-panel')).toContainText('2026-07-26T16:18:04.105289');
+	// v1's time carries no offset: parsing it with new Date() would read it in the browser's zone, so it
+	// is shown as the wire sent it, and said to be so on the commit panel.
+	await expect(rowFor(page, 1)).toContainText('2026-07-26T16:18:04.026416');
+	await page.getByRole('button', { name: 'details for v1', exact: true }).click();
 	await expect(page.getByTestId('commit-panel')).toContainText('no offset');
 });
 
@@ -232,24 +226,22 @@ test('the raw transaction fields are shown uninterpreted (#113)', async ({ page 
 	await expect(panel).toContainText('rewrite_rows');
 });
 
-test('history 404 states the missing route and keeps the manifest rows (#113)', async ({
+test('a log the catalog does not find lists no version, and says where it asked (#113)', async ({
 	page,
 }) => {
 	historyStatus = 404;
 	await openLog(page);
 	const section = page.locator('section.hist');
-	await expect(section).toContainText('does not serve');
+	await expect(section).toContainText('was not found (404)');
 	await expect(section).toContainText('/management/v1/table/db1$t/history');
-	// The manifest half still renders — degraded, not blank.
-	await expect(page.getByTestId('commit-log').locator('tbody tr')).toHaveCount(4);
-	await expect(rowFor(page, 5)).toContainText('2023-11-14 22:20Z');
+	await expect(section).toContainText('No versions');
 });
 
 test('history 403 is a different message from 404 (#113)', async ({ page }) => {
 	historyStatus = 403;
 	await openLog(page);
 	await expect(page.locator('section.hist')).toContainText('can_get_metadata');
-	await expect(page.locator('section.hist')).not.toContainText('does not serve');
+	await expect(page.locator('section.hist')).not.toContainText('was not found');
 });
 
 test('a drifted history payload is reported, not rendered from (#113)', async ({ page }) => {
@@ -274,7 +266,7 @@ test('restore refuses when the tip moved under the page (#113)', async ({ page }
 });
 
 test('restore says so when the staleness check could not run (#113)', async ({ page }) => {
-	historyStatus = 404;
+	tipStatus = 404;
 	await openLog(page);
 	await page.getByRole('button', { name: 'details for v2', exact: true }).click();
 	const panel = page.getByTestId('commit-panel');
@@ -285,12 +277,20 @@ test('restore says so when the staleness check could not run (#113)', async ({ p
 	await expect(page.locator('section.hist')).toContainText('concurrent-write check could not run');
 });
 
-test('the read limit is a real page size, not a client-side slice (#113)', async ({ page }) => {
+test('older commits load on asking, from the page token the log answered (#113)', async ({
+	page,
+}) => {
+	historyBody = { ...HISTORY, versions: HISTORY.versions.slice(0, 3), page_token: 'below-v3' };
+	olderBody = { table: 'db1$t', versions: HISTORY.versions.slice(3) };
 	await openLog(page);
-	await expect.poll(() => historyCalls).toContain('?limit=50');
-	await page.getByLabel('How many commits to read').click();
-	await page.getByRole('option', { name: 'newest 200' }).click();
-	await expect.poll(() => historyCalls).toContain('?limit=200');
+	await expect(page.getByTestId('commit-log').locator('tbody tr')).toHaveCount(3);
+	await expect.poll(() => historyCalls).toEqual(['?limit=50']);
+	await page.getByRole('button', { name: 'Load 50 older commits' }).click();
+	await expect(page.getByTestId('commit-log').locator('tbody tr')).toHaveCount(5);
+	await expect(rowFor(page, 1)).toContainText('Overwrite');
+	expect(historyCalls).toContain('?limit=50&page_token=below-v3');
+	// The oldest version is read: nothing more to load.
+	await expect(page.getByRole('button', { name: /older commits/ })).toHaveCount(0);
 });
 
 test('the history tab is deep-linkable (#113)', async ({ page }) => {
@@ -332,14 +332,34 @@ test('a version’s run names its author, job, run and the inputs it read; a ver
 	page,
 }) => {
 	await seed(page, { [`GET /management/v1/table/${TABLE}/provenance?version=4`]: RUN_V4 });
+	await page.request.post(`${MOCK_CATALOG}/__mock/names`, {
+		data: { bearer: token, names: { [ALICE]: { display_name: 'Alice Ek', email: null } } },
+	});
+	const provenance: string[] = [];
+	page.on('request', (req) => {
+		const url = new URL(req.url());
+		if (url.pathname.endsWith('/provenance')) provenance.push(url.search);
+	});
 	await openLog(page);
-	// The log's run column reads each row on screen: v4's job, a dash where the catalog recorded none.
+	// The log's own rows carry who committed each version and the job: a person by name with the key to
+	// copy, a ServiceAccount by its own name, a dash where the catalog recorded none.
+	const v4Author = rowFor(page, 4).getByTestId('commit-author');
+	await expect(v4Author).toContainText('Alice Ek');
+	await expect(v4Author.getByRole('button', { name: `Copy ${ALICE}` })).toBeVisible();
+	const v5Author = rowFor(page, 5).getByTestId('commit-author');
+	await expect(v5Author).toContainText('rask-maintenance');
+	await expect(v5Author.getByRole('button', { name: `Copy ${MAINTENANCE}` })).toBeVisible();
+	await expect(rowFor(page, 3).getByTestId('commit-author')).toHaveText('—');
 	await expect(rowFor(page, 4).getByTestId('run-job')).toHaveText('clean-orders');
 	await expect(rowFor(page, 5).getByTestId('run-job')).toHaveText('—');
+	// …and no row asked the provenance door: only the selected commit's panel does.
+	expect(provenance).toEqual([]);
 
 	await page.getByRole('button', { name: 'details for v4', exact: true }).click();
 	await expect(page).toHaveURL(/[?&]version=4/);
 	const run = page.getByTestId('commit-panel').getByTestId('version-run');
+	await expect(run).toContainText('pipelines / clean-orders');
+	expect(provenance).toEqual(['?version=4']);
 	await expect(run).toContainText('alice@example.org');
 	await expect(run).toContainText('pipelines / clean-orders');
 	await expect(run).toContainText('0198c3a1-run');

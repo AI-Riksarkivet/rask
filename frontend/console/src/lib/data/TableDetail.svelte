@@ -138,16 +138,6 @@
 	// #78 — `description` is the reserved property: the table's own prose. Rendered here READ-ONLY, under
 	// the name; editing it stays in the Properties section, so there is one editor and one door.
 	const tableDescription = $derived((tableMeta.description ?? '').trim());
-	const versions = $derived(
-		partErrored(detail?.versions)
-			? []
-			: ((detail?.versions?.versions ?? []) as {
-					version?: number;
-					timestamp_millis?: number | null;
-					manifest_size?: number | null;
-					e_tag?: string | null;
-				}[]),
-	);
 	const tags = $derived(
 		partErrored(detail?.tags)
 			? []
@@ -241,7 +231,6 @@
 			{#key table}
 				<TableHistory
 					{table}
-					manifests={versions}
 					{tags}
 					{branches}
 					currentVersion={detail.describe.version ?? null}

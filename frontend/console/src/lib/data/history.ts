@@ -30,9 +30,17 @@ export function opTone(operation: string | null | undefined): OpTone {
 	return OP_TONES[operation.toLowerCase()] ?? 'unknown';
 }
 
-/** The row's own columns — everything else on the wire is transaction DETAIL and belongs in "what changed"
- * plus the raw-field expander. */
-const ROW_KEYS = new Set(['version', 'timestamp', 'operation']);
+/** The row's own columns, and the commit the catalog recorded behind it — everything else on the wire is
+ * transaction DETAIL and belongs in "what changed" plus the raw-field expander. */
+const ROW_KEYS = new Set([
+	'version',
+	'timestamp',
+	'operation',
+	'author',
+	'job',
+	'job_namespace',
+	'run_id',
+]);
 
 /** One piece of the "what changed" cell. `mono` marks values that are the caller's own text (a predicate,
  * an index name) — those are shown verbatim, never paraphrased. */
@@ -163,15 +171,28 @@ export function fmtEpoch(value: number | null | undefined, unit: 'ms' | 's'): st
 	return `${new Date(ms).toISOString().replace('T', ' ').slice(0, 16)}Z`;
 }
 
-/** One row of a table's commit log: a version the format reports, joined to its transaction (when the
- *  commit log answered) and its manifest (when the detail aggregate listed it). */
+/** A commit time from the log as epoch ms, when it names its offset (`Z` or `±hh:mm`); `null` otherwise. A
+ * time without one is the writing process's local clock, which `new Date()` would reread as the browser's,
+ * so it is never parsed and only shown verbatim. */
+export function committedAt(timestamp: string | null | undefined): number | null {
+	if (!timestamp || !/(Z|[+-]\d{2}:?\d{2})$/.test(timestamp)) return null;
+	const ms = Date.parse(timestamp);
+	return Number.isNaN(ms) ? null : ms;
+}
+
+/** One row of a table's commit log: a version the format reports, its transaction and the commit the
+ *  catalog recorded behind it, as one page of the log answered. */
 export type LogRow = {
 	version: number;
-	txn: HistoryRow | null;
+	txn: HistoryRow;
 	committed: number | null;
 	naive: string | null;
-	manifestSize: number | null;
-	eTag: string | null;
+	/** Who committed it, as the catalog recorded the verified caller; `null` where none is recorded. */
+	author: string | null;
+	/** The job and run its writer named; `null` where it named none. */
+	job: string | null;
+	jobNamespace: string | null;
+	runId: string | null;
 	refs: string[];
 	operation: string | null;
 	change: ChangeBit[];

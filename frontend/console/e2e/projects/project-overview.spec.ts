@@ -3,6 +3,7 @@ import { ME_ADMIN, signIn, TOKEN } from '../session';
 import { postsTo, seed as seedFor } from '../mock-client';
 import { MOCK_CATALOG } from '../ports';
 import { contrastRatios } from '../contrast';
+import { pasteSubject } from '../principal-field';
 
 // `/projects/<p>` — ONE project's Overview, the place a reader is in (ADR 0236): the project is the
 // TOP of the hierarchy and every page below it is under its path. Its read is a `query` running in the browser, so the catalog answer is seeded
@@ -201,7 +202,7 @@ test('a visit to a project reads the project once', async ({ page }) => {
 	// the same answer rather than asking again.
 	await expect(page.getByTestId('project-commits')).toBeVisible();
 	await expect(
-		page.getByTestId('project-tree').getByRole('link', { name: 'acme-wh' }),
+		page.getByTestId('project-tree').getByRole('treeitem', { name: 'acme-wh' }),
 	).toBeVisible();
 	expect(reads).toHaveLength(1);
 });
@@ -301,7 +302,7 @@ test('a project admin reviews, grants and revokes access on the project’s Acce
 		'e2e',
 	);
 
-	await access.getByLabel('Grant to: principal id').fill('dex~bob');
+	await pasteSubject(page, access, 'Grant to', 'dex~bob');
 	await access.getByLabel('Grant rung').click();
 	// Exactly the rungs the project's grant door takes.
 	await expect(page.getByRole('option')).toHaveText([/^describer/, /^modifier/, /^decider/]);

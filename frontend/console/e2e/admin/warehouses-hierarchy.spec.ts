@@ -2,6 +2,7 @@ import { test, expect, type Page, type Route } from '@playwright/test';
 import { signIn, TOKEN } from './session';
 import { MOCK_CATALOG } from './ports';
 import { cellUnder } from '../table-cell';
+import { pasteSubject } from '../principal-field';
 
 // The hierarchy drill-down (goal cond 3): project → warehouse → namespace → table, driven with an
 // alice-shaped /management/v1/me (`page.route`d). The warehouse and registry reads are seeded on the
@@ -118,7 +119,7 @@ test('a warehouse grant manager reviews, grants and revokes access on the wareho
 		'alice',
 	);
 
-	await access.getByLabel('Grant to: principal id').fill('dex~svc');
+	await pasteSubject(page, access, 'Grant to', 'dex~svc');
 	await access.getByLabel('Grant rung').click();
 	await page.getByRole('option', { name: /^decider/ }).click();
 	await access.getByRole('button', { name: 'Grant', exact: true }).click();

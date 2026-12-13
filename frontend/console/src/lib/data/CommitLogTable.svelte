@@ -18,29 +18,23 @@
 		type PaginationState,
 		type SortingState,
 	} from '@riksarkivet/ui/data-table';
+	import { Subject } from '#lib/access/identity/index.ts';
 	import { fmtEpoch, opTone, type LogRow } from './history';
-	import RunJobCell from './RunJobCell.svelte';
 
 	let {
-		table,
 		rows,
 		empty,
 		loading,
-		historyRead,
 		currentVersion,
 		selectedVersion,
 		onselect,
 		summary,
 	}: {
-		/** The table whose log this is: the run column reads each row's run from it. */
-		table: string;
 		/** The rows to show, after the log's filters. */
 		rows: LogRow[];
 		/** Whether the table has no version at all (rather than none matching the filters). */
 		empty: boolean;
 		loading: boolean;
-		/** Whether the commit log answered; without it every row is a manifest only. */
-		historyRead: boolean;
 		currentVersion: number | null;
 		selectedVersion: number | null;
 		onselect: (version: number) => void;
@@ -77,9 +71,19 @@
 			cell: ({ row }) => renderSnippet(changeCell, row.original),
 		},
 		{
+			// Who committed it and the job that wrote it, as the log's own row carries them: nothing is
+			// asked per row.
+			id: 'author',
+			accessorFn: (r) => r.author ?? '',
+			header: 'author',
+			cell: ({ row }) => renderSnippet(authorCell, row.original),
+			meta: { headerClass: 'w-40' },
+		},
+		{
 			id: 'run',
+			accessorFn: (r) => r.job ?? '',
 			header: 'job',
-			cell: ({ row }) => renderComponent(RunJobCell, { table, version: row.original.version }),
+			cell: ({ row }) => renderSnippet(jobCell, row.original),
 			meta: { headerClass: 'w-32' },
 		},
 		{
@@ -156,12 +160,7 @@
 			>{row.operation}</Badge
 		>
 	{:else}
-		<span
-			class="mut"
-			title={!historyRead
-				? 'the commit log is unavailable — this row is the manifest only'
-				: 'the transaction file for this version could not be read'}>—</span
-		>
+		<span class="mut" title="the transaction file for this version could not be read">—</span>
 	{/if}
 {/snippet}
 
@@ -182,12 +181,29 @@
 	{/if}
 {/snippet}
 
+{#snippet authorCell(row: LogRow)}
+	{#if row.author}
+		<span data-testid="commit-author"><Subject value={row.author} truncate /></span>
+	{:else}
+		<span class="mut" data-testid="commit-author">—</span>
+	{/if}
+{/snippet}
+
+{#snippet jobCell(row: LogRow)}
+	<span
+		class={row.job ? 'mono' : 'mut'}
+		title={[row.jobNamespace, row.runId ? `run ${row.runId}` : null].filter(Boolean).join(' · ') ||
+			undefined}
+		data-testid="run-job">{row.job ?? '—'}</span
+	>
+{/snippet}
+
 {#snippet whenCell(row: LogRow)}
 	{#if row.committed != null}
 		<span class="mono when">{fmtEpoch(row.committed, 'ms')}</span>
 	{:else if row.naive}
 		<!-- The wire's own string, verbatim: it carries no offset, so this view will not pretend to know
-		     which page it is in by reformatting it. -->
+		     which zone it is in by reformatting it. -->
 		<span
 			class="mono naive when"
 			title="the catalog reports this commit time without a timezone offset">{row.naive}</span
@@ -218,7 +234,7 @@
 		table={logTable}
 		{loading}
 		emptyMessage={empty
-			? 'No versions — this table has no manifest the catalog can read.'
+			? 'No versions — the commit log listed none.'
 			: 'No commits match this filter.'}
 		onrowclick={(row) => onselect(row.version)}
 		rowLabel={(row) => `Show version ${row.version}`}

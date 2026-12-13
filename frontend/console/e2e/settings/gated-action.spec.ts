@@ -76,11 +76,19 @@ test('the gallery: New project is SHOWN disabled to a non-admin, and does not fi
 	await page.goto('/projects');
 
 	const gate = page.locator('[data-slot="gated-action"]');
-	await expect(gate).toHaveAttribute('aria-disabled', 'true');
 	// The BUTTON is still rendered inside it. That is the ruling: the affordance is visible, so the
 	// reader learns the capability exists and that THEY lack it — not that the product lacks it.
 	const button = gate.getByRole('button', { name: /New project/ });
 	await expect(button).toBeVisible();
+	// The control itself says it is disabled, and its reason is its description (the design system's
+	// GatedAction), so a screen reader hears both on the button.
+	await expect(button).toHaveAttribute('aria-disabled', 'true');
+	await expect(button).toHaveAccessibleDescription(
+		'needs can_create_project on the estate root (an estate admin)',
+	);
+	// The keyboard reaches the reason too: focus opens the tooltip.
+	await button.focus();
+	await expect(page.getByRole('status').filter({ hasText: 'New project — needs' })).toBeVisible();
 	await page.screenshot({ path: `${SHOTS}/143-gallery-nonadmin.png` });
 
 	// …and it is inert. The capture-phase guard runs before the child's own onclick, so the create

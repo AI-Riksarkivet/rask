@@ -312,7 +312,7 @@ test('the model stays read-only beside the graph', async ({ page }) => {
 	await expect(page.locator('textarea')).toHaveCount(0);
 });
 
-test('a verdict exports as committable .fga.yaml', async ({ page }) => {
+test('a verdict exports as committable .fga.yaml', async ({ page, context }) => {
 	// F4's other half. A check RUN is a fact about this cluster now; the same check COMMITTED is a fact
 	// CI enforces. They are not the same claim, and only the second survives the next deploy.
 	await open(page);
@@ -343,6 +343,12 @@ test('a verdict exports as committable .fga.yaml', async ({ page }) => {
 	// the same export runs 17/17, exit 0.
 	expect(yaml).toContain('tuples:');
 	expect(yaml).toContain('relation: parent');
+
+	// The copy control is the design system's: it puts the export on the clipboard and says so in its name.
+	await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+	await page.getByRole('button', { name: 'Copy the test as .fga.yaml' }).click();
+	await expect(page.getByRole('button', { name: 'Copied the test as .fga.yaml' })).toBeVisible();
+	expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(yaml);
 });
 
 test('the Grant dialog simulates before it writes, and says when a grant is a no-op', async ({

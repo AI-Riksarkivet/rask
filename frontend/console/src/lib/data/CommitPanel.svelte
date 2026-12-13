@@ -10,7 +10,7 @@
 	import { Button } from '@riksarkivet/ui/button';
 	import { Input } from '@riksarkivet/ui/input';
 	import { fetchTableHistory } from './catalog';
-	import { fmtBytes, fmtEpoch, rawFields, type LogRow } from './history';
+	import { fmtEpoch, rawFields, type LogRow } from './history';
 	import { createTableTag, restoreTableVersion } from './remote/catalog.api';
 	import VersionRun from './VersionRun.svelte';
 
@@ -126,23 +126,14 @@
 		<dt>committed</dt>
 		<dd class="mono">
 			{row.committed != null ? fmtEpoch(row.committed, 'ms') : '—'}
-			{#if row.naive}
+			{#if row.naive && row.committed == null}
 				<span class="mut">· wire value <code>{row.naive}</code> (no offset)</span>
 			{/if}
-		</dd>
-		<dt>manifest</dt>
-		<dd class="mono">
-			{fmtBytes(row.manifestSize)}{row.eTag ? ` · etag ${row.eTag}` : ''}
 		</dd>
 	</dl>
 
 	<h3>Raw transaction fields</h3>
-	{#if row.txn === null}
-		<p class="mut">
-			Not available — the commit log endpoint did not answer, so this row is the manifest entry
-			only.
-		</p>
-	{:else if rawFields(row.txn).length === 0}
+	{#if rawFields(row.txn).length === 0}
 		<p class="mut">The transaction carried no detail fields beyond its operation.</p>
 	{:else}
 		<table class="raw">

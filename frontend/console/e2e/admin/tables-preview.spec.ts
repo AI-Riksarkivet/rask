@@ -24,7 +24,6 @@ const DETAIL_ROUTES: Record<string, unknown> = {
 		schema: { fields: [{ name: 'id', type: 'int32', nullable: false }] },
 	},
 	[`POST /v1/table/${TABLE}/stats`]: ABSENT,
-	[`POST /v1/table/${TABLE}/version/list`]: ABSENT,
 	[`POST /v1/table/${TABLE}/tags/list`]: ABSENT,
 	[`POST /v1/table/${TABLE}/branches/list`]: ABSENT,
 	[`POST /v1/table/${TABLE}/index/list`]: ABSENT,

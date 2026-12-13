@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { mockMe, signIn, TOKEN } from './session';
 import { MOCK_CATALOG } from './ports';
+import { pasteSubject } from '../principal-field';
 
 // An object's Access, open as the tab renders: every grant at the level it is held (each level's direct
 // tuples, from its own `access/graph`), a level the catalog refuses as one line naming it, who can do
@@ -39,9 +40,6 @@ const DETAIL_ROUTES = {
 		schema: { fields: [{ name: 'id', type: 'int64', nullable: false }] },
 	},
 	[`POST /v1/table/${TABLE}/stats`]: { num_rows: 1, total_bytes: 10, num_indices: 0 },
-	[`POST /v1/table/${TABLE}/version/list`]: {
-		versions: [{ version: 1, timestamp_millis: 1_700_000_000_000, manifest_size: 512 }],
-	},
 	[`POST /v1/table/${TABLE}/tags/list`]: { tags: {} },
 	[`POST /v1/table/${TABLE}/branches/list`]: { branches: {} },
 	[`POST /v1/table/${TABLE}/index/list`]: { indexes: [] },
@@ -300,14 +298,17 @@ test('why: a role picked from the project is checked, and the graph opens one ho
 	await page.clock.setFixedTime(new Date('2026-12-01T10:00:00Z'));
 	await page.goto(`/projects/acme/tables/${TABLE}?tab=access`);
 	const grants = page.getByTestId('access-grants');
-	await grants.getByLabel('Check for').click();
-	// The project's roles and members as the catalog names them, one choice per subject, then paste.
+	await grants.getByRole('combobox', { name: 'Check for' }).click();
+	// The project's roles and members as the catalog names them, one choice per subject.
 	await expect(page.getByRole('option')).toHaveText([
 		'role stewards',
 		'user:dex~bob · member, admin',
-		'Paste an id…',
 	]);
+	// Typing narrows them, and offers what was typed as itself, so anyone else can be pasted.
+	await page.getByLabel('Check for: search').fill('stew');
+	await expect(page.getByRole('option')).toHaveText(['role stewards', 'Use stew']);
 	await page.getByRole('option', { name: 'role stewards' }).click();
+	await expect(grants.getByRole('combobox', { name: 'Check for' })).toHaveText('role stewards');
 	await grants.getByLabel('Action to check').click();
 	await page.getByRole('option', { name: 'can_read_data' }).click();
 	await grants.getByRole('button', { name: 'Check', exact: true }).click();
@@ -370,7 +371,7 @@ test('a warehouse checks at its own door, and a refused people read leaves paste
 	await expect(grants).toContainText(
 		'Project acme does not list its members: not visible to you; its roles: not visible to you. Paste an id for anyone else.',
 	);
-	await grants.getByLabel('Check for: principal id').fill('dex~svc');
+	await pasteSubject(page, grants, 'Check for', 'dex~svc');
 	await grants.getByLabel('Action to check').click();
 	await page.getByRole('option', { name: 'can_read_assignments' }).click();
 	await grants.getByRole('button', { name: 'Check', exact: true }).click();

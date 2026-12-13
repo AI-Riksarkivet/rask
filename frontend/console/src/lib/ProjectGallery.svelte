@@ -8,7 +8,7 @@
 	import { Badge } from '@riksarkivet/ui/badge';
 	import { Button } from '@riksarkivet/ui/button';
 	import { Card } from '@riksarkivet/ui/card';
-	import { GatedAction } from '#lib/access/gated-action/index.ts';
+	import { GatedAction } from '@riksarkivet/ui/gated-action';
 	import * as Table from '@riksarkivet/ui/table';
 	import { refreshAll } from '$app/navigation';
 	import ProjectCreateDialog from '#lib/ProjectCreateDialog.svelte';

@@ -133,12 +133,17 @@ export const fetchTableTasks = query(v.string(), async (table): Promise<ApiResul
 	),
 );
 
-/** #113 the table's commit log, newest first, held per (table, limit): the Versions tab reads it, and
- *  its reload and a restore refresh it. A payload that drifts from the contract rejects, and the
- *  holder renders `.error`. The restore's one-off tip read calls `fetchTableHistory` directly. */
+/** How many commits one page of the log reads. */
+export const LOG_PAGE_SIZE = 50;
+
+/** #113 one page of the table's commit log, newest first, held per (table, page token): the Versions tab
+ *  reads the first page and each older page it is asked for, and its reload and a restore refresh them. A
+ *  payload that drifts from the contract rejects, and the holder renders `.error`. The restore's one-off
+ *  tip read calls `fetchTableHistory` directly. */
 export const fetchTableLog = query(
-	v.object({ table: v.string(), limit: v.number() }),
-	async ({ table, limit }): Promise<ApiResult<TableHistory>> => fetchTableHistory(table, limit),
+	v.object({ table: v.string(), pageToken: v.optional(v.string()) }),
+	async ({ table, pageToken }): Promise<ApiResult<TableHistory>> =>
+		fetchTableHistory(table, LOG_PAGE_SIZE, pageToken),
 );
 
 /** The data contract the table holds (ADR 0212), read at `can_get_metadata`; `contract` is null for a
@@ -211,7 +216,7 @@ export const undropTable = command(
 	},
 );
 
-/** The detail aggregate for the table page (schema/stats/versions/tags/branches/indexes/policy): six
+/** The detail aggregate for the table page (schema/stats/tags/branches/indexes/policy): five
  *  POST-shaped catalog reads fanned out from one call.
  *
  *  Absence vs failure is kept distinct per part: a part's 404 becomes `null`, and so does the
@@ -270,7 +275,6 @@ export const fetchTableDetail = query(
 					data: {
 						describe: described,
 						stats: null,
-						versions: null,
 						tags: null,
 						branches: null,
 						indexes: null,
@@ -279,9 +283,8 @@ export const fetchTableDetail = query(
 					},
 				};
 			}
-			const [stats, versions, tags, branches, indexes, policy] = await Promise.all([
+			const [stats, tags, branches, indexes, policy] = await Promise.all([
 				read('stats').then(part),
-				listing('version/list', 'versions'),
 				listing('tags/list', 'tags'),
 				listing('branches/list', 'branches'),
 				listing('index/list', 'indexes'),
@@ -292,7 +295,6 @@ export const fetchTableDetail = query(
 				data: {
 					describe: described,
 					stats,
-					versions,
 					tags,
 					branches,
 					indexes,
@@ -614,4 +616,25 @@ export const deleteRows = command(
 	v.object({ table: v.string(), predicate: v.string() }),
 	async ({ table, predicate }): Promise<ApiResult<DeleteRowsResult>> =>
 		parsed(await post(`/v1/table/${enc(table)}/delete`, { predicate }), DeleteRowsResponseSchema),
+);
+
+const FoundTablesSchema = mirrors<components['schemas']['TableSearchListing']>()(
+	v.object({
+		tables: v.array(v.object({ name: v.string(), uuid: v.string() })),
+		page_token: v.optional(v.nullable(v.string())),
+	}),
+);
+export type FoundTable = v.InferOutput<typeof FoundTablesSchema>['tables'][number];
+
+/** The tables the reader may see whose name holds `q` (or whose uuid it spells), the first page of
+ *  the catalog's table search (`GET /management/v1/tables?q=`), at most 20, in the order of the names. */
+export const searchTables = query(
+	v.pipe(v.string(), v.minLength(1), v.maxLength(255)),
+	async (q): Promise<ApiResult<FoundTable[]>> => {
+		const result = parsed(
+			await catalogJSON(`/management/v1/tables?q=${enc(q)}&limit=20`),
+			FoundTablesSchema,
+		);
+		return result.ok ? { ok: true, data: result.data.tables } : result;
+	},
 );

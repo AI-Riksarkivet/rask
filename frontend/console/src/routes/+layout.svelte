@@ -17,6 +17,7 @@
 	import { estateWarehouseIds } from '#lib/data/project-of.ts';
 	import ProjectSwitcher from '#lib/sidebar/ProjectSwitcher.svelte';
 	import ProjectTree from '#lib/sidebar/ProjectTree.svelte';
+	import TablePalette from '#lib/search/TablePalette.svelte';
 	import { Subject } from '#lib/access/identity/index.ts';
 	import type { LayoutData } from './$types';
 
@@ -113,6 +114,10 @@
 	<Subject value={key} />
 {/snippet}
 
+{#snippet palette()}
+	<TablePalette scope={project} />
+{/snippet}
+
 {#snippet switcher()}
 	<ProjectSwitcher me={data.me} {project} />
 {/snippet}
@@ -127,6 +132,7 @@
 	groups={GROUP_NAMES}
 	trail={catalogTrail(page.route.id, page.params)}
 	sidebarHeader={switcher}
+	headerActions={palette}
 	activity={activityFeed}
 	onsignout={signOut}
 >

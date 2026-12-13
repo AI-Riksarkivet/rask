@@ -119,7 +119,8 @@ test('a grant posts the exact {user, relation} body to the NAMESPACE access rout
 	await page.goto('/projects/acme/namespaces/gold');
 	await page.getByRole('tab', { name: 'access' }).click();
 	await expect(page.locator('table.acl')).toContainText('can_delete');
-	await page.getByLabel('Grant to: principal id').fill('bob');
+	// The object belongs to no project the reader can name, so the picker is a plain field for a key.
+	await page.getByRole('textbox', { name: 'Grant to', exact: true }).fill('bob');
 	// The manage form's rung picker is the design system's Select (bits-ui) — open by aria-label, click option.
 	await page.getByLabel('Grant rung').click();
 	await page.getByRole('option', { name: 'reader', exact: true }).click();
@@ -236,15 +237,19 @@ test('a caller who may only SEE the namespace gets no policy actions, and is tol
 	// The page still RENDERS — visibility is the point of the child edge.
 	await expect(page.getByRole('heading', { name: 'gold', exact: true })).toBeVisible();
 	// …and it names the missing rung rather than going silent, which would read as a broken page.
-	await expect(page.getByText('Changing this policy needs the modifier rung')).toBeVisible({
-		timeout: 15_000,
-	});
+	await expect(
+		page.getByRole('paragraph').filter({ hasText: 'Changing this policy needs the modifier rung' }),
+	).toBeVisible({ timeout: 15_000 });
 	// The policy's actions are VISIBLE and REFUSED, not absent (#143): a namespace that holds a policy
-	// offers Edit and Remove, each wrapped in GatedAction. `aria-disabled`, not `disabled`, so the
-	// control keeps its tooltip and its place in the tab order.
-	const gated = page.locator('[data-slot="gated-action"][aria-disabled="true"]');
+	// offers Edit and Remove, each wrapped in GatedAction, which marks the control `aria-disabled`, not
+	// `disabled`, so it keeps its tooltip and its place in the tab order.
+	const gated = page.locator('[data-slot="gated-action"]:has([aria-disabled="true"])');
 	await expect(gated.filter({ hasText: 'Edit' })).toHaveCount(1);
 	await expect(gated.filter({ hasText: 'Remove' })).toHaveCount(1);
+	// The reason is each refused control's description, so a screen reader hears why on the button.
+	await expect(page.getByRole('button', { name: 'Edit', exact: true })).toHaveAccessibleDescription(
+		/^Changing this policy needs the modifier rung/,
+	);
 	// …and genuinely inert: the capture-phase guard swallows the click, so the edit form must not open.
 	// Forced past the pointer-events styling to prove the guard rather than the CSS.
 	await page.getByRole('button', { name: 'Edit', exact: true }).click({ force: true });
@@ -305,7 +310,8 @@ test('the grant picker offers the grant-axis rungs, labelled for what they do', 
 	});
 	await page.reload();
 	await page.getByRole('tab', { name: 'access' }).click();
-	await page.getByLabel('Grant to: principal id').fill('bob');
+	// The object belongs to no project the reader can name, so the picker is a plain field for a key.
+	await page.getByRole('textbox', { name: 'Grant to', exact: true }).fill('bob');
 	await page.getByLabel('Grant rung').click();
 	await page
 		.getByRole('option', {

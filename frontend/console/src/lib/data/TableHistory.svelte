@@ -9,48 +9,38 @@
 	//    its detail fields are whatever that operation carries — absent, not null, when it does not. So
 	//    "what changed" is rendered from the keys present (see `summarizeChange`), never from a switch on
 	//    the operation name.
-	//  · WHEN — the manifest's `timestamp_millis` (unambiguous epoch → `…Z`). The history row's own
-	//    `timestamp` is an offset-less local-clock string; handing it to `new Date()` would silently render
-	//    every commit in the browser's page. It is only ever shown verbatim, as the fallback.
+	//  · WHEN — the row's own `timestamp`, an aware UTC time (rendered `…Z`); one carrying no offset is shown
+	//    verbatim, never handed to `new Date()` (`committedAt`).
+	//  · WHO and WHICH RUN — the commit the catalog recorded behind the version (`author`, `job`,
+	//    `job_namespace`, `run_id` on the same row, ADR 0231): the log asks nothing per row.
 	//
-	// The rows themselves come from the FORMAT: the versions the catalog reports are the only versions
-	// that exist.
+	// The rows themselves come from the FORMAT: the versions the log reports are the only versions that
+	// exist. It is read a page at a time, newest first, and an older page on the reader's ask, following the
+	// door's `page_token`.
 	//
 	// This file holds the read, the filters and the selection; the table view is `CommitLogTable`, the
 	// selected commit's fields and actions `CommitPanel`, and the branches and tags `TableRefs`.
 	import { Button } from '@riksarkivet/ui/button';
 	import { Checkbox } from '@riksarkivet/ui/checkbox';
 	import { Input } from '@riksarkivet/ui/input';
-	import { Select } from '@riksarkivet/ui/select';
 	import { RefreshCw } from '@lucide/svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import CommitLogTable from './CommitLogTable.svelte';
 	import CommitPanel from './CommitPanel.svelte';
-	import { isSchemaChange, summarizeChange, type LogRow } from './history';
-	import { fetchTableLog } from './remote/catalog.api';
+	import { committedAt, isSchemaChange, summarizeChange, type LogRow } from './history';
+	import { fetchTableLog, LOG_PAGE_SIZE } from './remote/catalog.api';
 	import TableRefs from './TableRefs.svelte';
 	import VersionRun from './VersionRun.svelte';
 
-	type Manifest = {
-		version?: number;
-		timestamp_millis?: number | null;
-		manifest_size?: number | null;
-		e_tag?: string | null;
-	};
-
 	let {
 		table,
-		manifests,
 		tags,
 		branches,
 		currentVersion,
 		onchange,
 	}: {
 		table: string;
-		/** The version list from the page's detail aggregate (ascending) — the format's own answer to
-		 *  "which versions exist", and the source of the unambiguous commit timestamps. */
-		manifests: Manifest[];
 		tags: [string, { version?: number; branch?: string | null }][];
 		branches: [string, { createAt?: number; manifestSize?: number | null }][];
 		/** The version the page believes is current, for the restore staleness check. */
@@ -59,40 +49,53 @@
 		onchange: () => void;
 	} = $props();
 
-	const LIMITS = [
-		{ value: '50', label: 'newest 50' },
-		{ value: '200', label: 'newest 200' },
-		{ value: '1000', label: 'newest 1000' },
-	];
-
-	let limit = $state('50');
-	// The log, held per (table, limit) through the read layer: a new limit is a new read, and only the
-	// read for what is on screen renders. A payload that drifts from the contract rejects; say so —
-	// rendering from a half-understood payload is how a log starts lying.
-	const log = $derived(fetchTableLog({ table, limit: Number(limit) }));
-	const loading = $derived(log.loading);
-	const answer = $derived(log.error === undefined ? log.current : undefined);
-	const history = $derived(answer?.ok ? answer.data.versions : null);
+	// The log, a page at a time through the read layer: the first page, then each older page the reader
+	// asked for, held per (table, page token). The reads and their answers are separate deriveds, since a
+	// derived does not track the state of a read it created itself. A payload that drifts from the
+	// contract rejects; say so — rendering from a half-understood payload is how a log starts lying.
+	let olderTokens = $state<string[]>([]);
+	const pageReads = $derived([
+		fetchTableLog({ table }),
+		...olderTokens.map((pageToken) => fetchTableLog({ table, pageToken })),
+	]);
+	const first = $derived(pageReads[0]);
+	const loading = $derived(pageReads.some((read) => read.loading));
+	const answer = $derived(first?.error === undefined ? first?.current : undefined);
+	const failure = $derived(pageReads.find((read) => read.error !== undefined)?.error);
+	/** Every page read so far, in order, while each answered; the rows stop at the first that did not. */
+	const pages = $derived.by(() => {
+		const answered = [];
+		for (const read of pageReads) {
+			const page = read.error === undefined ? read.current : undefined;
+			if (!page?.ok) break;
+			answered.push(page.data);
+		}
+		return answered;
+	});
+	const history = $derived(pages.length > 0 ? pages.flatMap((p) => p.versions) : null);
+	/** Where the log continues below the oldest page read; `null` once the oldest version is read. */
+	const nextToken = $derived(
+		pages.length === pageReads.length ? (pages.at(-1)?.page_token ?? null) : null,
+	);
+	const olderFailure = $derived.by(() => {
+		const failed = pageReads.slice(1).find((read) => read.current && !read.current.ok)?.current;
+		return failed && !failed.ok ? failed : null;
+	});
 	const historyStatus = $derived(answer === undefined ? 0 : answer.ok ? 200 : answer.status);
 	const historyDetail = $derived(answer !== undefined && !answer.ok ? answer.detail : '');
 	const historyDrift = $derived(
-		log.error === undefined
-			? null
-			: `history response drifted from the contract: ${String(log.error)}`,
+		failure === undefined ? null : `history response drifted from the contract: ${String(failure)}`,
 	);
-	/** Read the log again; a failure is held on the read (`log.error`) and rendered from there. */
+	/** Read the log again from its newest page; a failure is held on the read and rendered from there. */
 	function reloadLog(): Promise<void> {
-		return log.refresh().catch(() => undefined);
+		olderTokens = [];
+		return (first?.refresh() ?? Promise.resolve()).catch(() => undefined);
+	}
+	function loadOlder(): void {
+		if (nextToken !== null && !olderTokens.includes(nextToken))
+			olderTokens = [...olderTokens, nextToken];
 	}
 
-	const txnByVersion = $derived(new Map((history ?? []).map((row) => [row.version, row])));
-	const manifestByVersion = $derived(
-		new Map(
-			manifests
-				.filter((m): m is Manifest & { version: number } => m.version != null)
-				.map((m) => [m.version, m]),
-		),
-	);
 	const tagsByVersion = $derived(
 		tags.reduce<Record<number, string[]>>((acc, [name, tag]) => {
 			if (tag.version != null) (acc[tag.version] ??= []).push(name);
@@ -100,30 +103,23 @@
 		}, {}),
 	);
 
-	// The log's rows are the versions the FORMAT reports, newest first: the history endpoint when it answers
-	// (it is the paginated source), else the detail aggregate's manifest list.
-	const rows = $derived.by((): LogRow[] => {
-		const versions =
-			history !== null
-				? history.map((r) => r.version)
-				: [...manifestByVersion.keys()].sort((a, b) => b - a);
-		return versions.map((version) => {
-			const txn = txnByVersion.get(version) ?? null;
-			const manifest = manifestByVersion.get(version);
-			return {
-				version,
-				txn,
-				committed: manifest?.timestamp_millis ?? null,
-				naive: txn?.timestamp ?? null,
-				manifestSize: manifest?.manifest_size ?? null,
-				eTag: manifest?.e_tag ?? null,
-				refs: tagsByVersion[version] ?? [],
-				operation: txn?.operation ?? null,
-				change: txn ? summarizeChange(txn) : [],
-				schemaChange: txn ? isSchemaChange(txn) : false,
-			};
-		});
-	});
+	// The log's rows are the versions the FORMAT reports, newest first, as the log's pages answered them.
+	const rows = $derived(
+		(history ?? []).map((txn): LogRow => ({
+			version: txn.version,
+			txn,
+			committed: committedAt(txn.timestamp),
+			naive: txn.timestamp ?? null,
+			author: txn.author ?? null,
+			job: txn.job ?? null,
+			jobNamespace: txn.job_namespace ?? null,
+			runId: txn.run_id ?? null,
+			refs: tagsByVersion[txn.version] ?? [],
+			operation: txn.operation ?? null,
+			change: summarizeChange(txn),
+			schemaChange: isSchemaChange(txn),
+		})),
+	);
 
 	// ── filters (the payoff of having an operation column at all) ──
 	let opFilter = $state('');
@@ -145,6 +141,8 @@
 			row.operation ?? '',
 			row.change.map((b) => b.text).join(' '),
 			row.refs.join(' '),
+			row.author ?? '',
+			row.job ?? '',
 		]
 			.join(' ')
 			.toLowerCase();
@@ -201,9 +199,7 @@
 
 	const summary = $derived(
 		`${filtered.length} of ${rows.length} commit${rows.length === 1 ? '' : 's'} shown${
-			history !== null && history.length === Number(limit)
-				? ` · reading the newest ${limit} — raise the limit to read further back`
-				: ''
+			nextToken !== null ? ` · the newest ${rows.length} read — older commits load below` : ''
 		}`,
 	);
 
@@ -228,32 +224,26 @@
 		<div class="banner fail">{historyDrift}</div>
 	{:else if historyStatus === 404}
 		<div class="banner warn">
-			The catalog does not serve <code>/management/v1/table/{table}/history</code> (404) — this
-			deployment predates the endpoint. Showing the manifest list only: <em>operation</em>,
-			<em>what changed</em> and the raw transaction fields need it.
+			The commit log of <code>{table}</code> was not found (404) at
+			<code>/management/v1/table/{table}/history</code>: the table may have gone since the page read
+			it. No version is listed rather than one guessed.
 		</div>
 	{:else if historyStatus === 403}
 		<div class="banner warn">
-			Denied: reading the commit log needs metadata access (<code>can_get_metadata</code>). Showing
-			the manifest list only.
+			Denied: reading the commit log needs metadata access (<code>can_get_metadata</code>).
 		</div>
 	{:else if historyStatus === 401}
-		<div class="banner warn">Sign in to read the commit log — showing the manifest list only.</div>
-	{:else if historyStatus === 0 && !loading}
-		<div class="banner warn">
-			The catalog did not answer the commit-log request — showing the manifest list only.
-		</div>
+		<div class="banner warn">Sign in to read the commit log.</div>
+	{:else if historyStatus === 0 && !loading && answer !== undefined}
+		<div class="banner warn">The catalog did not answer the commit-log request.</div>
 	{:else if historyStatus !== 200 && historyStatus !== 0}
 		<div class="banner warn">
-			Commit log unavailable (HTTP {historyStatus}{historyDetail ? ` — ${historyDetail}` : ''}) —
-			showing the manifest list only.
+			Commit log unavailable (HTTP {historyStatus}{historyDetail ? ` — ${historyDetail}` : ''}).
 		</div>
 	{/if}
 
 	<div class="toolbar">
-		<!-- Without the commit log there are no operations to filter BY: every row is a manifest with a null
-		     operation, so the chip row would offer one bucket that filters nothing and name it after a
-		     failure ("unreadable") that did not happen. Same for the schema toggle. -->
+		<!-- Without the commit log there are no rows, so no operation to filter by and no schema toggle. -->
 		{#if history !== null}
 			<div class="chips" role="group" aria-label="Filter by operation">
 				<Button
@@ -282,7 +272,6 @@
 			placeholder="search predicate, tag…"
 			aria-label="Search the log"
 		/>
-		<Select bind:value={limit} ariaLabel="How many commits to read" options={LIMITS} />
 		<Button variant="ghost" size="xs" onclick={reloadLog} disabled={loading}>
 			<RefreshCw size={11} />
 			{loading ? '…' : 'reload'}
@@ -290,16 +279,26 @@
 	</div>
 
 	<CommitLogTable
-		{table}
 		rows={filtered}
 		empty={rows.length === 0}
-		loading={loading && history === null && manifests.length === 0}
-		historyRead={history !== null}
+		loading={loading && history === null}
 		{currentVersion}
 		{selectedVersion}
 		onselect={select}
 		{summary}
 	/>
+	{#if olderFailure}
+		<p class="mut" data-testid="older-failed">
+			The older commits could not be read (HTTP {olderFailure.status}{olderFailure.detail
+				? ` — ${olderFailure.detail}`
+				: ''}).
+		</p>
+	{/if}
+	{#if nextToken !== null}
+		<Button variant="outline" size="sm" onclick={loadOlder} disabled={loading}>
+			Load {LOG_PAGE_SIZE} older commits
+		</Button>
+	{/if}
 	{#if restoreNote}
 		<!-- The advisory outlives the panel: a successful restore closes the selection, and "this write was
 		     NOT checked against the current tip" is exactly the sentence that must not vanish with it. -->
@@ -330,7 +329,7 @@
 				<p class="mut">
 					{selectedBranch
 						? `This commit is on branch ${selectedBranch}; the log lists main's commits.`
-						: `This commit is older than the newest ${limit} read; raise the limit to list it.`}
+						: `This commit is older than the newest ${rows.length} read; load older commits to list it.`}
 				</p>
 				<VersionRun {table} version={selectedVersion} branch={selectedBranch} />
 			</div>

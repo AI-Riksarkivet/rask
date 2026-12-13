@@ -16,9 +16,6 @@ const DETAIL_ROUTES = {
 		schema: { fields: [{ name: 'id', type: 'int64', nullable: false }] },
 	},
 	[`POST /v1/table/${TABLE}/stats`]: { num_rows: 1, total_bytes: 10, num_indices: 0 },
-	[`POST /v1/table/${TABLE}/version/list`]: {
-		versions: [{ version: 4, timestamp_millis: 1_700_000_000_000, manifest_size: 512 }],
-	},
 	[`POST /v1/table/${TABLE}/tags/list`]: { tags: {} },
 	[`POST /v1/table/${TABLE}/branches/list`]: { branches: {} },
 	[`POST /v1/table/${TABLE}/index/list`]: { indexes: [] },

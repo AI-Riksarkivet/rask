@@ -12,7 +12,7 @@
 	// Split out of TableDetail.svelte (#98). Mounted under the parent's `{#key table}`, so the
 	// instance never survives a navigation — an editor opened on table A cannot leak into B, by
 	// construction rather than by a hand-written reset list.
-	import { GatedAction } from '#lib/access/gated-action/index.ts';
+	import { GatedAction } from '@riksarkivet/ui/gated-action';
 	import { AlertDialog } from '@riksarkivet/ui/alert-dialog';
 	import { Button, buttonVariants } from '@riksarkivet/ui/button';
 	import { Input } from '@riksarkivet/ui/input';
@@ -203,7 +203,7 @@
 									>
 									<!-- Never `allowed`, and never natively `disabled`: GatedAction needs the control to
 								     keep receiving hover and focus, or the reason it carries can never be read
-								     (see gated-action.svelte). It dims and blocks the click itself. -->
+								     (`@riksarkivet/ui/gated-action`). It dims and blocks the click itself. -->
 									<GatedAction
 										allowed={false}
 										action="Backfill column"

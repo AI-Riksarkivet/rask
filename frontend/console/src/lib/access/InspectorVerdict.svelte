@@ -1,8 +1,8 @@
 <script lang="ts">
 	// The inspector's answer: the verdict of a "why" query, its export as a committable `.fga.yaml`
 	// test, and the derivation (or the result of a "what can" / "who can" query) hop by hop.
-	import { Button } from '@riksarkivet/ui/button';
-	import { Check, CircleCheck, CircleX, ClipboardCopy } from '@lucide/svelte';
+	import { CopyButton } from '@riksarkivet/ui/copy-button';
+	import { CircleCheck, CircleX } from '@lucide/svelte';
 	import { assertionName, toFgaYaml } from './assertion';
 	import type { Tuple } from '../access';
 
@@ -33,20 +33,6 @@
 		};
 		return toFgaYaml(assertionName(a), [a], supportingTuples);
 	});
-	let copied = $state(false);
-
-	async function copyAssertion(): Promise<void> {
-		if (!assertionYaml) return;
-		try {
-			await navigator.clipboard.writeText(assertionYaml);
-			copied = true;
-			setTimeout(() => (copied = false), 2000);
-		} catch (err) {
-			// A denied clipboard permission is normal, not exceptional — the <pre> below is always
-			// present and selectable, so the export never depends on the API being available.
-			console.error(`clipboard write failed: ${String(err)}`);
-		}
-	}
 </script>
 
 {#if verdict}
@@ -81,9 +67,8 @@
 			<h3 class="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
 				Commit as a test
 			</h3>
-			<Button size="sm" variant="outline" class="h-6 text-[11px]" onclick={copyAssertion}>
-				{#if copied}<Check size={11} /> Copied{:else}<ClipboardCopy size={11} /> Copy{/if}
-			</Button>
+			<!-- A refused copy is said on the control; the <pre> below stays selectable either way. -->
+			<CopyButton value={assertionYaml} label="the test as .fga.yaml" />
 		</div>
 		<p class="text-[11px] text-muted-foreground">
 			This verdict is true <em>now</em>. Paste into

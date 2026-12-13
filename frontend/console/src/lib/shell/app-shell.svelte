@@ -52,6 +52,7 @@
 		groups = null,
 		trail = null,
 		sidebarHeader,
+		headerActions,
 		onsignout,
 		children,
 	}: {
@@ -81,6 +82,8 @@
 		trail?: ShellCrumb[] | null;
 		/** Drawn at the top of the sidebar, above its rows: the app's switcher of what the rail shows. */
 		sidebarHeader?: Snippet | undefined;
+		/** Drawn in the top bar before the bell: the app's own actions there. */
+		headerActions?: Snippet | undefined;
 		children: Snippet;
 	} = $props();
 
@@ -218,6 +221,7 @@
 				</ol>
 			</nav>
 			<div class="ml-auto flex shrink-0 items-center">
+				{@render headerActions?.()}
 				{#if activity}
 					<ActivityCenter
 						entries={activity.entries}

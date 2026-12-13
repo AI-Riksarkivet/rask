@@ -21,7 +21,7 @@
 	},
 	"dependencies": {
 		"@lucide/svelte": "^1.72.0",
-		"@riksarkivet/ui": "github:AI-Riksarkivet/ui#f9f9c6a02c8e77064751b382e5a8eff40818a8d6",
+		"@riksarkivet/ui": "github:AI-Riksarkivet/ui#80765e60824395ed0c150e3aabf526e157e1ef4d",
 		"@tailwindcss/vite": "^4.3.5",
 		"@xyflow/svelte": "^1.7.1",
 		"apache-arrow": "^21.2.0",

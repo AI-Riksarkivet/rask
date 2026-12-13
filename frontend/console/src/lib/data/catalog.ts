@@ -42,7 +42,6 @@ export const TableDescribeSchema = mirrors<
 );
 export type TableDescribe = v.InferOutput<typeof TableDescribeSchema>;
 export type TableStats = components['schemas']['GetTableStatsResponse'];
-export type TableVersions = components['schemas']['ListTableVersionsResponse'];
 export type TableTags = components['schemas']['ListTableTagsResponse'];
 export type TableBranches = components['schemas']['ListTableBranchesResponse'];
 export type TableIndexes = components['schemas']['ListTableIndicesResponse'];
@@ -58,12 +57,11 @@ export function partErrored<T>(part: T | PartError | null): part is PartError {
 	return part !== null && typeof part === 'object' && 'error' in part;
 }
 
-/** The detail-page aggregate `fetchTableDetail` assembles from six POST-shaped catalog reads —
+/** The detail-page aggregate `fetchTableDetail` assembles from five POST-shaped catalog reads —
  * `describe` gates the whole page (its failure is the page status), the rest are per-part optional. */
 export type TableDetail = {
 	describe: TableDescribe;
 	stats: TableStats | PartError | null;
-	versions: TableVersions | PartError | null;
 	tags: TableTags | PartError | null;
 	branches: TableBranches | PartError | null;
 	indexes: TableIndexes | PartError | null;
@@ -113,39 +111,51 @@ export type GcBounds = { retention_days?: number | null; retain_versions?: numbe
 export type GcPreview = components['schemas']['GcPreview'];
 export type GcRunResult = components['schemas']['GcRunResult'];
 
-// #113 the commit log — `GET /management/v1/table/{id}/history?limit=N`, read out of the FORMAT (Lance's transaction
-// log joined to `versions()`). The row shape is field-driven, not fixed: `version` / `timestamp` /
-// `operation` always, then whichever of the transaction's own detail fields that operation carries
-// (`tables.versions._TXN_DETAIL_FIELDS`), list-valued ones collapsed to a count. Measured against the real dir
-// backend: an `Overwrite` has NO `predicate` key at all (absent, not null), so this is a LOOSE object and
-// the renderer works off the keys present — a per-operation switch would mislabel the operations Lance
-// adds next. `additionalProperties: true` is all the generated types say, hence a hand-written schema.
+// #113 the commit log — `GET /management/v1/table/{id}/history?limit=N&page_token=…`, read out of the FORMAT
+// (Lance's transaction log joined to `versions()`), a page at a time, newest first. The row shape is
+// field-driven, not fixed: `version` / `timestamp` / `operation` always, then whichever of the transaction's
+// own detail fields that operation carries (`tables.versions._TXN_DETAIL_FIELDS`), list-valued ones collapsed
+// to a count. Measured against the real dir backend: an `Overwrite` has NO `predicate` key at all (absent, not
+// null), so this is a LOOSE object and the renderer works off the keys present — a per-operation switch would
+// mislabel the operations Lance adds next. The row is open in the generated model too
+// (`additionalProperties: true`), hence a hand-written schema.
 const HistoryRowSchema = v.looseObject({
 	version: v.number(),
-	// Naive, offset-less, in the catalog PROCESS's local zone (measured: `tzinfo: None`). Never hand it to
-	// `new Date()` — the browser would reinterpret it as local time. The `when` column uses the manifest's
-	// `timestamp_millis` instead; this string is only ever shown verbatim.
+	// The commit time as the catalog serves it: an aware ISO time (`lancekit.versions.committed_at`, UTC). A
+	// value carrying no offset is shown verbatim and never handed to `new Date()`, which would read it as the
+	// browser's local time (`committedAt` in `history.ts`).
 	timestamp: v.optional(v.nullable(v.string())),
 	// Lance's own vocabulary (`Overwrite`/`Append`/`Delete`/`Update`/`Merge`/`Rewrite`/`CreateIndex`/
 	// `Restore`), NOT the catalog's (`create_table`/`insert`). `null` when the transaction file was
 	// unreadable — the version still belongs in the log.
 	operation: v.optional(v.nullable(v.string())),
-	schema_set: v.optional(v.boolean()),
+	schema_set: v.optional(v.nullable(v.boolean())),
+	// The commit the catalog recorded behind the version (ADR 0231): who committed it, and the run and job
+	// its writer named; each absent where none is recorded.
+	author: v.optional(v.nullable(v.string())),
+	job: v.optional(v.nullable(v.string())),
+	job_namespace: v.optional(v.nullable(v.string())),
+	run_id: v.optional(v.nullable(v.string())),
 });
 const TableHistorySchema = v.looseObject({
 	table: v.optional(v.string()),
 	versions: v.array(HistoryRowSchema),
+	/** Continues the log below the last version this page served; absent once the oldest is served. */
+	page_token: v.optional(v.nullable(v.string())),
 });
 export type HistoryRow = v.InferOutput<typeof HistoryRowSchema>;
 export type TableHistory = v.InferOutput<typeof TableHistorySchema>;
 
-/** #113 the table's commit log, newest first. Reader-gated at the catalog (`can_get_metadata`). `limit`
- * bounds the transaction reads, so it is a real page size, not a client-side slice. */
+/** #113 one page of the table's commit log, newest first, continuing below `pageToken` when given.
+ * Reader-gated at the catalog (`can_get_metadata`). `limit` (at most 200 at the door) bounds the
+ * transaction reads, so it is a real page size, not a client-side slice. */
 export const fetchTableHistory = async (
 	table: string,
 	limit: number,
+	pageToken?: string,
 ): Promise<ApiResult<TableHistory>> => {
-	const res = await requestJSON(`management/v1/table/${enc(table)}/history?limit=${limit}`);
+	const after = pageToken === undefined ? '' : `&page_token=${enc(pageToken)}`;
+	const res = await requestJSON(`management/v1/table/${enc(table)}/history?limit=${limit}${after}`);
 	return res.ok ? { ok: true, data: parse(TableHistorySchema, res.data) } : res;
 };
 
