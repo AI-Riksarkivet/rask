@@ -1219,6 +1219,9 @@ class DeleteWarehouseResponse(BaseModel):
     #: Every namespace a ``cascade`` actually dropped, nested ones included, in the order it dropped them (empty on a
     #: non-cascade delete).
     namespaces_dropped: list[str]
+    #: Every table a ``cascade`` detached itself, by name, in the order it detached them, a table no uuid identified
+    #: among them (empty on a non-cascade delete). A table the warehouse's trash held is ended, not detached, and not here.
+    tables_removed: list[str]
     #: Tuples removed across the warehouse object AND every namespace and table a cascade removed under it, those a
     #: recoverable drop kept included. 0 when FGA is off.
     tuples_revoked: int

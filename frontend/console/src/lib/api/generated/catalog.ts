@@ -7189,6 +7189,8 @@ export interface components {
             namespaces_dropped: string[];
             /** Objects Purged */
             objects_purged: number;
+            /** Tables Removed */
+            tables_removed: string[];
             /** Tuples Revoked */
             tuples_revoked: number;
         };

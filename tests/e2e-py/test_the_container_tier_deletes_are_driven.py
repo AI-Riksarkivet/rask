@@ -28,6 +28,7 @@ from urllib.parse import quote
 import pyarrow as pa
 import pytest
 import requests
+import tenants
 from credentials import Credential, credential
 from liveness import skip_unless_live
 
@@ -56,7 +57,8 @@ def catalog() -> str:
 @pytest.fixture
 def warehouse(catalog: str) -> Iterator[str]:
     """A warehouse this test owns outright, in its own bucket, removed on the way out."""
-    name = f"e2edel-{uuid.uuid4().hex[:8]}"
+    name = tenants.stamped("e2edel")
+    tenants.record(name, kind="warehouse")
     created = requests.post(f"{catalog}/management/v1/warehouses", json={"id": name, "project": PROJECT}, headers=_auth(), timeout=30)
     if created.status_code not in (200, 201, 409):
         pytest.skip(f"cannot provision a warehouse to delete ({created.status_code}): {created.text[:200]}")
@@ -76,14 +78,17 @@ def _purge(catalog: str, name: str) -> None:
     """
     removed = requests.delete(f"{catalog}/management/v1/warehouses/{name}?cascade=true&purge_bucket=true&force=true", headers=_auth(), timeout=90)
     if removed.status_code == 200:
+        tenants.forget(name)
         return
     # The record went with a leg's own delete; the bucket did not. Re-register it just long enough to
     # purge through the door, so no leg has to know whether it was the one that deleted the record.
     again = requests.post(f"{catalog}/management/v1/warehouses", json={"id": name, "project": PROJECT, "bucket": name}, headers=_auth(), timeout=30)
-    if again.status_code not in (200, 201, 409):
-        return
+    assert again.status_code in (200, 201, 409), (
+        f"the fixture leaked bucket {name!r}: its re-register to purge it answered {again.status_code} {again.text[:300]}"
+    )
     final = requests.delete(f"{catalog}/management/v1/warehouses/{name}?cascade=true&purge_bucket=true&force=true", headers=_auth(), timeout=90)
     assert final.status_code == 200, f"the fixture leaked bucket {name!r}: {final.status_code} {final.text[:300]}"
+    tenants.forget(name)
 
 
 #: The identifier delimiter this estate serves. A warehouse's namespace, a nested namespace and a table under it are

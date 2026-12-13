@@ -476,7 +476,9 @@ Lakekeeper writes a drop, its soft-delete mark and its clean-up task in one tran
    the read (`object_name_rows_unread`), rather than the answer failing.
 13. **Nothing is migrated.** The estate is pre-production: the records are rebuilt (projects, warehouses and grants
     from the git declaration), and each kind's object-store code, its repairer and their tests are deleted in the
-    change that replaces it. The move goes kind by kind, each change deployed and read back before the next.
+    change that replaces it. The move goes kind by kind, each change deployed and read back before the next. A revision
+    that removes governance records leaves their OpenFGA tuples to drift repair, which ends them within the hour; such a
+    tuple names a uuid no new object can take, so it opens nothing meanwhile.
 
 ## The four facts
 

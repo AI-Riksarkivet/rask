@@ -409,7 +409,7 @@ class Resolver:
         (``ns``: the connection to read it through).
 
         Raises:
-            UnidentifiedObjectError: The namespace carries no uuid, which no door leaves.
+            UnidentifiedNamespaceError: The namespace carries no uuid, which no door leaves.
         """
         if not segments:
             return None

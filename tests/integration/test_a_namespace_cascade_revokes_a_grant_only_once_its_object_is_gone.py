@@ -7,7 +7,8 @@ still stands, so a grant or a policy left on a table the first attempt destroyed
 namespace's own `child` edge. A deregister whose answer is lost after the row went leaves a table the cascade can no
 longer describe: its bytes are deleted in place ([[LH-532]]), so the first call finishes. Either way grants and policies
 are ended only once the tables are gone, and each destroyed table's location is free again. A table in the trash is not
-destroyed by the cascade, and keeps its grants for an undrop into the namespace created again.
+destroyed by the cascade, and keeps its grants for an undrop into the namespace created again. A table no row identifies
+holds nothing to end, so the cascade detaches it, as the estate admin's deregister does, rather than refuse the drop.
 
 The catalog as deployed over a real `dir` namespace on pylance, a loopback Dex signing alice in and a real OpenFGA on a
 store of the test's own holding what the doors seed and revoke, and a backend whose second deregister fails once, before
@@ -21,7 +22,7 @@ from fastapi.testclient import TestClient
 from lance_namespace import DeregisterTableRequest, DeregisterTableResponse, LanceNamespace, ServiceUnavailableError
 
 from catalog.api import owed_steps
-from catalog.api.dependencies import get_namespace
+from catalog.api.dependencies import get_control_emitter, get_namespace
 from catalog.api.ticks import Tick
 from catalog.core.config import get_settings
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
@@ -30,6 +31,7 @@ from lakehouse.storage.options import StorageOptions
 from maintenance.services.purge import objects_held
 from tests import seeding
 from tests.app_state import app_of
+from tests.control_emitter_double import ControlEmitterDouble
 from tests.governed_catalog import ROWS, GovernedCatalog
 from tests.postgres_server import PostgresDatabase
 
@@ -96,6 +98,11 @@ def test_a_finished_cascade_leaves_a_destroyed_tables_grants_to_its_release_and_
         _ok(real_ns_client, f"/management/v1/table/{table}/policy/set", json={"retention_days": 7})
     uuids = {table: _uuid(real_ns_client, "table", table) for table in [*tables, "lance_catalog$db$t"]}
     locations = {table: str(real_ns_client.post(f"/v1/table/{table}/describe", json={}).json()["location"]) for table in tables}
+    # A table no row identifies, as a schema revision that removed the catalog's records left them (ADR 0230 §13).
+    unidentified = "lance_catalog$db$unidentified"
+    _ok(real_ns_client, f"/v1/table/{unidentified}/create", content=ROWS, headers={"Content-Type": ARROW_STREAM_MEDIA_TYPE})
+    unidentified_at = str(real_ns_client.post(f"/v1/table/{unidentified}/describe", json={}).json()["location"])
+    seeding.end_trash(catalog_database.url, _uuid(real_ns_client, "table", unidentified))
     assert all(objects_held(location, StorageOptions()) for location in locations.values()), "a table holds no object, so the delete would prove nothing"
     trashed = f"table:{uuids['lance_catalog$db$t']}"
     _ok(real_ns_client, "/v1/table/lance_catalog$db$t/drop", json={})
@@ -108,6 +115,8 @@ def test_a_finished_cascade_leaves_a_destroyed_tables_grants_to_its_release_and_
     app = app_of(real_ns_client)
     failing = _SecondDeregisterFails(app.state.connections.connection(get_settings()), row_goes=row_goes)
     app.dependency_overrides[get_namespace] = lambda: failing
+    control = ControlEmitterDouble()
+    app.dependency_overrides[get_control_emitter] = lambda: control
     if not row_goes:
         # The attempt the failure stops: the first table is destroyed, and its grants and policy are left for the re-issue.
         stopped = real_ns_client.post("/v1/namespace/lance_catalog$db/drop", params={"purge": "true"}, json={"behavior": "Cascade"})
@@ -122,7 +131,14 @@ def test_a_finished_cascade_leaves_a_destroyed_tables_grants_to_its_release_and_
     finished = real_ns_client.post("/v1/namespace/lance_catalog$db/drop", params={"purge": "true"}, json={"behavior": "Cascade"})
 
     assert finished.status_code == 200, finished.text
-    assert failing.deregisters == 3, "the failure was never injected where the case puts it, so the case would pass vacuously"
+    assert failing.deregisters == 4, "the failure was never injected where the case puts it, so the case would pass vacuously"
+    # The table no row identifies is detached, its bytes left where a register can attach them, and announced, as the
+    # estate admin's deregister leaves and announces it.
+    assert real_ns_client.post(f"/v1/table/{unidentified}/describe", json={}).status_code == 404
+    assert objects_held(unidentified_at, StorageOptions()), "a request deleted the bytes of a table no row names for the purge"
+    assert [(event.object_id, event.object_name) for event in control.events if event.action == "table_deregistered"] == [
+        (f"table:{unidentified}", unidentified)
+    ]
     # No request deletes a table's bytes: each destroyed table's row stands as residue with its bytes, policy and claim,
     # which the purge ends together, and with its owner's grant, which its release revokes and tells them of: that of a
     # table the catalog detached for the stopped attempt too, which no cascade listed again and the re-issue found by

@@ -6,7 +6,8 @@ maintenance passes, the relay of events owed and reconcilers acting on what the 
 the criteria did? So a run passed `--keep-drive PATH` keeps the scenario's tenant when every test it ran passed, and
 records at PATH what the soak needs to read the drive again: the tenant, the run, who played each part, and what the
 catalog's commit feed served of the drive once the session ended. A run passed `--soak PATH` resumes that tenant, signed in again, and
-removes it once the soak passes.
+removes it and the record at PATH once the soak passes. A kept tenant is named `soak-<stamp>-<hex>`, so a drive nobody
+soaks is ended by a later session's sweep once its soak window and grace have passed (`tenants.stale`).
 
 The record is written before the tenant is marked kept, so a record that could not be written leaves the tenant to the
 session's own teardown rather than keeping a tenant nothing names.
@@ -16,6 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+import tenants
 from byo_scenario import ScenarioRun, Tenant
 from correctness import Announcement, announced
 from pydantic import BaseModel
@@ -25,7 +27,7 @@ class KeptDrive(BaseModel):
     """One drive and its tenant, as the session that kept it left them."""
 
     project: str
-    #: Every table the session's pipeline made, which the tenant's removal drops.
+    #: Every table the session's pipeline made, which the tenant's removal takes with its warehouse.
     tables: list[str]
     created_at: datetime
     kept_at: datetime
@@ -60,6 +62,9 @@ def keep(tenant: Tenant, run: ScenarioRun, path: Path) -> None:
     )
     path.write_text(drive.model_dump_json(indent=2), encoding="utf-8")
     tenant.kept = True
+    # Kept past the session, so its finaliser leaves it to the soak, or to a later sweep once the soak window and its
+    # grace have passed (`tenants.stale`).
+    tenants.forget(tenant.project)
 
 
 def resume(path: Path) -> tuple[Tenant, KeptDrive]:

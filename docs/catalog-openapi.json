@@ -5493,6 +5493,13 @@
             "title": "Objects Purged",
             "type": "integer"
           },
+          "tables_removed": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Tables Removed",
+            "type": "array"
+          },
           "tuples_revoked": {
             "title": "Tuples Revoked",
             "type": "integer"
@@ -5502,6 +5509,7 @@
           "id",
           "bucket",
           "namespaces_dropped",
+          "tables_removed",
           "tuples_revoked",
           "bucket_purged",
           "objects_purged"

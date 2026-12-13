@@ -32,6 +32,7 @@ from contextlib import contextmanager
 from datetime import timedelta
 from typing import Any, Final
 
+import psycopg
 import pytest
 from fastapi.testclient import TestClient
 from openfga_sdk.client.models import ClientWriteRequest
@@ -51,7 +52,7 @@ from tests.governed_catalog import ROWS, GovernedCatalog, StoreTuples
 from tests.integration.catalog_and_maintenance import audited, catalog_and_maintenance
 from tests.integration.maintenance_vend_doors import CATALOG_URL, catalog_doors
 from tests.integration.openfga_grants import principal_key
-from tests.postgres_server import PostgresDatabase
+from tests.postgres_server import PostgresDatabase, PostgresServer
 
 
 PROJECT = "acme"
@@ -109,6 +110,39 @@ class _Estate:
 def estate(moto_url: str, monkeypatch: pytest.MonkeyPatch, openfga_store: Any, dex_issuer: Any, catalog_database: PostgresDatabase) -> Iterator[_Estate]:  # noqa: ANN401 — the root conftest's fixtures
     """The catalog with a seven-day grace period, as alice, and maintenance reading the same control root with drift
     repair armed; both ask one OpenFGA store."""
+    with _estate_on(moto_url, monkeypatch, openfga_store, dex_issuer, catalog_database) as standing:
+        yield standing
+
+
+#: A table a recoverable drop put in the trash before revision 0015, as that release's catalog wrote its row.
+_TRASHED_BEFORE_0015: Final = uuid.UUID("5d0c2f8e-6b1f-4f7e-9a51-0c3a1c1e2f15")
+
+
+@pytest.fixture
+def estate_past_0015(
+    moto_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    openfga_store: Any,  # noqa: ANN401 — the root conftest's OpenFgaStore
+    dex_issuer: Any,  # noqa: ANN401 — the root conftest's DexIssuer
+    postgres: PostgresServer,
+    catalog_database: PostgresDatabase,
+) -> Iterator[_Estate]:
+    """:func:`estate` on a database the release before revision 0015 wrote: a table it held in the trash, its row written
+    there as that release's recoverable drop wrote it, and then every revision to head applied, as an upgrade does."""
+    postgres.database_at(catalog_database, "0014")
+    with psycopg.connect(catalog_database.url, autocommit=True) as superuser:
+        superuser.execute(
+            "INSERT INTO rask.governed_objects (object_uuid, kind, dropped_at, deadline, dropped_by, dropped_as, location) "
+            "VALUES (%s, 'table', now(), now() + interval '7 days', 'user:alice', 'acme-old$raw$dropped', 's3://acme-old/raw/dropped.lance')",
+            (_TRASHED_BEFORE_0015,),
+        )
+    postgres.migrate_to(catalog_database, "head")
+    with _estate_on(moto_url, monkeypatch, openfga_store, dex_issuer, catalog_database) as standing:
+        yield standing
+
+
+@contextmanager
+def _estate_on(moto_url: str, monkeypatch: pytest.MonkeyPatch, openfga_store: Any, dex_issuer: Any, catalog_database: PostgresDatabase) -> Generator[_Estate]:  # noqa: ANN401 — the root conftest's fixtures
     env = {
         "LANCE_TRASH_GRACE_DAYS": "7",
         "MAINTENANCE_DRIFT_REPAIR_ENABLED": "true",
@@ -450,3 +484,21 @@ def test_a_cascade_an_outage_stops_lends_no_sight_and_the_audit_ends_its_ghosts_
     assert edge not in estate.store.tuples, "the root's edge on the namespace above stands"
     assert estate.store.naming([nested[ghost_child]])[nested[ghost_child]] == on_the_child, "the door ended grants of a ghost it no longer held"
     assert seeding.object_row(estate.database_url, child_uuid) is not None, "the door deleted the row of a ghost another request's claim holds"
+
+
+def test_the_grants_a_trash_kept_before_revision_0015_are_revoked_by_the_repair(estate_past_0015: _Estate) -> None:
+    """[[XC-242]] Revision 0015 deletes every table's row, a trashed table's with the trash it held, and leaves the
+    grants that trash kept for its undrop: nothing names the table, so its grants are a ghost's, and the repair, run for
+    real through the catalog's ghost door, ends them. The 56 grants on tables no longer there that the dev estate's hourly
+    audit counted on 2026-12-12 were such grants."""
+    estate = estate_past_0015
+    trashed = f"table:{_TRASHED_BEFORE_0015}"
+    for person, relation in (("alice", "owner"), ("bob", "reader")):
+        estate.store.write((user_object(principal_key(person)), relation, trashed))
+    assert seeding.object_row(estate.database_url, str(_TRASHED_BEFORE_0015)) is None, "revision 0015 left the trashed table's row"
+
+    with catalog_doors(estate.catalog):
+        audit = audited(estate.maintenance)
+
+    assert {target["fga_object"]: target["justified_by"] for target in audit["drift_repair"]["revoked"]} == {trashed: "ghost_tables"}, audit["drift_repair"]
+    assert estate.store.naming([trashed]).get(trashed, set()) == set(), "a grant the trash kept before revision 0015 outlived the repair"

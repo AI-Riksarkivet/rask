@@ -630,10 +630,18 @@ class Announcer:
 
     async def _unidentified_gone(self, evidence: Unregistered) -> bool:
         """Whether a table no row identified is detached: no row holds its location (the one its deregister held for the
-        step is ended with it) and its name leads there no more."""
+        step is ended with it) and its name leads there no more.
+
+        Raises:
+            DropAtWorkError: A deregister holds the location for its step, which the catalog settles where its request
+                stopped (`catalog.api.name_steps`): judged now, the event would be deleted before that detach lands.
+        """
         async with self._database.reading() as session:
-            if await table_rows.at_path(session, evidence.location) is not None:
-                return False
+            held = await table_rows.at_path(session, evidence.location)
+        if held is not None and held.owed_step == "deregister":
+            raise DropAtWorkError(f"a deregister of the table at {evidence.location} is still to be completed")
+        if held is not None:
+            return False
         return (await self._resolver.table_now(evidence.segments)).location != evidence.location
 
     async def _row(self, uuid: str) -> table_rows.TableRow | None:

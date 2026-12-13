@@ -31,7 +31,6 @@ asserts it afterwards without driving again.
 import json
 import os
 import uuid
-from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -40,6 +39,7 @@ import lance
 import lance_namespace
 import pyarrow as pa
 import requests
+import tenants
 from botocore.config import Config
 from commit_feed import follow, head, lance_facet, page
 from credentials import Credential, credential
@@ -79,33 +79,49 @@ LIVE = bool(CATALOG and DEX)
 REQUIRES = "set LANCE_E2E_CATALOG_URL and LANCE_E2E_DEX (a deployed estate)"
 
 
+def id_token(email: str) -> str:
+    """A Dex id token for the user ``email``, signed in with the password grant. Dex's tokens last two hours, which a
+    long session outlives, so whatever acts at a session's end signs in again.
+
+    Raises:
+        requests.RequestException: Dex did not answer, or refused the sign-in.
+    """
+    answer = requests.post(
+        f"{DEX}/token",
+        data={
+            "grant_type": "password",
+            "client_id": DEX_CLIENT,
+            "client_secret": DEX_SECRET,
+            "username": email,
+            "password": "password",
+            "scope": DEX_SCOPE,
+        },
+        timeout=20,
+    )
+    answer.raise_for_status()
+    return str(answer.json()["id_token"])
+
+
+def doors(bearer: str) -> requests.Session:
+    """A session on the estate's doors presenting ``bearer``, closing each connection (:data:`CLOSE_EACH_REQUEST`)."""
+    http = requests.Session()
+    http.headers["authorization"] = f"Bearer {bearer}"
+    http.headers["connection"] = CLOSE_EACH_REQUEST
+    return http
+
+
 class Identity:
     """One caller of the estate's doors: its bearer, and the principal the estate's grants name ([[LH-063]])."""
 
     def __init__(self, bearer: str) -> None:
         self.bearer = bearer
         self.principal = principal_of(CATALOG, bearer)
-        self.http = requests.Session()
-        self.http.headers["authorization"] = f"Bearer {bearer}"
-        self.http.headers["connection"] = CLOSE_EACH_REQUEST
+        self.http = doors(bearer)
 
     @classmethod
     def person(cls, email: str) -> Identity:
         """A Dex user, signed in with the password grant."""
-        answer = requests.post(
-            f"{DEX}/token",
-            data={
-                "grant_type": "password",
-                "client_id": DEX_CLIENT,
-                "client_secret": DEX_SECRET,
-                "username": email,
-                "password": "password",
-                "scope": DEX_SCOPE,
-            },
-            timeout=20,
-        )
-        answer.raise_for_status()
-        return cls(str(answer.json()["id_token"]))
+        return cls(id_token(email))
 
     def namespace(self, **context: str) -> lance_namespace.LanceNamespace:
         """The stock client an outside pipeline gets, sending ``context`` as spec Context headers on every call."""
@@ -124,18 +140,29 @@ def rows_of(ids: range) -> pa.Table:
     return pa.table({"id": pa.array(list(ids), pa.int64()), "payload": pa.array([f"row-{i}" for i in ids])})
 
 
+def end_tenant(name: str, *, kind: tenants.Kind = "project") -> list[str]:
+    """End the tenant or warehouse ``name`` as the estate admin, signed in again for it (:func:`id_token`); what failed."""
+    try:
+        bearer = id_token(ADMIN_USER)
+    except requests.RequestException as exc:
+        return [f"{name}: the estate admin could not sign in to end it ({type(exc).__name__})"]
+    return tenants.end(doors(bearer), CATALOG, name, kind=kind)
+
+
 class Tenant:
     """The scratch tenant one session drives, and what it must take down again."""
 
-    def __init__(self, project: str | None = None) -> None:
-        """A tenant of its own, or the one named ``project`` that an earlier session made, signed in again."""
+    def __init__(self, project: str | None = None, *, intent: str = "byo") -> None:
+        """A tenant of its own, named for ``intent`` (:func:`tenants.stamped`), or the one named ``project`` that an earlier
+        session made, signed in again."""
         self.admin = Identity.person(ADMIN_USER)
         self.pipeline = Identity.person(PIPELINE_USER)
         self.consumer = Identity.person(CONSUMER_USER)
-        self.project = project or f"byo-{uuid.uuid4().hex[:8]}"
+        self.project = project or tenants.stamped(intent)
         #: The tenant's two namespaces, in its own warehouse (whose id is the project's), so no other tenant's names meet them.
         self.raw = f"{self.project}$raw"
         self.cleaned = f"{self.project}$cleaned"
+        #: Every table the session made in the tenant, all in its warehouse, whose end takes them.
         self.tables: list[str] = []
         #: The wall clock just before the tenant's first door, which `create` sets: the tenant's grants are announced
         #: from here, before any write, so a reader of the bus reads from here.
@@ -151,6 +178,7 @@ class Tenant:
     def create(self) -> None:
         admin = self.admin
         self.created_at = datetime.now(UTC)
+        tenants.record(self.project)
         ok(admin.http.post(f"{CATALOG}/management/v1/projects", json={"id": self.project}))
         ok(admin.http.post(f"{CATALOG}/management/v1/warehouses", json={"id": self.project, "project": self.project}))
         # Cleaned requires every write to name its run (ADR 0211); raw, which the pipeline seeds, declares nothing.
@@ -160,25 +188,9 @@ class Tenant:
         ok(admin.http.post(f"{CATALOG}/management/v1/namespace/{self.cleaned}/access/grant", json={"user": self.consumer.principal, "relation": "reader"}))
 
     def tear_down(self) -> list[str]:
-        """Drop every table the pipeline made, then the warehouse with its bucket, then the project; what failed."""
-        failed: list[str] = []
-        attempts: list[tuple[str, Callable[[], requests.Response]]] = [
-            (table, lambda t=table: self.pipeline.http.post(f"{CATALOG}/v1/table/{t}/drop", json={}, timeout=60)) for table in self.tables
-        ]
-        attempts.append(
-            (
-                "warehouse",
-                lambda: self.admin.http.delete(
-                    f"{CATALOG}/management/v1/warehouses/{self.project}", params={"cascade": "true", "purge_bucket": "true"}, timeout=120
-                ),
-            )
-        )
-        attempts.append(("project", lambda: self.admin.http.delete(f"{CATALOG}/management/v1/projects/{self.project}", timeout=60)))
-        for what, attempt in attempts:
-            answer = attempt()
-            if answer.status_code != 200:
-                failed.append(f"{what}: {answer.status_code} {answer.text[:200]}")
-        return failed
+        """End the tenant: its warehouse with its bucket and every table in it, then the project (:func:`end_tenant`);
+        what failed."""
+        return end_tenant(self.project)
 
 
 def vended_store(identity: Identity, table_id: list[str]) -> tuple[Any, str, str]:

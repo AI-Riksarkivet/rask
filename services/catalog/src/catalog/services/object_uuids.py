@@ -12,9 +12,17 @@ A door or a walk that acts on a namespace by name is held to the uuid it identif
 
 import logging
 from functools import partial
-from typing import Literal
+from typing import ClassVar, Literal
 
-from lance_namespace import ConcurrentModificationError, DescribeNamespaceRequest, DescribeTableRequest, InternalError, LanceNamespace, NamespaceNotFoundError
+from lance_namespace import (
+    ConcurrentModificationError,
+    DescribeNamespaceRequest,
+    DescribeTableRequest,
+    ErrorCode,
+    LanceNamespace,
+    LanceNamespaceError,
+    NamespaceNotFoundError,
+)
 
 from catalog.core import native
 from lakehouse.database import Database
@@ -27,18 +35,39 @@ from lakehouse.records import table_rows
 log = logging.getLogger(__name__)
 
 
-class UnidentifiedObjectError(InternalError):
+class UnidentifiedObjectError(LanceNamespaceError):
     """A table or namespace that records no uuid, so no grant and no record kept for it can be read (ADR 0173 §6, §8).
 
-    Code 18 at every door that acts on it. A listing leaves such an object out rather than fail for every caller, and a
-    table is detached by the estate admin's deregister ([[LH-534]]). ``location`` is the table's, where its claim is.
+    Raised as one of its two kinds, each answering its own spec code; a caller that treats both alike catches this one. A
+    listing leaves such an object out rather than fail for every caller. ``location`` is the table's, where its claim is.
     """
 
-    def __init__(self, kind: Literal["table", "namespace"], segments: list[str], *, location: str | None = None) -> None:
-        self.kind = kind
+    kind: ClassVar[Literal["table", "namespace"]]
+
+    def __init__(self, segments: list[str], *, location: str | None = None) -> None:
         self.segments = list(segments)
         self.location = location
-        super().__init__(f"{kind} {segments} carries no uuid, so nothing kept for it can be read")
+        super().__init__(f"{self.kind} {segments} carries no uuid, so nothing kept for it can be read")
+
+
+class UnidentifiedTableError(UnidentifiedObjectError):
+    """A table whose location no row holds: the spec's 19 ``InvalidTableState`` (409) at every door that acts on it.
+
+    The state is one the catalog knows and names a way out of, not a fault of the server: a schema revision that removed
+    the catalog's records leaves such a table (ADR 0230 §13), and its deregister by the estate admin ([[LH-534]]) or a
+    cascade of its namespace or warehouse ends it.
+    """
+
+    code = ErrorCode.INVALID_TABLE_STATE
+    kind = "table"
+
+
+class UnidentifiedNamespaceError(UnidentifiedObjectError):
+    """A namespace with no ``rask.uuid``: the spec's 18 ``Internal`` (500). Both create doors stamp the uuid and no door
+    removes it, so such a namespace breaks an invariant the catalog keeps, and nothing in the catalog names a way out."""
+
+    code = ErrorCode.INTERNAL
+    kind = "namespace"
 
 
 def namespace_properties(ns: LanceNamespace, segments: list[str]) -> dict[str, str] | None:
@@ -54,12 +83,12 @@ def recorded_namespace_uuid(properties: dict[str, str], segments: list[str]) -> 
     """The uuid the namespace ``segments`` records in its ``properties``.
 
     Raises:
-        UnidentifiedObjectError: The namespace carries no uuid, which no door leaves.
+        UnidentifiedNamespaceError: The namespace carries no uuid, which no door leaves.
     """
     uuid = uuid_of(properties)
     if uuid is None:
         log.error("namespace_uuid_unrecorded", extra={"namespace": segments})
-        raise UnidentifiedObjectError("namespace", segments)
+        raise UnidentifiedNamespaceError(segments)
     return uuid
 
 
@@ -67,7 +96,7 @@ def resolve_namespace_uuid(ns: LanceNamespace, segments: list[str]) -> str | Non
     """The uuid of the namespace ``segments`` names, or ``None`` when no namespace has that name.
 
     Raises:
-        UnidentifiedObjectError: The namespace carries no uuid, which no door leaves.
+        UnidentifiedNamespaceError: The namespace carries no uuid, which no door leaves.
     """
     properties = namespace_properties(ns, segments)
     return None if properties is None else recorded_namespace_uuid(properties, segments)
@@ -78,7 +107,7 @@ def require_namespace_uuid(ns: LanceNamespace, segments: list[str]) -> str:
 
     Raises:
         NamespaceNotFoundError: No such namespace.
-        UnidentifiedObjectError: The namespace carries no uuid, which no door leaves.
+        UnidentifiedNamespaceError: The namespace carries no uuid, which no door leaves.
     """
     uuid = resolve_namespace_uuid(ns, segments)
     if uuid is None:

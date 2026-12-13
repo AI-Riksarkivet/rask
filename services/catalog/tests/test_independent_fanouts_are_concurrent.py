@@ -114,7 +114,9 @@ def test_the_trash_subtree_describes_every_table_concurrently(tmp_path: Path, mo
             return None
 
         async with opened_catalog_database() as database:
-            await namespace_subtrees.trash_subtree(cast("LanceNamespace", object()), settings, database, cascade=cascade, descendants=descendants, owe=owe)
+            await namespace_subtrees.trash_subtree(
+                cast("LanceNamespace", object()), settings, database, cascade=cascade, descendants=descendants, owe=owe, unidentified=[]
+            )
 
     asyncio.run(_trashed())
 

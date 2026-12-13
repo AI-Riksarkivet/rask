@@ -38,7 +38,7 @@ from catalog.core.namespace import open_resolved_dataset, open_resolved_dataset_
 from catalog.core.version_retention import recorded_branch
 from catalog.services import contracts, hidden_branch_rows, provenance, table_rows
 from catalog.services.hidden_branch_rows import HiddenBranch
-from catalog.services.object_uuids import UnidentifiedObjectError
+from catalog.services.object_uuids import UnidentifiedTableError
 from catalog.services.table_governance import TableGovernance, read_governance
 from lakehouse.database import Database
 from lakehouse.governed import fga_ids
@@ -80,7 +80,7 @@ class ResolvedTable(BaseModel):
 
         Raises:
             TableNotFoundError: The name named no table.
-            UnidentifiedObjectError: No row holds the table's location, which no door leaves.
+            UnidentifiedTableError: No row holds the table's location, which no door leaves.
         """
         return self.require_row().uuid
 
@@ -89,13 +89,13 @@ class ResolvedTable(BaseModel):
 
         Raises:
             TableNotFoundError: The name named no table.
-            UnidentifiedObjectError: No row holds the table's location, which no door leaves.
+            UnidentifiedTableError: No row holds the table's location, which no door leaves.
         """
         if self.location is None:
             raise TableNotFoundError(f"table not found: {self.segments}")
         if self.claim is None:
             log.error("table_uuid_unrecorded", extra={"table": self.segments, "location": self.location})
-            raise UnidentifiedObjectError("table", self.segments, location=self.location)
+            raise UnidentifiedTableError(self.segments, location=self.location)
         return self.claim
 
 
@@ -302,7 +302,7 @@ class DoorTable:
             ConcurrentModificationError: Another writer took the version first.
             TableChangedError: The table changed since the request's resolution.
             TurnWaitRefusedError: Every seat a thread waits in was taken.
-            UnidentifiedObjectError: The table's location carries no claim recording a uuid.
+            UnidentifiedTableError: The table's location carries no claim recording a uuid.
         """
         self.wait_for_turn(recorded_branch(request.branch), mine=turn)
         return self.write_natively("create_table_version", request)
@@ -320,7 +320,7 @@ class DoorTable:
         Raises:
             ConcurrentModificationError: Another writer took the version first.
             TableChangedError: The table changed since the request's resolution.
-            UnidentifiedObjectError: The table's location carries no claim recording a uuid.
+            UnidentifiedTableError: The table's location carries no claim recording a uuid.
         """
         ref = recorded_branch(request.branch)
         token = writer.token if writer is not None else None
@@ -360,7 +360,7 @@ class DoorTable:
 
         Raises:
             TurnWaitRefusedError: Every seat a thread waits in was taken ([[LH-259]]).
-            UnidentifiedObjectError: The table's location carries no claim recording a uuid.
+            UnidentifiedTableError: The table's location carries no claim recording a uuid.
         """
         try:
             self._turns().wait(ref, mine=mine)
@@ -375,7 +375,7 @@ class DoorTable:
         catalog's start builds and ends.
 
         Raises:
-            UnidentifiedObjectError: The table's location carries no claim recording a uuid.
+            UnidentifiedTableError: The table's location carries no claim recording a uuid.
         """
         return await self._turns().wait_in_loop(ref, reads=reads, mine=mine)
 
@@ -384,7 +384,7 @@ class DoorTable:
         stock writer's peers race.
 
         Raises:
-            UnidentifiedObjectError: The table's location carries no claim recording a uuid.
+            UnidentifiedTableError: The table's location carries no claim recording a uuid.
         """
         return await self._turns().wait_doors_in_loop(ref, reads=reads, mine=mine)
 
@@ -395,7 +395,7 @@ class DoorTable:
 
         Raises:
             CommitTurnBusyError: Every round of the take lost to another writer of the turn's record; the block did not run.
-            UnidentifiedObjectError: The table's location carries no claim recording a uuid.
+            UnidentifiedTableError: The table's location carries no claim recording a uuid.
         """
         with self._turns().held(ref) as token:
             yield token
@@ -474,7 +474,7 @@ class DoorTable:
         Raises:
             ConcurrentModificationError: Work that excludes ``work`` holds the history (another kind, or another branch
                 create); the block did not run.
-            UnidentifiedObjectError: The table's location carries no claim recording a uuid.
+            UnidentifiedTableError: The table's location carries no claim recording a uuid.
         """
         history = history_fences.TableHistory(
             control_root=self._claims.control_root, storage_options=self._claims.storage_options, table_uuid=self._resolved.require_uuid()
@@ -491,7 +491,7 @@ class DoorTable:
         version is final: maintenance's sweep reads each file again from then on ([[LH-419]]).
 
         Raises:
-            UnidentifiedObjectError: The table's location carries no claim recording a uuid.
+            UnidentifiedTableError: The table's location carries no claim recording a uuid.
         """
         file_identities.record(self._claims.control_root, self._claims.storage_options, self._resolved.require_uuid(), committed=committed)
 
@@ -502,7 +502,7 @@ class DoorTable:
 
         Raises:
             TableNotFoundError: The name named no table.
-            UnidentifiedObjectError: The table's location carries no claim recording a uuid.
+            UnidentifiedTableError: The table's location carries no claim recording a uuid.
             ServiceUnavailableError: The catalog's database did not answer.
         """
         record = self._database.read_blocking(partial(read_governance, table_uuid=self._resolved.require_uuid())).contract
@@ -513,7 +513,7 @@ class DoorTable:
 
         Raises:
             TableNotFoundError: The name named no table.
-            UnidentifiedObjectError: The table's location carries no claim recording a uuid.
+            UnidentifiedTableError: The table's location carries no claim recording a uuid.
             ServiceUnavailableError: The catalog's database did not answer.
         """
         table_uuid = self._resolved.require_uuid()
@@ -524,7 +524,7 @@ class DoorTable:
         """Delete the record of what the commit of ``transaction_uuid`` added, a commit that did not land ([[LH-564]]).
 
         Raises:
-            UnidentifiedObjectError: The table's location carries no claim recording a uuid.
+            UnidentifiedTableError: The table's location carries no claim recording a uuid.
             OSError: The store refused the delete.
         """
         file_identities.forget(self._claims.control_root, self._claims.storage_options, self._resolved.require_uuid(), transaction_uuid=transaction_uuid)
@@ -540,7 +540,7 @@ class DoorTable:
         so a declaration is at least as old as its entry; an attempt filed again declares again under the same filing.
 
         Raises:
-            UnidentifiedObjectError: The table's location carries no claim recording a uuid.
+            UnidentifiedTableError: The table's location carries no claim recording a uuid.
             ServiceUnavailableError: The database or the store did not answer, and the commit is not made.
         """
         if self._declaration is not None and self._declaration.inputs:
@@ -558,7 +558,7 @@ class DoorTable:
         Whether this call created the record, rather than finding it a retry's.
 
         Raises:
-            UnidentifiedObjectError: The table's location carries no claim recording a uuid.
+            UnidentifiedTableError: The table's location carries no claim recording a uuid.
             commit_records.AuthorRecordedError: The transaction is recorded at the version for another commit.
             ServiceUnavailableError: The store refused, or could not be reached for, the record.
         """
@@ -647,13 +647,13 @@ def uuid_at(database: Database, location: str, segments: list[str]) -> str:
     """The uuid of the table whose row holds ``location``, for the table ``segments`` resolved to there. Blocking.
 
     Raises:
-        UnidentifiedObjectError: No row holds the location.
+        UnidentifiedTableError: No row holds the location.
         ServiceUnavailableError: The catalog's database did not answer.
     """
     held = database.read_blocking(partial(rows.at_path, location=location))
     if held is None:
         log.error("table_uuid_unrecorded", extra={"table": segments, "location": location})
-        raise UnidentifiedObjectError("table", segments, location=location)
+        raise UnidentifiedTableError(segments, location=location)
     return held.uuid
 
 
@@ -732,7 +732,7 @@ def mark(
     Raises:
         TableNotFoundError: The name named no table.
         ConcurrentModificationError: The row changed since the resolution read it, or owes another change.
-        UnidentifiedObjectError: No row holds the table's location.
+        UnidentifiedTableError: No row holds the table's location.
         ServiceUnavailableError: The catalog's database did not answer.
     """
     holder = fga_ids.canonical_object_id(table.segments)
@@ -905,14 +905,14 @@ def take_declared(database: Database, location: str, *, table: str) -> Marked:
     """Owe the first write of the table declared at ``location`` to this request. Blocking.
 
     Raises:
-        UnidentifiedObjectError: No row holds the location, which no declaration leaves.
+        UnidentifiedTableError: No row holds the location, which no declaration leaves.
         ConcurrentModificationError: The table was dropped, or a change of its name is under way.
         ServiceUnavailableError: The catalog's database did not answer.
     """
     held = database.read_blocking(partial(rows.at_path, location=location))
     if held is None:
         log.error("table_uuid_unrecorded", extra={"table": table, "location": location})
-        raise UnidentifiedObjectError("table", table.split(CATALOG_DELIMITER), location=location)
+        raise UnidentifiedTableError(table.split(CATALOG_DELIMITER), location=location)
     by = uuid4().hex
     taken = database.write_blocking(partial(table_rows.take_declared, table_uuid=held.uuid, by=by))
     if taken is None:

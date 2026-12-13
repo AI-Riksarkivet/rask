@@ -17,7 +17,7 @@ from catalog.api.authz.rungs import TRASH_DOORS
 from catalog.api.dependencies import Resolver
 from catalog.core import write_judge
 from catalog.services import object_uuids, table_claims
-from catalog.services.governed_object import GovernedObject
+from catalog.services.governed_object import Descendants, GovernedObject, UnidentifiedTable
 from lakehouse.database import Database
 from lakehouse.governed import fga_ids
 from lakehouse.governed.settings import FgaSettings
@@ -137,7 +137,7 @@ async def identify_namespace(resolver: Resolver, ns: LanceNamespace, segments: l
 
     Raises:
         NamespaceNotFoundError: No such namespace.
-        UnidentifiedObjectError: The namespace carries no uuid, which no door leaves.
+        UnidentifiedNamespaceError: The namespace carries no uuid, which no door leaves.
     """
     uuid = await resolver.namespace_uuid(segments, ns=ns)
     if uuid is None:
@@ -162,15 +162,31 @@ async def standing(ns: LanceNamespace, database: Database, kind: Literal["table"
     return GovernedObject(kind=kind, segments=segments, uuid=await run_in_threadpool(object_uuids.require_namespace_uuid, ns, segments))
 
 
-async def identify_descendants(ns: LanceNamespace, database: Database, descendants: list[tuple[str, list[str]]]) -> list[GovernedObject]:
-    """Every descendant a cascade is about to remove, with its uuid, read while it still stands.
+async def identify_descendants(ns: LanceNamespace, database: Database, descendants: list[tuple[str, list[str]]]) -> Descendants:
+    """Every descendant a cascade is about to remove, read while it still stands: with its uuid, or, for a table no uuid
+    identifies, apart, so the namespace door's cascade and the warehouse's detach it alike.
 
     CONCURRENT (catalog-api-11): one independent read per descendant on the pre-flight of a cascade, so its latency
     does not grow with the subtree. Enumeration order is kept, so a refusal names the FIRST protected descendant.
+
+    Raises:
+        UnidentifiedNamespaceError: A namespace carries no uuid, which no door leaves.
     """
-    return list(
-        await asyncio.gather(*(standing(ns, database, "table" if resource == "table" else "namespace", segments=child) for resource, child in descendants))
+    found = await asyncio.gather(*(_listed(ns, database, resource=resource, segments=child) for resource, child in descendants))
+    return Descendants(
+        identified=[item for item in found if isinstance(item, GovernedObject)],
+        unidentified=[item for item in found if isinstance(item, UnidentifiedTable)],
     )
+
+
+async def _listed(ns: LanceNamespace, database: Database, *, resource: str, segments: list[str]) -> GovernedObject | UnidentifiedTable:
+    """The descendant a cascade listed: with its uuid, or as a table at a location no row holds."""
+    try:
+        return await standing(ns, database, "table" if resource == "table" else "namespace", segments=segments)
+    except object_uuids.UnidentifiedTableError as unidentified:
+        if unidentified.location is None:
+            raise
+        return UnidentifiedTable(segments=segments, location=unidentified.location)
 
 
 # --------------------------------------------------------------------------- #

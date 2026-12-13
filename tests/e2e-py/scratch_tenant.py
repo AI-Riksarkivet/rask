@@ -2,30 +2,32 @@
 
 The estate admin creates a project, a warehouse with its own bucket and a namespace in it, owns what it seeds there,
 and grants the job identity the relations a drill names on that namespace. The job is never an owner. Everything is
-deleted again at the end: the tables first, then the warehouse with its bucket, then the project.
+deleted again at the end: the warehouse with its bucket and every table in it, then the project (`tenants.end`).
 """
 
-import uuid
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 
-import requests
-from byo_scenario import ADMIN_USER, CATALOG, PIPELINE_USER, Identity, ok
+import tenants
+from byo_scenario import ADMIN_USER, CATALOG, PIPELINE_USER, Identity, end_tenant, ok
 
 
 class Tenant:
     """The scratch tenant one run drives, and what it must take down again."""
 
     def __init__(self, purpose: str, grants: Sequence[str]) -> None:
+        """A tenant named for ``purpose``, one of :data:`tenants.INTENTS`."""
         self.admin = Identity.person(ADMIN_USER)
         self.job = Identity.person(PIPELINE_USER)
-        self.project = f"{purpose}-{uuid.uuid4().hex[:8]}"
+        self.project = tenants.stamped(purpose)
         #: The tenant's namespace, in its own warehouse (whose id is the project's), so no other tenant's names meet it.
         self.namespace = f"{self.project}$raw"
         self.grants = tuple(grants)
+        #: Every table the run made in the tenant, all in its warehouse, whose end takes them.
         self.tables: list[str] = []
 
     def create(self) -> None:
         admin = self.admin
+        tenants.record(self.project)
         ok(admin.http.post(f"{CATALOG}/management/v1/projects", json={"id": self.project}))
         ok(admin.http.post(f"{CATALOG}/management/v1/warehouses", json={"id": self.project, "project": self.project}))
         ok(admin.http.post(f"{CATALOG}/v1/namespace/{self.namespace}/create", json={}))
@@ -33,25 +35,9 @@ class Tenant:
             ok(admin.http.post(f"{CATALOG}/management/v1/namespace/{self.namespace}/access/grant", json={"user": self.job.principal, "relation": relation}))
 
     def tear_down(self) -> list[str]:
-        """Drop every table, then the warehouse with its bucket, then the project; what failed."""
-        failed: list[str] = []
-        attempts: list[tuple[str, Callable[[], requests.Response]]] = [
-            (table, lambda t=table: self.admin.http.post(f"{CATALOG}/v1/table/{t}/drop", json={}, timeout=60)) for table in self.tables
-        ]
-        attempts.append(
-            (
-                "warehouse",
-                lambda: self.admin.http.delete(
-                    f"{CATALOG}/management/v1/warehouses/{self.project}", params={"cascade": "true", "purge_bucket": "true"}, timeout=120
-                ),
-            )
-        )
-        attempts.append(("project", lambda: self.admin.http.delete(f"{CATALOG}/management/v1/projects/{self.project}", timeout=60)))
-        for what, attempt in attempts:
-            answer = attempt()
-            if answer.status_code != 200:
-                failed.append(f"{what}: {answer.status_code} {answer.text[:200]}")
-        return failed
+        """End the tenant: its warehouse with its bucket and every table in it, then the project (:func:`end_tenant`);
+        what failed."""
+        return end_tenant(self.project)
 
 
 def provisioned(purpose: str, grants: Sequence[str]) -> Iterator[Tenant]:

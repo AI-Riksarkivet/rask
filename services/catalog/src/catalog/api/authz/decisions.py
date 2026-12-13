@@ -116,7 +116,7 @@ async def require_rung(client: OpenFgaClient, resolver: Resolver, *, user: str, 
     were revoked since is refused.
 
     Raises:
-        UnidentifiedObjectError: A keyed resend's claim captured the name of a table no uuid identified.
+        UnidentifiedTableError: A keyed resend's claim captured the name of a table no uuid identified.
         AnsweredUnderTheKeyError: A keyed resend's claim answered a success, which the request is answered.
     """
     label = rung_label(rung)
@@ -134,7 +134,7 @@ async def require_rung(client: OpenFgaClient, resolver: Resolver, *, user: str, 
         if obj is not None and obj == fga_ids.addressed_object(rung.on.kind, segments):
             # The claim captured the name itself: the first attempt acted on a table no uuid identified, whose door asks
             # the estate admin's verb for it, so the resend is asked that verb too.
-            raise object_uuids.UnidentifiedObjectError("table", segments)
+            raise object_uuids.UnidentifiedTableError(segments)
         if claim is not None and claim.answer is not None and not (await fga_reads.read_tuples(client, obj=claim.object, page_size=1))[0]:
             # The object holds no tuple, so no rung can be asked of it: its grants went with it.
             audit(AuditAction.AUTHZ, AuditOutcome.ALLOW, relation=rung.relation, subject=user, resource=claim.object, reason="answered_under_key")

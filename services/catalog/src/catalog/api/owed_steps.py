@@ -8,7 +8,8 @@ object. Past the lease a request can run for, this tick settles it on what the s
 
 - a **drop** is completed, never undone: its mark was the drop's commit, and its event was owed in the same
   transaction. A table still registered under the uuid is detached, then the mark is confirmed; a destroyed table whose
-  location holds no byte is ended there, since no purge takes a place holding none. A namespace still standing under the uuid is dropped. One still holding only objects whose own drops
+  location holds no byte is ended there, since no purge takes a place holding none. A namespace still standing under the uuid is dropped, each table no
+  uuid identifies in it detached and announced first, as its cascade detaches and announces it after the mark. One still holding only objects whose own drops
   are owed waits for them; one holding anything else (a table created in it while its cascade ran) cannot be dropped
   by anyone, so its drop is withdrawn and announced as an undrop, its tables staying in the trash for theirs;
 - an **undrop** is finished where the object resolves to its uuid again, its row a live object's, and withdrawn where it does
@@ -31,6 +32,7 @@ from fastapi.concurrency import run_in_threadpool
 from lance_namespace import (
     DeregisterTableRequest,
     DropNamespaceRequest,
+    LanceNamespace,
     LanceNamespaceError,
     NamespaceNotEmptyError,
     NamespaceNotFoundError,
@@ -40,13 +42,16 @@ from opentelemetry import metrics
 from pydantic import BaseModel
 
 from catalog.api import name_steps
-from catalog.api.dependencies import Resolver, app_wire, namespace_for_table
+from catalog.api.announcing import get_announcer
+from catalog.api.authz import objects
+from catalog.api.dependencies import Resolver, app_wire, get_fga_client, namespace_for_table
 from catalog.api.ticks import Tick
 from catalog.core import native
 from catalog.core.config import Settings
 from catalog.core.identifiers import parse_identifier
 from catalog.services import namespace_judgements, object_endings, request_lease, trashing, warehouses
-from catalog.services.namespace_subtrees import collect_descendants
+from catalog.services.announcement_intents import unidentified_table_deregistered
+from catalog.services.namespace_subtrees import collect_descendants, detach_unidentified_table
 from catalog.services.object_uuids import UnidentifiedObjectError
 from catalog.services.tables import destroy
 from lakehouse.database import Database
@@ -102,7 +107,7 @@ async def tick(ctx: Tick) -> OwedStepsTick:
         step = {"lance.catalog.step": record.owed_step or ""}
         try:
             try:
-                restored = await _take_the_step(ctx.request, ctx.settings, record, database=database)
+                restored = await _take_the_step(ctx, record, database=database)
             except NamespaceNotEmptyError:
                 settled = await _withdrawn_or_waiting(ctx, database, record)
             else:
@@ -242,25 +247,68 @@ async def _kept_for_the_next_tick(database: Database, record: TrashRecord) -> No
             await trashing.keep_owed(session, record, older_than=LEASE)
 
 
-async def _take_the_step(request: Request, settings: Settings, record: TrashRecord, *, database: Database) -> bool:
+async def _take_the_step(ctx: Tick, record: TrashRecord, *, database: Database) -> bool:
     """Do what the store still lacks of the step ``record`` is owed; whether its object stands under its uuid after it.
 
     Raises:
         NamespaceNotEmptyError: A dropped namespace still holds something, so its drop stays owed.
         PermissionDeniedError: The object's warehouse is deactivated, so nothing of it is read.
     """
-    standing = await _standing_names(request, settings, record, database=database)
+    standing = await _standing_names(ctx.request, ctx.settings, record, database=database)
     if record.owed_step != "drop":
         return bool(standing)
     for segments in standing:
-        ns = await namespace_for_table(request, settings, segments)
+        ns = await namespace_for_table(ctx.request, ctx.settings, segments)
         if record.kind == "table":
             with suppress(TableNotFoundError):
                 await run_in_threadpool(native.call, ns, "deregister_table", DeregisterTableRequest(id=segments))
         else:
+            await _detach_the_unidentified(ctx, ns, database, segments=segments, cascade=record.cascade or record.uuid)
             with suppress(NamespaceNotFoundError):
                 await run_in_threadpool(native.call, ns, "drop_namespace", DropNamespaceRequest(id=segments))
     return False
+
+
+async def _detach_the_unidentified(ctx: Tick, ns: LanceNamespace, database: Database, *, segments: list[str], cascade: str) -> None:
+    """Detach each table no uuid identifies under the namespace ``segments``, whose cascade's drop is owed, and announce
+    each as the estate admin's deregister announces one: its ``table_deregistered``, filed before the detach and sent only
+    where this tick detached it, so a follower sees the name go once, whichever of the door, this tick and the relay
+    tells it.
+
+    Each is filed as the cascade's door filed it, on the namespace the cascade dropped (``cascade``, its uuid) and with
+    the same evidence, so the door's row still standing is this filing's event (`Announcer.announcing`): taken over
+    inside the door's lease, judged and settled past it, and never told a second time by the relay. A table whose name
+    left since the listing is detached by no one here, and its row, never tried, is deleted.
+
+    Its cascade listed them and detaches them after its mark, which owes the namespace's drop, and no row of theirs is owed
+    a step, so a cascade that stopped before them leaves them to this drop, which the backend refuses while they stand. A
+    namespace under it with no uuid, or an object gone since the listing, leaves them to the drop's refusal.
+
+    Raises:
+        ServiceUnavailableError: The store, OpenFGA or the catalog's database did not answer the filing; nothing of the
+            table was changed, and the drop stays owed.
+    """
+    try:
+        listed = await objects.identify_descendants(ns, database, await run_in_threadpool(collect_descendants, ns, segments))
+    except UnidentifiedObjectError, NamespaceNotFoundError, TableNotFoundError:
+        return
+    if not listed.unidentified:
+        return
+    # A door's announcer, for a change no caller asked for: the tick's scope carries no originator and no bearer.
+    announcer = await get_announcer(
+        ctx.request,
+        settings=ctx.settings,
+        client=await get_fga_client(ctx.request),
+        database=database,
+        resolver=Resolver(ctx.request, ctx.settings),
+        control=ctx.control,
+    )
+    target = fga_ids.object_of("namespace", cascade)
+    for table in listed.unidentified:
+        detached = unidentified_table_deregistered(table.segments, location=table.location, actor=None)
+        async with announcer.announcing(door="drop_namespace", target=target, announcements=[detached]) as filing, filing.changing():
+            if await detach_unidentified_table(ns, ctx.settings, database, table=table, forget_base_record=False):
+                await filing.send(detached)
 
 
 async def _standing_names(request: Request, settings: Settings, record: TrashRecord, *, database: Database) -> list[list[str]]:

@@ -29,6 +29,11 @@ class _UnfiledFiling:
     def of(self, announcement: Announcement) -> Announcement:
         return announcement
 
+    @asynccontextmanager
+    async def changing(self) -> AsyncGenerator[None]:
+        """Around the door's change: with no row filed, a refusal has nothing to withdraw."""
+        yield
+
     async def send(self, announcement: Announcement) -> None:
         if isinstance(announcement.message, ControlMessage):
             await self._control.emit(announcement.message.event)

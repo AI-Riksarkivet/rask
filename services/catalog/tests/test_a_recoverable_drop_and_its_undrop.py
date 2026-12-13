@@ -17,6 +17,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 import pytest
 from lance_namespace import (
+    ConcurrentModificationError,
     CreateNamespaceResponse,
     DeregisterTableResponse,
     DescribeNamespaceResponse,
@@ -236,8 +237,11 @@ class _CascadableNamespace(_TrashableNamespace):
     children inside one `drop_namespace(cascade)`, the recoverable one must never issue it.
     """
 
+    #: Tables listed in ``bronze`` whose location no row holds, so no uuid identifies them.
+    unidentified: tuple[str, ...] = ()
+
     def list_tables(self, request: Any) -> Any:
-        tables = {("bronze",): ["pages"], ("bronze", "inner"): ["t2"]}.get(tuple(request.id), [])
+        tables = {("bronze",): ["pages", *self.unidentified], ("bronze", "inner"): ["t2"]}.get(tuple(request.id), [])
         return ListTablesResponse(tables=tables)
 
     def list_namespaces(self, request: Any) -> Any:
@@ -287,9 +291,11 @@ def test_a_recoverable_cascade_detaches_the_subtree_and_files_a_record_per_child
     """#96's whole content. A trash record pointing at bytes the native cascade deleted would be a
     lie, so with a grace period the cascade must never issue the destructive native call: tables are
     DEREGISTERED (bytes stay), namespaces emptied then dropped plainly, and every destroyed object —
-    both tables, both namespaces — has a trash record undrop can act on."""
+    both tables, both namespaces — has a trash record undrop can act on. A table no row identifies (ADR 0230 §13) has no
+    row to mark: it is detached after the mark, as the estate admin's deregister detaches one, and kept by no record."""
     settings = _settings(tmp_path, grace_days=7)
     ns: Any = _CascadableNamespace()
+    ns.unidentified = ("ghost",)
     _drop_namespace_cascade(settings, ns, catalog_database.url)
 
     assert not any(c.endswith(":cascade") for c in ns.calls), "the destructive native cascade ran despite a grace period"
@@ -300,6 +306,7 @@ def test_a_recoverable_cascade_detaches_the_subtree_and_files_a_record_per_child
     drops = [c for c in ns.calls if c.startswith("drop_namespace:")]
     assert drops == ["drop_namespace:bronze$inner:restrict", "drop_namespace:bronze:restrict"]
     assert ns.calls.index("deregister_table:bronze$inner$t2") < ns.calls.index(drops[0])
+    assert ns.calls.index("deregister_table:bronze$pages") < ns.calls.index("deregister_table:bronze$ghost") < ns.calls.index(drops[0])
 
     filed = {(row["kind"], row["dropped_as"]): row for row in seeding.trashed(catalog_database.url)}
     assert sorted(filed) == [("namespace", "bronze"), ("namespace", "bronze$inner"), ("table", "bronze$inner$t2"), ("table", "bronze$pages")]
@@ -308,6 +315,22 @@ def test_a_recoverable_cascade_detaches_the_subtree_and_files_a_record_per_child
     assert {key: (str(row["object_uuid"]), str(row["cascade"]), row["owed_step"]) for key, row in filed.items()} == {
         (kind, name): (_uuid(name), _uuid("bronze"), None) for kind, name in filed
     }
+
+
+def test_a_recoverable_cascade_its_mark_refuses_detaches_nothing(tmp_path: Any, catalog_database: PostgresDatabase) -> None:
+    """The mark is the cascade's whole judgement, so a cascade it refuses changes nothing: a table no row identifies is
+    detached only once the subtree is marked. Here a listed table's row owes a step another request holds."""
+    settings = _settings(tmp_path, grace_days=7)
+    ns: Any = _CascadableNamespace()
+    ns.unidentified = ("ghost",)
+    _stand(catalog_database.url, "bronze$pages", "bronze$inner$t2")
+    seeding.owe_table_step(catalog_database.url, _uuid("bronze$pages"), step="rename", by=uuid4().hex)
+
+    with pytest.raises(ConcurrentModificationError):
+        _drop_namespace_cascade(settings, ns, catalog_database.url)
+
+    assert [call for call in ns.calls if call.startswith(("deregister_table:", "drop_namespace:"))] == []
+    assert seeding.trashed(catalog_database.url) == []
 
 
 def test_a_purging_cascade_removes_bottom_up_and_a_table_holding_no_data_leaves_no_trash_record(tmp_path: Any, catalog_database: PostgresDatabase) -> None:

@@ -73,7 +73,9 @@ from catalog.services.announcement_intents import (
     NamespaceResolves,
     TrashedUnder,
     Unregistered,
+    unidentified_table_deregistered,
 )
+from catalog.services.governed_object import Descendants, UnidentifiedTable
 from catalog.services.registries import ProtectionChange
 from catalog.services.tables import registering
 from lakehouse.database import Database
@@ -572,7 +574,10 @@ async def _drop(
         door="drop_namespace", target=identified.dropped.fga_object(), announcements=[*plan.dropped_tables.values(), plan.dropped_namespace]
     ) as filing:
         if plan.recoverable:
-            removal = await _trash_the_cascade(ns, plan, settings=context.settings, database=database, filing=filing)
+            # A refusal before the mark withdraws what the cascade filed, so no relay tells a table it never detached
+            # once another door detaches it; past the mark the cascade answers only refusals the catalog completes.
+            async with filing.changing():
+                removal = await _trash_the_cascade(ns, plan, settings=context.settings, database=database, filing=filing)
             await converge.remember(200, removal.response)
             return removal.response
         if target.cascade:
@@ -616,6 +621,8 @@ class _IdentifiedDrop(BaseModel):
     target: _DropTarget
     dropped: objects.GovernedObject
     descendants: list[objects.GovernedObject]
+    #: The tables listed under it that no uuid identifies: a cascade detaches each, with nothing of its own to end or keep.
+    unidentified: list[UnidentifiedTable]
 
 
 class _DropPlan(BaseModel):
@@ -652,7 +659,7 @@ async def _identify_the_drop(
             raise
         return await _skipped(converge)
     await hierarchy.require_namespace_unprotected(database, dropped, force=target.force)
-    descendants: list[objects.GovernedObject] = []
+    listed = Descendants(identified=[], unidentified=[])
     # Enumerated whenever a CASCADE is asked for — not only when FGA is on, as it used to be. A cascade
     # destroys children INSIDE the single native call, so they never re-enter this door: without this
     # list, a protected table under a cascade-dropped namespace died silently while the docstring
@@ -666,7 +673,7 @@ async def _identify_the_drop(
         # retrying. Narrow on purpose: this covers the NAMED namespace being absent, never a descendant
         # vanishing mid-destroy, which is a real error and must not read as a skip.
         try:
-            descendants = await objects.identify_descendants(ns, database, await run_in_threadpool(namespace_subtrees.collect_descendants, ns, target.segments))
+            listed = await objects.identify_descendants(ns, database, await run_in_threadpool(namespace_subtrees.collect_descendants, ns, target.segments))
         except NamespaceNotFoundError:
             if target.drop_mode is not DropMode.SKIP:
                 raise
@@ -675,15 +682,15 @@ async def _identify_the_drop(
         # the refusal NAMES the protected descendant — "something in here is protected" is not an
         # answer anyone can act on. `force` turns this lock, and since a descendant's protection is its own owner's, the
         # caller turning it holds the warehouse owner's verb for it.
-        await hierarchy.require_descendants_unprotected(database, descendants, force=target.force)
+        await hierarchy.require_descendants_unprotected(database, listed.identified, force=target.force)
         canonical = fga_ids.canonical_object_id(target.segments)
-        if target.force and await hierarchy.protected_descendants(database, descendants):
+        if target.force and await hierarchy.protected_descendants(database, listed.identified):
             await door_gates.require_relation(context, relation=OVERRIDE_DESCENDANT_PROTECTION_RELATION, obj=dropped.fga_object(), label=canonical)
         if target.purge and await trash_doors.drop_grace_days(database, context.settings, target.segments) > 0:
             await door_gates.require_relation(context, relation=SKIP_RECOVERY_WINDOW_RELATION, obj=dropped.fga_object(), label=canonical)
     # The backend drops by name, so the name is asked once more, as late as the drop allows, to hold that namespace.
     await hierarchy.require_namespace_as_identified(ns, dropped)
-    return _IdentifiedDrop(target=target, dropped=dropped, descendants=descendants)
+    return _IdentifiedDrop(target=target, dropped=dropped, descendants=listed.identified, unidentified=listed.unidentified)
 
 
 async def _skipped(converge: idem.Converge) -> DropNamespaceResponse:
@@ -738,6 +745,10 @@ async def _plan_the_drop(
         for item in drop.descendants
         if item.kind == "table"
     }
+    # A table no uuid identifies is announced as the estate admin's deregister announces one, by name on the control lane,
+    # whether the cascade is recoverable or not: no trash keeps it.
+    for table in drop.unidentified:
+        dropped_tables[tuple(table.segments)] = unidentified_table_deregistered(table.segments, location=table.location, actor=actor_of(token))
     planned = CatalogControlEvent(
         action="namespace_dropped",
         object_type="namespace",
@@ -778,13 +789,20 @@ async def _trash_the_cascade(ns: LanceNamespace, plan: _DropPlan, *, settings: S
     The cascade's `namespace_dropped` is owed in the transaction that marks the subtree dropped (ADR 0230 §7) and sent
     once the subtree is detached, after a `drop_table` marker per table, as the table door sends one: a follower of the
     feed learns a table is gone only from these ([[LH-144]]), and the undrop sends a `register_table` marker per table.
-    A protection the mark overrode stays armed, so an undrop restores the subtree as protected as it was.
+    A protection the mark overrode stays armed, so an undrop restores the subtree as protected as it was. A table no uuid
+    identifies is detached, kept by no trash, and announced by its `table_deregistered`.
     """
-    detached, owed = await namespace_subtrees.trash_subtree(
-        ns, settings, database, cascade=plan.cascade, descendants=plan.drop.descendants, owe=partial(filing.owe, announcement=plan.dropped_namespace)
+    detached, unidentified, owed = await namespace_subtrees.trash_subtree(
+        ns,
+        settings,
+        database,
+        cascade=plan.cascade,
+        descendants=plan.drop.descendants,
+        owe=partial(filing.owe, announcement=plan.dropped_namespace),
+        unidentified=plan.drop.unidentified,
     )
-    for item in detached:
-        await filing.send(plan.dropped_tables[tuple(item.segments)])
+    for segments in [*(item.segments for item in detached), *(table.segments for table in unidentified)]:
+        await filing.send(plan.dropped_tables[tuple(segments)])
     await filing.sent(owed)
     # Long running, as the spec reads a `transaction_id`: the subtree's bytes are deleted later, by the purge, and
     # each table's deletion is tracked through DescribeTransaction as `<table id>$<its uuid>`, as at the table door.
@@ -801,7 +819,9 @@ async def _destroy_announcing_each_table(  # noqa: PLR0913 — the cascade's col
     the cascade works, however many tables it removes: nothing marks a destroying cascade's namespace dropped before
     its own drop, so without it a create past the fence's lease would stand on in a namespace the cascade then drops."""
     removed_tables: set[tuple[str, ...]] = set()
-    async for table in namespace_subtrees.destroy_subtree(ns, settings, database, cascade=plan.cascade, descendants=plan.drop.descendants):
+    async for table in namespace_subtrees.destroy_subtree(
+        ns, settings, database, cascade=plan.cascade, descendants=plan.drop.descendants, unidentified=plan.drop.unidentified
+    ):
         removed_tables.add(tuple(table))
         await filing.send(plan.dropped_tables[tuple(table)])
         await cascade_fences.renew(database, by=fence, segments=plan.cascade.segments)

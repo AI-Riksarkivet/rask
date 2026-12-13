@@ -34,6 +34,7 @@ import lance_namespace as ln
 import pyarrow as pa
 import pyarrow.fs as pafs
 import pytest
+import tenants
 from byo_scenario import CATALOG, DEX, Identity, ok
 from lance_namespace import ErrorCode
 from pydantic import BaseModel, ConfigDict
@@ -96,15 +97,18 @@ def tenant() -> Iterator[Tenant]:
 
 @pytest.fixture(scope="module")
 def second_warehouse(tenant: Tenant) -> Iterator[str]:
-    """A second warehouse of the scratch project, on a bucket of its own; deleted with its bucket at the end."""
-    warehouse = f"{tenant.project}-b"
-    answer = ok(tenant.admin.http.post(f"{CATALOG}/management/v1/warehouses", json={"id": warehouse, "project": tenant.project}, timeout=30))
-    assert answer["root_uri"] == f"s3://{warehouse}", f"a second warehouse was not given a bucket of its own: {answer}"
+    """A second warehouse of the scratch project, on a bucket of its own; deleted with its bucket at the end, and named and
+    recorded as every tenant a suite makes is, so a session that stops first leaves it to the finaliser or a sweep."""
+    warehouse = tenants.stamped("whiso")
+    tenants.record(warehouse, kind="warehouse")
     try:
+        answer = ok(tenant.admin.http.post(f"{CATALOG}/management/v1/warehouses", json={"id": warehouse, "project": tenant.project}, timeout=30))
+        assert answer["root_uri"] == f"s3://{warehouse}", f"a second warehouse was not given a bucket of its own: {answer}"
         yield warehouse
     finally:
-        params = {"cascade": "true", "purge_bucket": "true"}
+        params = {"cascade": "true", "purge_bucket": "true", "force": "true"}
         ok(tenant.admin.http.delete(f"{CATALOG}/management/v1/warehouses/{warehouse}", params=params, timeout=120))
+        tenants.forget(warehouse)
 
 
 @pytest.fixture(scope="module")

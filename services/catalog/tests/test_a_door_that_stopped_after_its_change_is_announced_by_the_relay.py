@@ -18,7 +18,7 @@ stand-in (`tests.bus_double`) and the relay ticked on the app's own loop, as its
 import contextlib
 import logging
 import shutil
-from collections.abc import Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
@@ -29,7 +29,7 @@ import psycopg
 import pyarrow as pa
 import pytest
 from announcement_filings import age_filings
-from lance_namespace import NamespaceNotEmptyError, RegisterTableRequest, connect
+from lance_namespace import DeregisterTableRequest, NamespaceNotEmptyError, RegisterTableRequest, connect
 from pydantic import BaseModel
 from sqlalchemy import exc as sa_exc
 
@@ -1197,9 +1197,20 @@ def test_a_drop_cut_after_its_mark_commits_is_completed_by_the_catalog(
     assert estate.relay().judged == 0
 
 
-async def _refused_as_not_empty(_request: object, _settings: object, _record: object, *, database: object) -> bool:  # noqa: ARG001 — _take_the_step's own signature
+async def _refused_as_not_empty(_ctx: object, _record: object, *, database: object) -> bool:  # noqa: ARG001 — _take_the_step's own signature
     """The backend's refusal of a namespace's drop, as the tick meets it while the namespace still held a table."""
     raise NamespaceNotEmptyError("the namespace holds a table")
+
+
+def _gone_before_its_turn(detach: Callable[..., Awaitable[bool]]) -> Callable[..., Awaitable[bool]]:
+    """``detach``, with the table's name removed from ``__manifest`` by another hand first, as a request landing between
+    the tick's listing and its detach removes it."""
+
+    async def detached_by_another(ns: Any, *args: Any, table: Any, **kwargs: Any) -> bool:  # noqa: ANN401 — detach_unidentified_table's own
+        connect("dir", {"root": get_settings().root}).deregister_table(DeregisterTableRequest(id=table.segments))
+        return await detach(ns, *args, table=table, **kwargs)
+
+    return detached_by_another
 
 
 class _Owed(BaseModel):
@@ -1216,6 +1227,10 @@ class _Owed(BaseModel):
     marker: bool = False
     #: Whether the table the tick lists in the namespace is gone by the time the tick resolves it.
     listed_went: bool = False
+    #: Whether the namespace also holds `ghost`, a table ``__manifest`` lists whose row is gone, so no uuid identifies it,
+    #: and whether its name goes by another hand between the tick's listing and its detach.
+    unidentified: bool = False
+    ghost_went: bool = False
     #: The row's owed step after the tick (``None`` with ``row_ended`` for a row the tick deleted), whether the
     #: namespace still stands, and each control event the tick announced.
     left_owed: str | None = None
@@ -1232,6 +1247,14 @@ class _Owed(BaseModel):
         pytest.param(_Owed(residue=True, marker=True, row_ended=True), id="a-destroyed-table-whose-place-holds-only-its-marker-is-ended"),
         pytest.param(_Owed(residue=True), id="a-destroyed-table-whose-place-is-empty-is-left-for-the-purge"),
         pytest.param(_Owed(kind="namespace", holds_a_table=False, namespace_stands=False), id="a-namespaces-drop-is-completed"),
+        pytest.param(
+            _Owed(kind="namespace", holds_a_table=False, unidentified=True, namespace_stands=False, told=["table_deregistered"]),
+            id="a-namespaces-drop-detaches-and-announces-a-table-no-uuid-identifies",
+        ),
+        pytest.param(
+            _Owed(kind="namespace", holds_a_table=False, unidentified=True, ghost_went=True, namespace_stands=False),
+            id="a-namespaces-drop-announces-no-table-whose-name-went-before-its-detach",
+        ),
         pytest.param(_Owed(kind="namespace", table_owed_a_drop=True, left_owed="drop"), id="a-namespace-holding-only-what-is-owed-a-drop-waits"),
         pytest.param(_Owed(kind="namespace", holds_a_table=False, listed_went=True, left_owed="drop"), id="a-namespace-whose-listed-table-went-since-waits"),
         pytest.param(_Owed(kind="namespace", row_ended=True, told=["namespace_undropped"]), id="a-namespace-holding-a-table-no-drop-marked-is-put-back"),
@@ -1243,9 +1266,10 @@ def test_the_catalog_settles_each_step_a_stopped_request_left_owed(
     """Past the lease a claimed step is the catalog's. An undrop whose table resolves nowhere and a release are
     withdrawn, their object left in the trash as it was. A destroyed table whose place holds no byte is ended, since no
     purge takes a place holding only a declaration's marker, and one whose place the destroy emptied stays for the
-    purge. A namespace's drop is completed once the namespace is empty, and waits while all it holds is owed a drop of
-    its own or went since it was listed. It is withdrawn and announced as an undrop where a table no drop marked stands
-    in it, which the backend would refuse the drop for for good."""
+    purge. A namespace's drop is completed once the namespace is empty, a table no uuid identifies detached and announced
+    by name first, and waits while all it holds is owed a drop of its own or went since it was listed. It is withdrawn
+    and announced as an undrop where a table no drop marked stands in it, which the backend would refuse the drop for
+    for good."""
     catalog = estate.catalog
     _created(catalog)
     headers = catalog.bearer(ADMIN)
@@ -1258,6 +1282,11 @@ def test_the_catalog_settles_each_step_a_stopped_request_left_owed(
             assert catalog.client.post("/v1/table/lance_catalog$db$t/drop", params={"purge": "true"}, headers=headers).status_code == 200
     if owed.table_owed_a_drop:
         seeding.put_trash(estate.database.url, table, name="lance_catalog$db$t", owed_step="drop", owed_by="a-running-request", owed_since=now, **week)
+    if owed.unidentified:
+        made = catalog.client.post("/v1/table/lance_catalog$db$ghost/create", content=ROWS, headers={**headers, "Content-Type": ARROW_STREAM_MEDIA_TYPE})
+        assert made.status_code == 200, made.text
+        ghost = catalog.client.post("/v1/table/lance_catalog$db$ghost/describe", json={}, headers=headers).json()["properties"][UUID_PROPERTY]
+        seeding.end_trash(estate.database.url, ghost)
     if owed.kind == "namespace":
         subject, name, location = namespace, "lance_catalog$db", None
     else:
@@ -1268,6 +1297,8 @@ def test_the_catalog_settles_each_step_a_stopped_request_left_owed(
     if owed.listed_went:
         monkeypatch.setattr(owed_steps, "collect_descendants", lambda ns, segments: [("table", ["lance_catalog", "db", "t"])])
         monkeypatch.setattr(owed_steps, "_take_the_step", _refused_as_not_empty)
+    if owed.ghost_went:
+        monkeypatch.setattr(owed_steps, "detach_unidentified_table", _gone_before_its_turn(owed_steps.detach_unidentified_table))
     stopped: dict[str, Any] = {"owed_step": owed.step, "owed_by": "a-request-that-stopped", "owed_since": now - timedelta(hours=1)}
     seeding.put_trash(estate.database.url, subject, name=name, kind=owed.kind, location=location, residue=owed.residue, **week, **stopped)
     estate.bus.sent.clear()
@@ -1279,6 +1310,137 @@ def test_the_catalog_settles_each_step_a_stopped_request_left_owed(
     assert settled.failed == 0
     assert (row is None, row and row["owed_step"], stands) == (owed.row_ended, None if owed.row_ended else owed.left_owed, owed.namespace_stands)
     assert [action for action, _, _ in estate.told()] == owed.told
+    if owed.unidentified:
+        detached = [event["object_name"] for action, _, event in estate.told() if action == "table_deregistered"]
+        gone = catalog.client.post("/v1/table/lance_catalog$db$ghost/describe", json={}, headers=headers).status_code
+        assert (detached, gone, estate.filed()) == ([] if owed.ghost_went else ["lance_catalog$db$ghost"], 404, [])
+
+
+def _stopped_at_the_detach(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The door's process ends at its first detach of a table by name, once what precedes it committed."""
+    from catalog.core import native
+
+    removal = native.call
+
+    def stopped(ns: Any, op: str, request: object) -> object:  # noqa: ANN401 — a LanceNamespace
+        if op == "deregister_table":
+            raise _Stopped
+        return removal(ns, op, request)
+
+    monkeypatch.setattr(native, "call", stopped)
+
+
+@pytest.mark.parametrize(
+    ("cut", "relay_first", "status", "filed", "told"),
+    [
+        pytest.param("after-its-mark", False, 500, 1, 1, id="cut-after-its-mark-the-catalog-detaching-first"),
+        pytest.param("after-its-mark", True, 500, 1, 1, id="cut-after-its-mark-the-relay-judging-first"),
+        pytest.param("at-its-mark", False, 409, 0, 0, id="refused-at-its-mark"),
+    ],
+)
+def test_a_cascade_tells_a_table_no_uuid_identifies_once_whoever_detaches_it(  # noqa: PLR0913 — the fixtures and the case
+    kept_by_the_trash: None, estate: _Estate, monkeypatch: pytest.MonkeyPatch, cut: str, relay_first: bool, status: int, filed: int, told: int
+) -> None:
+    """A recoverable cascade files the ``table_deregistered`` of each table no uuid identifies before its mark, and
+    detaches those tables after it. One whose process ended after the mark leaves the detach to the catalog, which files
+    the event as the door did, so the door's row is that event: told once, whichever of the catalog's timer and the
+    relay comes first. One refused at its mark detached nothing and withdraws what it filed, so no later detach of the
+    table by another door is told a second time in its name."""
+    catalog = estate.catalog
+    headers = catalog.bearer(ADMIN)
+    _created(catalog)
+    made = catalog.client.post("/v1/table/lance_catalog$db$ghost/create", content=ROWS, headers={**headers, "Content-Type": ARROW_STREAM_MEDIA_TYPE})
+    assert made.status_code == 200, made.text
+    uuids = {
+        name: catalog.client.post(f"/v1/table/lance_catalog$db${name}/describe", json={}, headers=headers).json()["properties"][UUID_PROPERTY]
+        for name in ("t", "ghost")
+    }
+    namespace = catalog.client.post("/v1/namespace/lance_catalog$db/describe", json={}, headers=headers).json()["properties"][UUID_PROPERTY]
+    seeding.end_trash(estate.database.url, uuids["ghost"])
+    estate.bus.sent.clear()
+
+    with monkeypatch.context() as during:
+        if cut == "at-its-mark":
+            seeding.owe_table_step(estate.database.url, uuids["t"], step="rename", by=uuid4().hex)
+        else:
+            _stopped_at_the_detach(during)
+        answered = catalog.client.post("/v1/namespace/lance_catalog$db/drop", json=_CASCADE, headers=headers).status_code
+    ghost = ["lance_catalog", "db", "ghost"]
+    left = [row for _, _, row in estate.filed() if row["evidence"].get("segments") == ghost]
+    estate.age()
+    if cut == "after-its-mark":
+        for uuid in (namespace, uuids["t"]):
+            seeding.age_trash(estate.database.url, uuid, by=timedelta(hours=1))
+    if relay_first:
+        estate.relay()
+    estate.settle_owed_steps()
+    estate.relay()
+
+    deregistered = [event["object_name"] for action, _, event in estate.told() if action == "table_deregistered"]
+    assert (answered, len(left), deregistered) == (status, filed, ["lance_catalog$db$ghost"] * told)
+
+
+def test_a_cascade_refused_after_its_mark_leaves_its_drop_to_the_catalog_and_tells_what_it_marked(
+    kept_by_the_trash: None, estate: _Estate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The mark is a recoverable cascade's drop. A table no uuid identifies whose name another table took between the
+    listing and its detach refuses the cascade after the mark: answered 409 as a drop the catalog completes, so what the
+    cascade filed stands, and the tables the mark dropped are told by the relay."""
+    from catalog.services import namespace_subtrees
+
+    catalog = estate.catalog
+    headers = catalog.bearer(ADMIN)
+    _created(catalog)
+    made = catalog.client.post("/v1/table/lance_catalog$db$ghost/create", content=ROWS, headers={**headers, "Content-Type": ARROW_STREAM_MEDIA_TYPE})
+    assert made.status_code == 200, made.text
+    ghost = catalog.client.post("/v1/table/lance_catalog$db$ghost/describe", json={}, headers=headers).json()["properties"][UUID_PROPERTY]
+    table = catalog.client.post("/v1/table/lance_catalog$db$t/describe", json={}, headers=headers).json()["properties"][UUID_PROPERTY]
+    seeding.end_trash(estate.database.url, ghost)
+    detach = namespace_subtrees.detach_unidentified_table
+
+    async def taken_before_its_turn(ns: Any, *args: Any, table: Any, **kwargs: Any) -> bool:  # noqa: ANN401 — detach_unidentified_table's own
+        backend = connect("dir", {"root": get_settings().root})
+        backend.deregister_table(DeregisterTableRequest(id=table.segments))
+        backend.register_table(RegisterTableRequest(id=table.segments, location="elsewhere"))
+        return await detach(ns, *args, table=table, **kwargs)
+
+    monkeypatch.setattr(namespace_subtrees, "detach_unidentified_table", taken_before_its_turn)
+    estate.bus.sent.clear()
+
+    answered = catalog.client.post("/v1/namespace/lance_catalog$db/drop", json=_CASCADE, headers=headers)
+    marked = seeding.read_trash(estate.database.url, table)
+    estate.age()
+    estate.relay()
+
+    dropped = [name for operation, name, _, _ in estate.markers() if operation == "drop_table"]
+    assert (answered.status_code, answered.json()["code"], marked and marked["owed_step"]) == (409, 14, "drop"), answered.text
+    assert dropped == ["lance_catalog$db$t"]
+
+
+def test_a_deregister_stopped_after_its_hold_is_told_once_the_catalog_completes_it(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The estate admin's deregister of a table no uuid identifies holds its location on a row owing the step before it
+    detaches the name. Its process ending between the two leaves the detach to the catalog, so the relay judging the
+    door's filing first leaves it standing, and tells the table once the catalog has detached it."""
+    from catalog.services.request_lease import LEASE
+
+    catalog = estate.catalog
+    _unidentified(catalog)
+    estate.bus.sent.clear()
+    with monkeypatch.context() as during:
+        _stopped_at_the_detach(during)
+        answered = catalog.client.post("/v1/table/lance_catalog$db$lost/deregister", json={}, headers=catalog.bearer(ADMIN)).status_code
+    with psycopg.connect(estate.database.url, autocommit=True) as superuser:
+        held = [str(uuid) for (uuid,) in superuser.execute("SELECT object_uuid FROM rask.governed_objects WHERE owed_step = 'deregister'").fetchall()]
+    estate.age()
+    for uuid in held:
+        seeding.age_table_step(estate.database.url, uuid, by=2 * LEASE)
+
+    first = estate.relay()
+    settled = estate.settle_owed_steps()
+    estate.relay()
+
+    deregistered = [event["object_name"] for action, _, event in estate.told() if action == "table_deregistered"]
+    assert (answered, len(held), first.sent, settled.failed, deregistered) == (500, 1, 0, 0, ["lance_catalog$db$lost"])
 
 
 @pytest.mark.parametrize("door", ["table", "namespace"])

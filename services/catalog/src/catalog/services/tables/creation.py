@@ -36,7 +36,7 @@ from catalog.core.namespace import disarm_commit_path_cleanup
 from catalog.core.provenance_stamp import declare_dataset_id
 from catalog.core.table_objects import RESERVED_MARKER, dataset_fs, delete_table_object, holds_a_version
 from catalog.services import commit_authors, committed_files, contracts, table_bases, table_claims, table_rows
-from catalog.services.object_uuids import UnidentifiedObjectError
+from catalog.services.object_uuids import UnidentifiedTableError
 from lakehouse.database import Database
 from lakehouse.lancekit.base_refs import decoded_path
 from lakehouse.lancekit.features import CREATE_FILE_VERSION, CREATE_FORMAT, manifest_base_path_refs
@@ -661,7 +661,7 @@ def _uuid_held_at(claims: table_claims.TableClaims | None, location: str, *, ove
     row records; ``None`` for a caller outside governance.
 
     Raises:
-        UnidentifiedObjectError: No row holds the location, which no door leaves.
+        UnidentifiedTableError: No row holds the location, which no door leaves.
     """
     if overwriting is not None:
         return overwriting.resolved.require_uuid()
@@ -669,7 +669,7 @@ def _uuid_held_at(claims: table_claims.TableClaims | None, location: str, *, ove
         return None
     held = claims.database.read_blocking(partial(lakehouse_rows.at_path, location=location))
     if held is None:
-        raise UnidentifiedObjectError("table", table.split(CATALOG_DELIMITER), location=location)
+        raise UnidentifiedTableError(table.split(CATALOG_DELIMITER), location=location)
     return held.uuid
 
 

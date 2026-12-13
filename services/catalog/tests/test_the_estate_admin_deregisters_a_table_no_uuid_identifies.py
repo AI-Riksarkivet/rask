@@ -1,8 +1,8 @@
 """[[LH-534]] A table no uuid identifies is the estate admin's to deregister, through the spec's own door.
 
 A table's grants are held by the uuid its location's claim records (ADR 0173 §8), so a ``__manifest`` row at a location
-no claim names holds none, and every door that resolves its name answers 500 code 18. Measured live on 2026-10-24 (helm
-rev 10): ``lh528-85958d7b-bronze$moved``, a row at ``held``, where neither bytes nor a claim lie. Its deregister asks the
+no claim names holds none, and every door that resolves its name answers 409 code 19. Such a row was measured live on
+2026-10-24 (helm rev 10): ``lh528-85958d7b-bronze$moved``, a row at ``held``, where neither bytes nor a claim lie. Its deregister asks the
 estate admin's verb for it, ``can_deregister_unidentified_table`` on the estate root, in place of ``can_deregister``, which no tuple can hold
 for it, and refuses anyone else as it refuses a name that holds nothing. A deregister deletes no byte.
 
@@ -31,10 +31,17 @@ def test_only_the_estate_admin_deregisters_a_table_no_uuid_identifies(
     connect("dir", {"root": str(tmp_path)}).register_table(RegisterTableRequest(id=["lance_catalog", "db", "lost"], location="held"))
     catalog.store.write((catalog.person("root"), "owner", "estate:rask"))
 
+    unidentified = catalog.client.post("/v1/table/lance_catalog$db$lost/describe", headers=catalog.bearer("root"), json={})
     refused = catalog.client.post("/v1/table/lance_catalog$db$lost/deregister", headers=catalog.bearer("alice"), json={})
     removed = catalog.client.post("/v1/table/lance_catalog$db$lost/deregister", headers=catalog.bearer("root"), json={})
     described = catalog.client.post("/v1/table/lance_catalog$db$lost/describe", headers=catalog.bearer("alice"), json={})
 
+    # Any other door answers the table's state, a known one with a way out, not a fault of the server.
+    assert (unidentified.status_code, unidentified.json().get("code"), unidentified.json().get("type", "").rsplit("/", 1)[-1]) == (
+        409,
+        19,
+        "unidentifiedtableerror",
+    )
     assert (refused.status_code, refused.json().get("detail"), removed.status_code, described.status_code) == (
         403,
         "can_deregister required on table:lance_catalog$db$lost",

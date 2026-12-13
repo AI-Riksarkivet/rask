@@ -77,7 +77,7 @@ from catalog.schemas import (
 )
 from catalog.services import declaration, delete_runs, granted_creates, namespace_subtrees, storage_probe, trash_doors, warehouse_removal, warehouses
 from catalog.services import projects as project_registry
-from catalog.services.announcement_intents import Announcement, ControlMessage, Unregistered, WarehouseEnded
+from catalog.services.announcement_intents import Announcement, ControlMessage, Unregistered, WarehouseEnded, unidentified_table_deregistered
 from catalog.services.events_owed import OwedEvent
 from catalog.services.governed_object import GovernedObject
 from catalog.services.owed_control import CatalogControl, owe_control
@@ -1004,6 +1004,9 @@ async def _cascade_subtrees(
     concurrent drop), and its empty subtree lets the cascade still end what the catalog keeps for it. The `dir` backend lists such a namespace as empty while the root holds a ``__manifest`` and
     refuses the listing ``NamespaceNotFound`` while it holds none (measured on pylance 13.0.0), so both read as an empty
     subtree.
+
+    A table no uuid identifies is listed apart (:class:`catalog.services.governed_object.UnidentifiedTable`): it holds no
+    protection to judge and nothing to end, and the cascade detaches it with the rest, as the namespace door's does.
     """
     subtrees: list[warehouse_removal.NamespaceSubtree] = []
     for name in held:
@@ -1012,10 +1015,12 @@ async def _cascade_subtrees(
             namespace = await objects.standing(ns, database, "namespace", segments=segments)
             listed = await run_in_threadpool(namespace_subtrees.collect_descendants, ns, segments)
         except NamespaceNotFoundError:
-            subtrees.append(warehouse_removal.NamespaceSubtree(segments=segments, uuid=None, descendants=[]))
+            subtrees.append(warehouse_removal.NamespaceSubtree(segments=segments, uuid=None, descendants=[], unidentified=[]))
             continue
-        descendants = await objects.identify_descendants(ns, database, listed)
-        subtrees.append(warehouse_removal.NamespaceSubtree(segments=segments, uuid=namespace.uuid, descendants=descendants))
+        found = await objects.identify_descendants(ns, database, listed)
+        subtrees.append(
+            warehouse_removal.NamespaceSubtree(segments=segments, uuid=namespace.uuid, descendants=found.identified, unidentified=found.unidentified)
+        )
     doomed = [item for subtree in subtrees for item in subtree.guarded]
     await hierarchy.require_descendants_unprotected(database, doomed, force=force)
     return subtrees
@@ -1163,6 +1168,7 @@ async def delete_warehouse(
         id=warehouse_id,
         bucket=delete.bucket,
         namespaces_dropped=landed.namespaces_dropped,
+        tables_removed=landed.tables_removed,
         tuples_revoked=landed.revoked,
         bucket_purged=purge_bucket,
         objects_purged=landed.purged,
@@ -1253,7 +1259,7 @@ async def _run_the_cascade(
 
 
 async def _announce_a_detached_table(step: _Step, *, announced: _DeleteAnnouncements, filing: Filing) -> None:
-    """Send the deregister marker of the table ``step`` detached, if it detached one."""
+    """Send the deregister announcement of the table ``step`` detached, if it detached one."""
     if step.detached is not None:
         await filing.send(announced.detached[step.detached])
 
@@ -1295,7 +1301,8 @@ class _DeleteAnnouncements(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    #: A deregister marker per table the delete means to detach, by the table's segments.
+    #: A deregister marker per table the delete means to detach, by the table's segments: a ``table_deregistered`` for one
+    #: no uuid identifies.
     detached: dict[tuple[str, ...], Announcement]
     planned: CatalogControlEvent
     deleted: Announcement
@@ -1431,6 +1438,9 @@ async def _what_the_delete_announces(delete: _WarehouseDelete, *, announcer: Ann
                         uuids=await uuids.table(item.segments, uuid=item.uuid),
                     ),
                 )
+        # A table no uuid identifies is announced as the estate admin's deregister announces one: by name, on the control lane.
+        for table in subtree.unidentified:
+            detached[tuple(table.segments)] = unidentified_table_deregistered(table.segments, location=table.location, actor=actor_of(token))
     planned = CatalogControlEvent(
         action="warehouse_deleted",
         object_type="warehouse",
@@ -1577,6 +1587,14 @@ async def _remove_subtree(
         ):
             removed.append(item)
             yield _Step(landed=_Landed(tables_removed=[fga_ids.canonical_object_id(item.segments)]), detached=tuple(item.segments))
+    # A table no uuid identifies has nothing to end and no lineage marker, which names a table by its uuid ([[LH-166]]): its
+    # `table_deregistered` is sent as it goes.
+    for unidentified in subtree.unidentified:
+        await delete.run.require_running()
+        if await namespace_subtrees.detach_unidentified_table(
+            ns_conn, context.settings, delete.database, table=unidentified, forget_base_record=delete.purge_bucket
+        ):
+            yield _Step(landed=_Landed(tables_removed=[fga_ids.canonical_object_id(unidentified.segments)]), detached=tuple(unidentified.segments))
     # The namespaces deepest first, then what each object held ended.
     for namespace in subtree.namespaces:
         await delete.run.require_running()

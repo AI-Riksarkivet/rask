@@ -34,6 +34,7 @@ from openfga_sdk import OpenFgaClient
 from openfga_sdk.client.models import ClientWriteRequest
 
 from catalog.api import owed_steps
+from catalog.api.dependencies import get_control_emitter
 from catalog.api.ticks import Tick
 from catalog.core import native
 from catalog.core.config import get_settings
@@ -53,6 +54,7 @@ from lakehouse.storage.options import StorageOptions
 from tests import seeding
 from tests.app_state import app_of
 from tests.bus_double import BusDouble
+from tests.control_emitter_double import ControlEmitterDouble
 from tests.governed_catalog import ROWS, GovernedCatalog, StoreTuples
 from tests.integration.openfga_grants import principal_key
 from tests.postgres_server import PostgresDatabase
@@ -290,10 +292,16 @@ def test_a_cascade_removes_every_table_and_namespace_then_revokes_their_grants(t
     namespace subtree. The warehouse's own trash ends with it: a table a recoverable drop detached, a namespace a
     recoverable cascade dropped with its table, and a trashed table whose namespace was dropped since each lose the grants,
     policy and records their undrop needed, a table's base record among them. The count the door reports is what the store
-    lost."""
+    lost.
+
+    A table no row identifies (a schema revision that removed the catalog's records left it, ADR 0230 §13) holds no grant,
+    trash or provenance the catalog could end, so the cascade detaches it and its bytes go with the purge. Measured live
+    2026-12-12: the purge of an adopted bucket whose ``__manifest`` still listed two such tables answered 500."""
     tenant.create_namespace("acme-wh$raw")
-    for table in ("acme-wh$raw$a", "acme-wh$raw$b"):
+    for table in ("acme-wh$raw$a", "acme-wh$raw$b", "acme-wh$raw$unidentified"):
         tenant.create_table(table)
+    unidentified_at = str(tenant.client.post("/v1/table/acme-wh$raw$unidentified/describe", json={}).json()["location"])
+    seeding.end_trash(tenant.database.url, tenant.objects["table:acme-wh$raw$unidentified"].partition(":")[2])
     tenant.create_namespace("acme-wh$raw$inner")
     tenant.create_table("acme-wh$raw$inner$c")
     tenant.create_table("acme-wh$raw$trashed")
@@ -328,8 +336,11 @@ def test_a_cascade_removes_every_table_and_namespace_then_revokes_their_grants(t
         table: str(tenant.client.post(f"/v1/table/{table}/describe", json={}).json()["location"])
         for table in ("acme-wh$raw$a", "acme-wh$raw$b", "acme-wh$raw$inner$c")
     }
+    assert tenant.base_recorded([unidentified_at]) == [unidentified_at], "the unidentified table kept no base record, so its end would pass vacuously"
     held = len(tenant.store.tuples)
     tenant.bus.sent.clear()
+    control = ControlEmitterDouble()
+    app_of(tenant.client).dependency_overrides[get_control_emitter] = lambda: control
 
     answer = tenant.delete_warehouse()
 
@@ -345,6 +356,13 @@ def test_a_cascade_removes_every_table_and_namespace_then_revokes_their_grants(t
     assert body["tuples_revoked"] == held - len(tenant.store.tuples), "the door reported a count the store did not lose"
     assert sorted(tenant.announced_drops()) == ["acme-wh$raw$a", "acme-wh$raw$b", "acme-wh$raw$inner$c"]
     assert not tenant.bucket_exists()
+    # The table no row identifies is detached, announced by name as its deregister announces it, and its base record goes
+    # with the bucket's purge.
+    assert "acme-wh$raw$unidentified" in body["tables_removed"]
+    assert [(event.object_id, event.object_name) for event in control.events if event.action == "table_deregistered"] == [
+        ("table:acme-wh$raw$unidentified", "acme-wh$raw$unidentified")
+    ]
+    assert tenant.base_recorded([unidentified_at]) == [], "the unidentified table's base record outlived the purge of its bytes"
 
 
 def _the_backend_does_not_answer_one_detach(tenant: _Tenant) -> None:

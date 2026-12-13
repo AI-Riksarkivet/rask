@@ -24,10 +24,9 @@ is a notifier's claim, and a notifier is a client the lakehouse does not run (XC
 The estate runs `LANCE_E2E_SOAK_SECONDS` from the moment the drive was kept, a day unless the run says otherwise. The
 e2e-stack lane soaks for no time at all, so keeping and resuming a drive runs on every push; the deployed estate soaks for
 the day: `bash scripts/e2e_live.sh -m phase1 --require-live --chaos --keep-drive PATH`, then a day later
-`bash scripts/e2e_live.sh -m soak --require-live --soak PATH`, which removes the kept tenant once the soak passes.
+`bash scripts/e2e_live.sh -m soak --require-live --soak PATH`, which removes the kept tenant and PATH once the soak passes.
 """
 
-import os
 from collections import Counter
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -40,10 +39,8 @@ import pytest
 from byo_scenario import Tenant
 from correctness import announced, as_named, edges_named, history_of, recorded_edges
 from kept_drive import KeptDrive
+from tenants import SOAK_SECONDS
 
-
-#: How long the estate runs from the moment the drive was kept before the soak reads it: a day unless the run says otherwise.
-SOAK_SECONDS = float(os.environ.get("LANCE_E2E_SOAK_SECONDS", str(24 * 60 * 60)))
 
 pytestmark = [
     pytest.mark.e2e,
@@ -55,7 +52,8 @@ pytestmark = [
 @pytest.fixture(scope="module")
 def kept(request: pytest.FixtureRequest) -> Iterator[tuple[Tenant, KeptDrive]]:
     """The drive kept at `--soak`, and its tenant signed in again, once the estate has run `SOAK_SECONDS` since. The
-    tenant is removed once every test here has passed, and kept for a reader of what failed otherwise."""
+    tenant and the record at `--soak` are removed once every test here has passed, so the next acceptance may keep a
+    drive there; both are kept for a reader of what failed otherwise."""
     path = Path(str(request.config.getoption("--soak")))
     tenant, drive = kept_drive.resume(path)
     soaked = datetime.now(UTC) - drive.kept_at
@@ -66,6 +64,7 @@ def kept(request: pytest.FixtureRequest) -> Iterator[tuple[Tenant, KeptDrive]]:
     if kept_drive.passed_whole(request.session):
         left = tenant.tear_down()
         assert not left, f"the kept tenant {tenant.project} was not fully removed: {left}"
+        path.unlink()
 
 
 def test_the_estate_left_running_still_reads_the_drive_as_the_criteria_did(kept: tuple[Tenant, KeptDrive]) -> None:

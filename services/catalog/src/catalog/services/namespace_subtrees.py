@@ -8,7 +8,7 @@ announces what goes; nothing here reads a request or a grant.
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import suppress
 from functools import partial
 
@@ -20,13 +20,16 @@ from lance_namespace import (
     DescribeTableRequest,
     DescribeTableResponse,
     DropNamespaceRequest,
+    InternalError,
     InvalidTableStateError,
     LanceNamespace,
+    LanceNamespaceError,
     ListNamespacesRequest,
     ListNamespacesResponse,
     ListTablesRequest,
     ListTablesResponse,
     NamespaceNotFoundError,
+    ServiceUnavailableError,
     TableNotFoundError,
 )
 from pydantic import BaseModel, ConfigDict
@@ -35,15 +38,15 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from catalog.core import native
 from catalog.core.config import CatalogStore
 from catalog.core.identifiers import MAX_NAMESPACE_DEPTH
-from catalog.services import object_uuids, protections, table_claims, trashing
-from catalog.services.governed_object import GovernedObject
+from catalog.services import object_uuids, protections, request_lease, table_claims, trashing
+from catalog.services.governed_object import GovernedObject, UnidentifiedTable
 from catalog.services.table_claims import ResolvedTable
 from catalog.services.tables import destroy, retirement
 from lakehouse.database import Database
 from lakehouse.events.lineage_events import DatasetUuids
 from lakehouse.governed import fga_ids
 from lakehouse.naming import uuid_of
-from lakehouse.records import clone_sources
+from lakehouse.records import base_registry, clone_sources
 
 
 log = logging.getLogger(__name__)
@@ -171,9 +174,10 @@ async def trash_subtree[T](
     cascade: Cascade,
     descendants: list[GovernedObject],
     owe: Callable[[AsyncSession], Awaitable[T]],
-) -> tuple[list[GovernedObject], T]:
-    """Detach the subtree into the trash, the recoverable half of a cascade: the tables it detached, and what ``owe``
-    answered in the transaction that marked the subtree dropped.
+    unidentified: Sequence[UnidentifiedTable],
+) -> tuple[list[GovernedObject], list[UnidentifiedTable], T]:
+    """Detach the subtree into the trash, the recoverable half of a cascade: the tables it detached, those of
+    ``unidentified`` it detached, and what ``owe`` answered in the transaction that marked the subtree dropped.
 
     The backend's own cascade destroys its children inside one native call, and an undrop re-registers bytes that are
     still there, so a recoverable cascade never reaches that call. It does what the table door does, for the whole
@@ -185,17 +189,22 @@ async def trash_subtree[T](
        root, so the namespace undrop restores exactly this cascade ([[LH-525]]). The mark's condition is the drop's
        whole judgement, so a descendant protected, dropped or renamed since its resolution refuses the cascade with
        nothing changed, and ``owe`` marks the cascade's event owed in the same transaction;
-    3. each table is deregistered (pointer detached, bytes untouched) and each namespace, deepest first, dropped empty;
+    3. each table is deregistered (pointer detached, bytes untouched), then each of ``unidentified``
+       (:func:`detach_unidentified_table`), and each namespace, deepest first, dropped empty;
     4. the detach is confirmed on every row.
 
     A cascade that stops after step 2 is completed by the catalog on its own (`catalog.api.owed_steps`), since every
-    row is owed its detach. A listed table that left before its turn is marked and detached by no one, and is not among
-    the tables answered.
+    row is owed its detach, and a namespace's owed drop detaches the tables no uuid identifies in it first. A listed
+    table that left before its turn is marked and detached by no one, and is not among the tables answered. Each of
+    ``unidentified`` has no row to mark, so it is kept by no trash: the undrop does not bring it back, and its bytes stay
+    where a ``register_table`` can attach them.
 
     Raises:
         ProtectedTableError: A table of the subtree is protected and the cascade does not override it; nothing changed.
         ProtectedContainerError: A namespace of it is; nothing changed.
-        ConcurrentModificationError: Something of the subtree changed, or another request is acting on it.
+        ConcurrentModificationError: Something of the subtree changed, or another request is acting on it; nothing changed.
+        LeftToTheCatalogError: The subtree is marked and a step after the mark was refused (a table no uuid identifies
+            replaced since the listing among them); the catalog completes the drop.
     """
     uuid_at = {tuple(item.segments): item.uuid for item in descendants} | {tuple(cascade.segments): cascade.root_uuid}
 
@@ -244,14 +253,27 @@ async def trash_subtree[T](
     # dropped on objects still registered, which the catalog completes; the other order would leave bytes no row leads to.
     try:
         held = await _Held.read(database, cascade)
-        await _detach(ns, held, tables=[item.segments for item, _ in listed], namespaces=[*child_namespaces, cascade.segments])
-    except Exception:
+        await _detach(ns, held, tables=[item.segments for item, _ in listed], namespaces=[])
+        detached = [table for table in unidentified if await _detach_unidentified_held(ns, settings, database, held=held, table=table)]
+        await _detach(ns, held, tables=[], namespaces=[*child_namespaces, cascade.segments])
+    except Exception as exc:
         await trashing.leave_to_the_catalog(database, [each.uuid for each in objects], by=cascade.drop)
+        if isinstance(exc, LanceNamespaceError) and not isinstance(exc, ServiceUnavailableError | InternalError | request_lease.ChangeLanded):
+            # The mark is the cascade, so a refusal past it reports a drop the catalog completes: answered as one that
+            # changed nothing, it would withdraw the announcements of the tables the mark already dropped.
+            name = fga_ids.canonical_object_id(cascade.segments)
+            raise request_lease.LeftToTheCatalogError(f"the drop of namespace {name} is marked and the catalog completes it: {exc}") from exc
         raise
     async with database.writing() as session:
         await trashing.confirm_drops(session, [each.uuid for each in objects], drop=cascade.drop)
     # [[LH-204]] Each trashed table keeps its row, and so its location, until its undrop or the purge.
-    return [item for item, _ in listed], owed
+    return [item for item, _ in listed], detached, owed
+
+
+async def _detach_unidentified_held(ns: LanceNamespace, settings: CatalogStore, database: Database, *, held: _Held, table: UnidentifiedTable) -> bool:
+    """Detach ``table``, which no uuid identifies, while the cascade holds its steps; whether this cascade detached it."""
+    held.require(table.segments)
+    return await detach_unidentified_table(ns, settings, database, table=table, forget_base_record=False)
 
 
 class _Held(BaseModel):
@@ -338,7 +360,13 @@ async def _mark_the_subtree(session: AsyncSession, objects: list[trashing.Droppe
 
 
 async def destroy_subtree(
-    ns: LanceNamespace, settings: CatalogStore, database: Database, *, cascade: Cascade, descendants: list[GovernedObject]
+    ns: LanceNamespace,
+    settings: CatalogStore,
+    database: Database,
+    *,
+    cascade: Cascade,
+    descendants: list[GovernedObject],
+    unidentified: Sequence[UnidentifiedTable],
 ) -> AsyncIterator[list[str]]:
     """Destroy the subtree BOTTOM-UP, ourselves (#117), yielding each table as it goes.
 
@@ -366,6 +394,10 @@ async def destroy_subtree(
 
     A table's row is marked dropped as residue right before its ``__manifest`` row goes (`retirement.destroy_held`),
     naming its uuid and its parent namespace's: the root's or the descendant namespace's it sits in.
+
+    Each of ``unidentified`` is detached after the tables and before the namespaces (:func:`detach_unidentified_table`)
+    and yielded once detached, for the caller's ``table_deregistered``, which names it by name: no row names its bytes
+    for the purge, so they stay, and it holds nothing under a uuid for an ending to end.
     """
     segments, root_uuid = cascade.segments, cascade.root_uuid
     storage_options = settings.storage_options()
@@ -411,6 +443,9 @@ async def destroy_subtree(
     for item in tables:
         if await _destroy_listed_table(ns, settings, database, item=item, cascade=cascade, namespace_uuid=uuid_at.get(tuple(item.segments[:-1]))):
             yield item.segments
+    for table in unidentified:
+        if await detach_unidentified_table(ns, settings, database, table=table, forget_base_record=False):
+            yield table.segments
     for child in child_namespaces:
         with suppress(NamespaceNotFoundError):
             await run_in_threadpool(native.call, ns, "drop_namespace", DropNamespaceRequest(id=child))
@@ -472,3 +507,37 @@ async def _destroy_listed_table(
 
 async def _owe_nothing(session: AsyncSession) -> None:
     del session
+
+
+async def detach_unidentified_table(
+    ns: LanceNamespace, settings: CatalogStore, database: Database, *, table: UnidentifiedTable, forget_base_record: bool
+) -> bool:
+    """Detach one table a cascade listed that no uuid identifies, as the estate admin's deregister detaches one
+    (:func:`retirement.detach_unidentified`, [[LH-534]]); ``False`` for one gone since the listing. The namespace door's
+    cascade and the warehouse's both end such a table here.
+
+    A cascade ends it however it removes the rest: the table holds nothing the catalog could end or keep for an undrop, so
+    once its name is gone from ``__manifest`` its bytes are where a ``register_table`` can attach them again, as a
+    detached identified table's are. Refusing it instead would leave every namespace holding one undroppable by anyone
+    but the estate admin. No request deletes its bytes, since no row names them for the purge; ``forget_base_record``
+    forgets the base record kept at its location, for a cascade whose bytes go with the bucket.
+
+    Raises:
+        ConcurrentModificationError: The name leads to another location, or a row holds the location since the listing.
+    """
+    canonical = fga_ids.canonical_object_id(table.segments)
+    resolved = await run_in_threadpool(table_claims.resolve, ns, database, table.segments)
+    if resolved.location is None:
+        return False
+    if resolved.location != table.location or resolved.claim is not None:
+        log.warning("cascade_refused_replaced_table", extra={"table": canonical, "listed": table.location, "found": resolved.location})
+        raise ConcurrentModificationError(f"cannot remove {canonical}: another table took its name while this request was being served; retry")
+    try:
+        await retirement.detach_unidentified(ns, database, table=resolved, segments=table.segments)
+    except TableNotFoundError:
+        # The ``__manifest`` row went by another hand since the resolution; the detach put its hold back.
+        return False
+    if forget_base_record:
+        await run_in_threadpool(partial(base_registry.forget_base_record, database, table.location, uuid=None, storage_options=settings.storage_options()))
+    log.warning("cascade_detached_unidentified_table", extra={"table": canonical, "location": table.location})
+    return True

@@ -102,7 +102,15 @@ from catalog.core.vending import (
 )
 from catalog.schemas import ProtectionResponse, SetProtectionRequest, TrashEntry
 from catalog.services import object_endings, protections, table_bases, table_claims, trash_doors, trashing, warehouses
-from catalog.services.announcement_intents import Announcement, ControlMessage, Evidence, NameResolves, TrashedUnder, Unregistered
+from catalog.services.announcement_intents import (
+    Announcement,
+    ControlMessage,
+    Evidence,
+    NameResolves,
+    TrashedUnder,
+    Unregistered,
+    unidentified_table_deregistered,
+)
 from catalog.services.registries import ProtectionChange
 from catalog.services.table_claims import DoorTable, ResolvedTable
 from catalog.services.tables import creation, hidden_branches, reads, refs, registering, rename, retirement, schema, writes
@@ -1037,18 +1045,9 @@ async def _deregister_unidentified(  # noqa: PLR0913 — the door's collaborator
     """
     canonical = fga_ids.canonical_object_id(segments)
     location = table.location or ""
-    event = CatalogControlEvent(
-        action="table_deregistered",
-        object_type="table",
-        object_id=fga_ids.addressed_object("table", canonical),
-        object_name=canonical,
-        actor=actor_of(token),
-        extra={},
-    )
-    gone = Unregistered(segments=segments, uuid=None, location=location)
-    detached = Announcement(evidence=gone, message=ControlMessage(event=event))
-    await converge.intend([gone], DeregisterTableResponse(id=segments, location=table.location))
-    async with announcer.announcing(door="deregister_table", target=event.object_id, announcements=[detached]) as filing:
+    detached = unidentified_table_deregistered(segments, location=location, actor=actor_of(token))
+    await converge.intend([detached.evidence], DeregisterTableResponse(id=segments, location=table.location))
+    async with announcer.announcing(door="deregister_table", target=fga_ids.addressed_object("table", canonical), announcements=[detached]) as filing:
         async with filing.changing():
             response = await retirement.detach_unidentified(ns, database, table=table, segments=segments)
         log.warning("unidentified_table_deregistered", extra={"table": canonical, "location": location})

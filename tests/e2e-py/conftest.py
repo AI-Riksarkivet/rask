@@ -11,7 +11,9 @@ endpoint. Location decides, so enforce by location.
 """
 
 import sys
+import warnings
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -26,6 +28,7 @@ from typing import TYPE_CHECKING
 sys.path.insert(0, str(Path(__file__).parent))
 
 import pytest
+import requests
 
 
 if TYPE_CHECKING:
@@ -122,16 +125,18 @@ def maintenance_metrics(monkeypatch: pytest.MonkeyPatch) -> Iterator[Measured]:
 
 
 @pytest.fixture(scope="session")
-def byo_tenant() -> Iterator[Tenant]:
+def byo_tenant(request: pytest.FixtureRequest) -> Iterator[Tenant]:
     """The scratch tenant the bring-your-own scenario runs on (`byo_scenario`), made once and removed at session end,
-    unless the session keeps its drive for the soak (`byo_run`).
+    unless the session keeps its drive for the soak (`byo_run`). A session that means to keep it names it `soak`, so a
+    later sweep tells a drive left for the soak from one a session failed to remove (`tenants.stale`).
 
     Imported here rather than at the top: an offline collection of this directory loads this file, and it must not
     load a Lance client to collect suites it then deselects.
     """
     from byo_scenario import Tenant
+    from tenants import SOAK
 
-    made = Tenant()
+    made = Tenant(intent=SOAK if request.config.getoption("--keep-drive") is not None else "byo")
     try:
         made.create()
         yield made
@@ -157,6 +162,30 @@ def byo_run(request: pytest.FixtureRequest, byo_tenant: Tenant) -> Iterator[Scen
 
 
 @pytest.fixture(scope="session", autouse=True)
+def _end_the_tenants_suites_make() -> Iterator[None]:
+    """Sweep the suites' tenants an earlier run left, then end every tenant this run recorded and did not end; a tenant
+    left after that fails the session (`tenants`).
+
+    The sweep ends only names a suite made, by their stamp, through the catalog's doors as the estate admin, and warns
+    of what it could not end: that is an earlier run's residue, not this run's failure. Against no deployed estate it
+    does nothing.
+    """
+    import byo_scenario as scenario
+    import tenants
+
+    if scenario.LIVE:
+        try:
+            swept = tenants.sweep(scenario.doors(scenario.id_token(scenario.ADMIN_USER)), scenario.CATALOG, now=datetime.now(UTC))
+        except requests.RequestException as exc:
+            swept = [f"the estate admin could not sign in to sweep ({type(exc).__name__})"]
+        if swept:
+            warnings.warn("e2e could not end tenants an earlier run left: " + "; ".join(swept), stacklevel=1)
+    yield
+    left = [failure for name, kind in list(tenants.MADE.items()) for failure in scenario.end_tenant(name, kind=kind)]
+    assert not left, f"e2e left tenants it made on the estate: {left}"
+
+
+@pytest.fixture(scope="session", autouse=True)
 def _drop_what_this_run_created() -> Iterator[None]:
     """Drop the namespaces this run CREATED, and say plainly what it could not.
 
@@ -173,8 +202,6 @@ def _drop_what_this_run_created() -> Iterator[None]:
 
     left = drop_created()
     if left:
-        import warnings
-
         warnings.warn(
             "e2e left namespaces behind (each names why; a 409 means the namespace still holds tables): " + "; ".join(left),
             stacklevel=1,

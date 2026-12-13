@@ -206,7 +206,7 @@ Two contracts stack here, and confusing them is how bugs happen:
   re-created name or a re-registered location gets a new one. A row nothing ended keeps its location from every new
   table, whatever its name: a stopped door's row owes its step, which the timer settles and so frees or keeps the
   location ([[LH-586]]). Revision 0015 of the schema deletes every table row it finds (nothing is migrated, ADR 0230 §13), so a table made
-  before it is unidentified until the estate admin deregisters it. A namespace's is its `rask.uuid` property in its `__manifest` row: both create doors and the provenance boot
+  before it is unidentified until the estate admin deregisters it or a cascade of its namespace or warehouse detaches it (`namespace_subtrees.detach_unidentified_table`, after a recoverable cascade's mark, or by the timer that completes a marked drop, kept by no trash and announced as `table_deregistered`; its bytes going only with the warehouse's `purge_bucket`). A namespace's is its `rask.uuid` property in its `__manifest` row: both create doors and the provenance boot
   mint it (`identifiers.with_minted_uuid`), an undrop restores it from its trashed row's `properties`, and an Overwrite mints a new
   one. DescribeTable and DescribeNamespace answer each as `rask.uuid`, and every create, declare, register and namespace
   door refuses a caller's `rask.*` property (only an admin's `rask.requires_run` on a namespace). Pinned by
@@ -239,9 +239,10 @@ Two contracts stack here, and confusing them is how bugs happen:
   in a quarantined warehouse and one no uuid identifies answer refused). What a caller is answered is its scope's ([[LH-563]]): every object for one holding `can_decide_access` on the estate root, otherwise each object it holds that relation on, which `decider` on a project or a warehouse confers on everything beneath, granted at the project's or warehouse's access door; an object outside the scope is answered refused unasked, as an absent one is (`tests/integration/test_a_check_only_service_decides_through_the_catalog.py`).
   Pinned by `services/catalog/tests/test_a_grant_is_held_by_the_objects_uuid.py` and
   `services/catalog/tests/test_a_listing_judges_its_own_candidates.py`.
-- **An object that records no uuid holds no grant, and only the estate admin's deregister reaches it** ([[LH-534]]). A
-  table whose location no row holds, or a namespace with no `rask.uuid`, raises
-  `object_uuids.UnidentifiedObjectError` (code 18) at every door that resolves it. A listing leaves it out and logs
+- **An object that records no uuid holds no grant, and only the estate admin's deregister and a cascade of its namespace or warehouse reach it** ([[LH-534]]). A
+  table whose location no row holds raises `object_uuids.UnidentifiedTableError` (the spec's `InvalidTableState`, 409
+  code 19) at every door that resolves it, and a namespace with no `rask.uuid` `UnidentifiedNamespaceError` (`Internal`,
+  500 code 18: no door leaves one); both are `UnidentifiedObjectError`. A listing leaves it out and logs
   `listing_left_out_unidentified_object` at ERROR with its name and location, so it never fails the listing for every
   caller. `POST /v1/table/{id}/deregister` on such a table asks `can_deregister_unidentified_table` on the estate root in place of
   `can_deregister` (`write_doors._rung_check`) and refuses anyone else with the refusal an absent name gets; the door

@@ -205,8 +205,8 @@ def _rung_check(context: AuthzContext, *, resolver: Resolver) -> write_judge.Run
         try:
             await require_rung(authz.client, resolver, user=authz.subject, rung=rung)
         except object_uuids.UnidentifiedObjectError:
-            # Every door but the deregister keeps answering code 18 for an object no uuid identifies, and the
-            # deregister is a judged write door, so this is the one place that door's rung is asked.
+            # Every door but the deregister keeps answering code 19 for a table no uuid identifies and code 18 for such a
+            # namespace, and the deregister is a judged write door, so this is the one place that door's rung is asked.
             if rung.relation != UNIDENTIFIED_TABLE_RUNG:
                 raise
             await _require_estate_admin_for_unidentified(authz.client, user=authz.subject, root=context.settings.fga_root_object, rung=rung)

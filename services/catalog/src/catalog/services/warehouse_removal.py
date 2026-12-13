@@ -26,7 +26,7 @@ from catalog.core import native
 from catalog.core.config import CatalogStore, Settings
 from catalog.services import clone_endings, namespace_subtrees, object_endings, table_claims
 from catalog.services.clone_ending_records import FiledEnding
-from catalog.services.governed_object import GovernedObject
+from catalog.services.governed_object import GovernedObject, UnidentifiedTable
 from catalog.services.tables import destroy
 from lakehouse.database import Database
 from lakehouse.governed import fga_ids
@@ -59,10 +59,13 @@ class NamespaceSubtree(BaseModel):
     #: The namespace's uuid, ``None`` when the backend no longer has it.
     uuid: str | None
     descendants: list[GovernedObject]
+    #: The tables listed under it that no uuid identifies, detached by the cascade with nothing of theirs to end.
+    unidentified: list[UnidentifiedTable]
 
     @property
     def tables(self) -> list[list[str]]:
-        return [item.segments for item in self.descendants if item.kind == "table"]
+        """Every table listed under it, those no uuid identifies among them."""
+        return [*(item.segments for item in self.descendants if item.kind == "table"), *(item.segments for item in self.unidentified)]
 
     @property
     def namespaces(self) -> list[list[str]]:

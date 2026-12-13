@@ -174,11 +174,15 @@ def pipeline_run() -> Iterator[dict[str, Any]]:
 
     cursor = head(reader)
     trace_id = uuid.uuid4().hex
-    _create_table(table_id, namespace, auth, trace_id)
-    follow(reader, since=cursor, table=table_id, until=bool)
-    yield {"table_id": table_id, "metric_query": metric_query, "served_before": before, "auth": auth, "trace_id": trace_id}
-    dropped = requests.post(f"{CATALOG}/v1/namespace/{namespace}/drop", json={"behavior": "Cascade"}, headers=auth, timeout=60)
-    assert dropped.status_code == 200, dropped.text[-400:]
+    try:
+        _create_table(table_id, namespace, auth, trace_id)
+        follow(reader, since=cursor, table=table_id, until=bool)
+        yield {"table_id": table_id, "metric_query": metric_query, "served_before": before, "auth": auth, "trace_id": trace_id}
+    finally:
+        # Whatever of the setup landed: a create that failed part-way leaves the namespace, and one that never made it
+        # leaves nothing to drop (404).
+        dropped = requests.post(f"{CATALOG}/v1/namespace/{namespace}/drop", json={"behavior": "Cascade"}, headers=auth, timeout=60)
+        assert dropped.status_code in (200, 404), dropped.text[-400:]
 
 
 def test_custom_metric_incremented(pipeline_run: dict[str, Any]) -> None:

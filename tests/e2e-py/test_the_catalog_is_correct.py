@@ -76,6 +76,7 @@ import lance_namespace_urllib3_client.models as wire
 import pyarrow as pa
 import pytest
 import requests
+import tenants
 import yaml
 from byo_scenario import CATALOG, Identity, Tenant
 from credentials import Credential, credential
@@ -1274,11 +1275,13 @@ def tenant_b_admin() -> Identity:
 @pytest.fixture(scope="module")
 def tenant_b(byo_tenant: Tenant, tenant_b_admin: Identity) -> Iterator[str]:
     """A second tenant, administered by bob: the estate admin makes the project and bob its admin, and bob makes its
-    warehouse, which only an admin of that project may do."""
+    warehouse, which only an admin of that project may do. The estate admin, signed in again, ends it with its warehouse
+    and bucket, and a step that fails fails the module."""
     admin, bob = byo_tenant.admin, tenant_b_admin
-    project = f"c2b-{uuid.uuid4().hex[:8]}"
-    scenario.ok(admin.http.post(f"{CATALOG}/management/v1/projects", json={"id": project}, timeout=60))
+    project = tenants.stamped("c2b")
+    tenants.record(project)
     try:
+        scenario.ok(admin.http.post(f"{CATALOG}/management/v1/projects", json={"id": project}, timeout=60))
         scenario.ok(admin.http.put(f"{CATALOG}/management/v1/projects/{project}/members", json={"user": bob.principal, "relation": "admin"}, timeout=60))
         made = {"id": project, "project": project}
         eventually(
@@ -1287,8 +1290,8 @@ def tenant_b(byo_tenant: Tenant, tenant_b_admin: Identity) -> Iterator[str]:
         )
         yield project
     finally:
-        bob.http.delete(f"{CATALOG}/management/v1/warehouses/{project}", params={"cascade": "true", "purge_bucket": "true"}, timeout=120)
-        admin.http.delete(f"{CATALOG}/management/v1/projects/{project}", timeout=60)
+        left = scenario.end_tenant(project)
+        assert not left, f"tenant B {project} was not fully removed: {left}"
 
 
 @pytest.fixture(scope="module")

@@ -30,6 +30,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from catalog.services import request_lease
 from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.events.lineage_events import DatasetUuids
+from lakehouse.governed import fga_ids
 
 
 #: How long a filing belongs to the door that filed it. A request runs at most the request deadline, so past this the
@@ -264,6 +265,23 @@ class Announcement(BaseModel):
 
     evidence: Evidence
     message: Message
+
+
+def unidentified_table_deregistered(segments: list[str], *, location: str, actor: str | None) -> Announcement:
+    """What a door that detaches a table no uuid identifies files before its detach ([[LH-534]]): ``table_deregistered``,
+    naming the table by name (``table:<name>``), since no uuid object exists to name it by, and landed once the name
+    leads to ``location`` no more and no row holds the location. The estate admin's deregister and every cascade that
+    detaches such a table file this one announcement, so a follower of the control lane reads them alike."""
+    canonical = fga_ids.canonical_object_id(segments)
+    event = CatalogControlEvent(
+        action="table_deregistered",
+        object_type="table",
+        object_id=fga_ids.addressed_object("table", canonical),
+        object_name=canonical,
+        actor=actor,
+        extra={},
+    )
+    return Announcement(evidence=Unregistered(segments=segments, uuid=None, location=location), message=ControlMessage(event=event))
 
 
 def identity(announcement: Announcement) -> str:
