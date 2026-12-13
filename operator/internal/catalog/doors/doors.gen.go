@@ -503,15 +503,17 @@ type ProblemDetails struct {
 	Type     string  `json:"type"`
 }
 
-// ProjectResponse A tenant: its name, the warehouses that stand in it, its effective FGA admins (“[]“ when FGA is off or
-// unavailable: degraded, never fabricated), and its deletion protection.
+// ProjectResponse A tenant: its name, the warehouses that stand in it, its effective FGA admins (“[]“ when FGA is off, and
+// “[]“ with “admins_unanswered“ when OpenFGA did not answer: degraded, never fabricated), and its deletion
+// protection.
 type ProjectResponse struct {
-	Admins      []string                  `json:"admins"`
-	ManagedBy   *ProjectResponseManagedBy `json:"managed_by,omitempty"`
-	Project     string                    `json:"project"`
-	Protected   *bool                     `json:"protected,omitempty"`
-	ProtectedBy *string                   `json:"protected_by"`
-	Warehouses  []ProjectWarehouse        `json:"warehouses"`
+	Admins           []string                  `json:"admins"`
+	AdminsUnanswered *bool                     `json:"admins_unanswered,omitempty"`
+	ManagedBy        *ProjectResponseManagedBy `json:"managed_by,omitempty"`
+	Project          string                    `json:"project"`
+	Protected        *bool                     `json:"protected,omitempty"`
+	ProtectedBy      *string                   `json:"protected_by"`
+	Warehouses       []ProjectWarehouse        `json:"warehouses"`
 }
 
 // ProjectResponseManagedBy defines model for ProjectResponse.ManagedBy.

@@ -448,7 +448,7 @@ async def assign_role(
         ConcurrentModificationError: Who administers the project changed under both of the assignment's reads.
     """
     wired, role = await _changeable_role(context=context, database=database, project_id=project_id, role_id=role_id, relation="can_manage_assignees")
-    user = await _assignee(database=database, role=role, raw=body.user)
+    user = fga_ids.require_a_named_issuer(await _assignee(database=database, role=role, raw=body.user), context.settings.named_idp_ids)
     obj = roles.role_object(role.id)
     if context.token is not None:
         await grant_authority.refuse_self_elevation(wired, user=context.token.subject, grantee=user, relation=roles.ASSIGNEE, obj=obj)

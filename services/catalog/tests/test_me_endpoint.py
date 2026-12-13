@@ -150,6 +150,7 @@ def test_one_relation_outage_degrades_only_that_list(monkeypatch: pytest.MonkeyP
     )
     result = _me(_settings(fga_enabled=True), token=person("alice"), client=object())
     assert [(p.project, p.role) for p in result.projects] == [("acme", "admin")]
+    assert result.unanswered == ["member_projects"]  # an empty member list is "could not be read", never "a member of none"
 
 
 def test_slow_fga_degrades_on_the_shared_budget(monkeypatch: pytest.MonkeyPatch) -> None:

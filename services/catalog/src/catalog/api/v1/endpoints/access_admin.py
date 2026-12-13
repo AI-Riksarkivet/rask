@@ -511,6 +511,7 @@ async def write_access_tuple(
     """
     _refuse_the_role_git_names(body, settings, token)
     _refuse_bookkeeping(body, token)
+    fga_ids.require_a_named_issuer(_qualified_subject(body.user), settings.named_idp_ids)
     held = body.model_copy(update={"object": await _held_object(resolver, body.object)})
     return await _change_tuple(client, announcer, token, body=held, change=_WRITE, store=fga_writes.write_tuples)  # noqa: TID251
 

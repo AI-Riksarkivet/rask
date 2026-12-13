@@ -24,12 +24,12 @@ logs a warning when a result looks capped).
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, nullcontext
 from functools import lru_cache
 from typing import Annotated, Final, Literal
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from lance_namespace import InvalidInputError, NamespaceNotFoundError, ServiceUnavailableError, TableNotFoundError, UnauthenticatedError
 from openfga_sdk import OpenFgaClient
 from pydantic import BaseModel, ConfigDict, SkipValidation
@@ -38,11 +38,14 @@ from catalog.api import announcing, declared_grants
 from catalog.api.announcing import Announcer, AnnouncerDep
 from catalog.api.authz import decisions, door_gates, grant_authority, userset_members
 from catalog.api.authz.context import AuthzContext, AuthzContextDep
-from catalog.api.authz.rungs import DECLARED_GRANTS_SUFFIX
+from catalog.api.authz.objects import listed_object
+from catalog.api.authz.rungs import DECLARED_GRANTS_SUFFIX, MOST_TABLES_IN_A_BATCH
 from catalog.api.dependencies import DatabaseDep, FgaClientDep, Resolver, ResolverDep, SettingsDep
+from catalog.api.pagination import ListLimit
 from catalog.api.security import actor_of
-from catalog.core.identifiers import parse_identifier
+from catalog.core.identifiers import parse_identifier, require_names
 from catalog.schemas import (
+    MOST_SELF_VIEW_QUESTIONS,
     AccessCheckRequest,
     AccessCheckResponse,
     AccessGrantRequest,
@@ -51,13 +54,21 @@ from catalog.schemas import (
     AccessListResponse,
     DeclaredGrant,
     DeclaredGrantList,
+    GrantKind,
     GraphEdge,
     GraphNode,
     ManagedAccessRequest,
     ManagedAccessResponse,
+    MyPermissionsBatchRequest,
+    MyPermissionsBatchResponse,
     MyPermissionsResponse,
+    ObjectPermissions,
     RelationGrants,
+    ScopedGrant,
+    ScopedGrantPage,
+    SelfViewItem,
 )
+from catalog.services import scoped_grants, subject_tuples
 from catalog.services.row_holds import GrantedTuple, standing_while_granted
 from lakehouse.database import Database
 from lakehouse.governed import fga_ids, fga_model, fga_reads, fga_writes
@@ -89,6 +100,13 @@ project_router = APIRouter(prefix="/management/v1/projects", tags=["access"])
 #: The classification VOCABULARY ([[LH-055]]). Its own router because a classification is not a data
 #: object: it has no rows, no parent warehouse and no `id` to parse — the path segment IS the label.
 classification_router = APIRouter(prefix="/management/v1/classification", tags=["access"])
+#: The caller's own permissions on many objects at once. Beside the estate admin's `/management/v1/access` doors and not
+#: on their router, whose one gate admits the estate admin alone: this answers any signed-in caller about itself, so
+#: every route here decides for itself.
+self_view_router = APIRouter(prefix="/management/v1/access", tags=["access"])
+#: The grant listing of a warehouse, on the warehouse registry's path. Outside `rungs._RESOURCES`, as the warehouse
+#: router above is, so every route here gates itself.
+warehouses_router = APIRouter(prefix="/management/v1/warehouses", tags=["access"])
 
 
 #: The rungs delegated at the members door (`members.py`), the tenancy door, rather than here: this surface is keyed on
@@ -274,6 +292,238 @@ async def list_project_access(
     return await _access_list(context, resolver=resolver, fga_type="project", id=id)
 
 
+class _GrantQuery(BaseModel):
+    """What a grant listing narrows to, and where its page resumes."""
+
+    model_config = ConfigDict(frozen=True)
+
+    #: The subject whose grants are listed, as the store holds it; ``None`` lists every subject's.
+    user: str | None
+    relation: str | None
+    kind: GrantKind | None
+    limit: int
+    page_token: str | None
+    #: The relation, by kind, the caller must hold on an object to be shown its grants; ``None`` where the listing's gate
+    #: already reaches every object beneath it.
+    judged_by: frozendict[str, str] | None = None
+
+
+#: What a caller asking about another subject in a project must hold on each object to be shown that subject's grants
+#: there: the rung its own access listing reads assignments at, a role's by its read (its assignees are read with the
+#: project's roles). The project's `can_read_assignments` (`security_admin`) reaches none of its warehouses, namespaces
+#: or tables, whose `can_read_assignments` is `manage_grants`, reached from the project's `can_administer` alone
+#: (`lakehouse/governed/auth/model.fga`).
+_ASSIGNMENTS_READ_BY: Final[frozendict[str, str]] = frozendict(
+    {
+        "project": "can_read_assignments",
+        "role": "can_read",
+        "warehouse": "can_read_assignments",
+        "namespace": "can_read_assignments",
+        "table": "can_read_assignments",
+    }
+)
+#: What a caller asking about itself must hold on each object to be shown its own grants there: what shows the object
+#: to it, as the batch self-view asks (`_VISIBLE_BY`), so an object held only as a maintainer, tagger or classifier and
+#: not seen is not named.
+_SEEN_BY: Final[frozendict[str, str]] = frozendict(
+    {"project": "member", "role": "can_read", "warehouse": "can_get_metadata", "namespace": "can_get_metadata", "table": "can_get_metadata"}
+)
+
+
+async def _grants_in(context: AuthzContext, *, database: Database, resolver: Resolver, scope: scoped_grants.Scope, query: _GrantQuery) -> ScopedGrantPage:
+    """A page of the grants in ``scope`` (:mod:`catalog.services.scoped_grants`), audited as the access review it is.
+
+    One subject's are read off that subject's tuples, one read a type; every subject's are read object by object, the
+    page's objects alone. Fail-closed: an outage of OpenFGA, the catalog's database or a root's index is a 503, never a
+    short page that reads as "nobody holds anything here".
+
+    Raises:
+        ServiceUnavailableError: OpenFGA, the catalog's database or the store holding an index did not answer.
+    """
+    client = decisions.require_fga(context.settings, context.client, feature="grant listing")
+    actor = caller_subject(context.token)
+    audited_on = next(iter(scope.own))
+    reading = scoped_grants.Reading(database=database, settings=context.settings, roots=resolver.warehouse_root)
+
+    def kept(found: list[ScopedGrant]) -> list[ScopedGrant]:
+        return [grant for grant in found if (query.relation is None or grant.relation == query.relation) and (query.kind is None or grant.kind == query.kind)]
+
+    try:
+        if query.user is not None:
+            tuples = await subject_tuples.tuples_naming(client, query.user)
+            names = await scoped_grants.named_in(reading, scope, {t.object for t in tuples})
+            held = kept(scoped_grants.grants(tuples, names))
+            objects = sorted({grant.object for grant in held})
+            # Judged before paging, every object at once: a page token names the last object a page served, so an
+            # object the caller may not be shown must never be read into a page, or its id would ride the token.
+            if (shown := _shown_to(context, client, query.judged_by)) is not None:
+                allowed = await shown(objects)
+                objects = [obj for obj in objects if obj in allowed]
+
+            async def grants_of(batch: Sequence[str]) -> list[ScopedGrant]:
+                return [grant for grant in held if grant.object in batch]
+
+        else:
+            named = await scoped_grants.objects_in(reading, scope, kind=query.kind)
+            objects = list(named)
+
+            async def grants_of(batch: Sequence[str]) -> list[ScopedGrant]:
+                return kept(scoped_grants.grants(await scoped_grants.tuples_on(client, batch), named))
+
+        page, token = await scoped_grants.page_of(objects, grants_of, after=query.page_token, limit=query.limit)
+    except ServiceUnavailableError:
+        audit(AuditAction.ACCESS_REVIEW, AuditOutcome.FAILURE, subject=actor, resource=audited_on, grantee=query.user, reason="unavailable")
+        raise
+    audit(AuditAction.ACCESS_REVIEW, AuditOutcome.SUCCESS, subject=actor, resource=audited_on, grantee=query.user, delivered=len(page))
+    return ScopedGrantPage(grants=page, page_token=token)
+
+
+def _shown_to(context: AuthzContext, client: OpenFgaClient, judged_by: frozendict[str, str] | None) -> Callable[[Sequence[str]], Awaitable[set[str]]] | None:
+    """Which of the objects a listing would page over the caller holds ``judged_by``'s relation on, asked through
+    ``fga_reads.check_each`` (one BatchCheck, in waves past one); ``None`` where nothing is judged."""
+    if judged_by is None or context.token is None:
+        return None
+    caller, rungs = fga_ids.user_object(context.token.subject), judged_by
+
+    async def shown(objects: Sequence[str]) -> set[str]:
+        asked = {obj: fga_reads.CheckQuestion(fga_user=caller, relation=rungs[kind], obj=obj) for obj in objects if (kind := obj.partition(":")[0]) in rungs}
+        return {obj for obj, allowed in (await fga_reads.check_each(client, asked)).items() if allowed}
+
+    return shown
+
+
+#: What narrows a grant listing, read off its query.
+_GrantUser = Annotated[
+    str | None,
+    Query(description="a subject whose grants are listed: a principal key (`<idp-id>~<subject>`), its stored `user:<id>`, or a userset (`role:<id>#assignee`)"),
+]
+_GrantRelation = Annotated[str | None, Query(description="only grants of this relation")]
+_GrantKindQuery = Annotated[GrantKind | None, Query(description="only grants on objects of this kind")]
+_PageToken = Annotated[str | None, Query(description="the object the previous page ended at, as its page_token named it")]
+
+
+@project_router.get("/{id}/grants")
+async def list_project_grants(  # noqa: PLR0913 — the project and the listing's filters, each a query parameter of its own
+    *,
+    id: str,
+    context: AuthzContextDep,
+    resolver: ResolverDep,
+    database: DatabaseDep,
+    limit: ListLimit,
+    user: _GrantUser = None,
+    relation: _GrantRelation = None,
+    kind: _GrantKindQuery = None,
+    page_token: _PageToken = None,
+) -> ScopedGrantPage:
+    """What one subject holds inside the project, the caller by default: its grants on the project, its roles, its
+    warehouses and every table and namespace named in them, each named as it is now, paged by object.
+
+    A caller asking about itself is answered as a ``member`` of the project, and shown its grants on the objects it can
+    see (``_SEEN_BY``). A caller asking about anyone else needs ``can_read_assignments`` on the project, the rung its
+    access listing asks, and is shown the subject's grants only on the objects whose own assignments it may read
+    (``_ASSIGNMENTS_READ_BY``), every object judged before the listing pages, so no page and no page token names one it
+    may not be shown: the project's security admin reads its assignments and
+    none of its warehouses', namespaces' or tables'. Audited as an access review.
+    \f
+
+    Raises:
+        InvalidInputError: ``user`` names no principal and no userset.
+        PermissionDeniedError: The caller may not read the subject's grants here.
+        UnsupportedOperationError: Authorization is off.
+        ServiceUnavailableError: OpenFGA, the catalog's database or the store holding an index did not answer.
+    """
+    decisions.require_fga(context.settings, context.client, feature="grant listing")
+    if context.token is None:
+        raise UnauthenticatedError("the grant listing needs an authenticated caller")
+    caller = fga_ids.user_object(context.token.subject)
+    subject = caller if user is None else fga_ids.grantee_object(user)
+    gate = "member" if subject == caller else "can_read_assignments"
+    await door_gates.require_relation(context, relation=gate, obj=fga_ids.project_object(id))
+    scope = await scoped_grants.for_project(database, id)
+    return await _grants_in(
+        context,
+        database=database,
+        resolver=resolver,
+        scope=scope,
+        query=_GrantQuery(
+            user=subject,
+            relation=relation,
+            kind=kind,
+            limit=limit,
+            page_token=page_token,
+            judged_by=_SEEN_BY if subject == caller else _ASSIGNMENTS_READ_BY,
+        ),
+    )
+
+
+@warehouses_router.get("/{warehouse_id}/grants")
+async def list_warehouse_grants(  # noqa: PLR0913 — the warehouse and the listing's filters, each a query parameter of its own
+    *,
+    warehouse_id: str,
+    context: AuthzContextDep,
+    resolver: ResolverDep,
+    database: DatabaseDep,
+    limit: ListLimit,
+    user: _GrantUser = None,
+    relation: _GrantRelation = None,
+    kind: _GrantKindQuery = None,
+    page_token: _PageToken = None,
+) -> ScopedGrantPage:
+    """Every grant on the warehouse and on each table and namespace named in it, paged by object, to who may see who
+    holds what on it (``can_read_assignments``, the rung its access listing asks). Audited as an access review.
+    \f
+
+    Raises:
+        InvalidInputError: ``user`` names no principal and no userset.
+        PermissionDeniedError: The caller may not read the warehouse's assignments.
+        UnsupportedOperationError: Authorization is off.
+        ServiceUnavailableError: OpenFGA, the catalog's database or the store holding an index did not answer.
+    """
+    await require_warehouse_review(warehouse_id, context)
+    subject = None if user is None else fga_ids.grantee_object(user)
+    return await _grants_in(
+        context,
+        database=database,
+        resolver=resolver,
+        scope=scoped_grants.for_warehouse(warehouse_id),
+        query=_GrantQuery(user=subject, relation=relation, kind=kind, limit=limit, page_token=page_token),
+    )
+
+
+@namespace_router.get("/{id}/grants")
+async def list_namespace_grants(  # noqa: PLR0913 — the namespace and the listing's filters, each a query parameter of its own
+    *,
+    id: str,
+    context: AuthzContextDep,
+    resolver: ResolverDep,
+    database: DatabaseDep,
+    limit: ListLimit,
+    user: _GrantUser = None,
+    relation: _GrantRelation = None,
+    kind: _GrantKindQuery = None,
+    page_token: _PageToken = None,
+) -> ScopedGrantPage:
+    """Every grant on the namespace and on each table and namespace beneath it, paged by object; the router asks
+    ``can_review_access``, the rung its access listing asks. Audited as an access review.
+    \f
+
+    Raises:
+        NamespaceNotFoundError: No namespace has the name.
+        InvalidInputError: ``user`` names no principal and no userset.
+        UnsupportedOperationError: Authorization is off.
+        ServiceUnavailableError: OpenFGA, the catalog's database or the store holding an index did not answer.
+    """
+    obj, name = await _target(resolver, "namespace", parse_identifier(id))
+    subject = None if user is None else fga_ids.grantee_object(user)
+    return await _grants_in(
+        context,
+        database=database,
+        resolver=resolver,
+        scope=scoped_grants.for_namespace(obj, name or id),
+        query=_GrantQuery(user=subject, relation=relation, kind=kind, limit=limit, page_token=page_token),
+    )
+
+
 def _grantee_key(user: str) -> str:
     """A stored tuple user as a grant door takes it: a principal's key, or a userset as written."""
     kind, _, rest = user.partition(":")
@@ -440,10 +690,56 @@ async def _my_permissions(context: AuthzContext, *, resolver: Resolver, fga_type
     # The caller's subject is the user it is (`fga_ids.user_object`), a service account's included.
     subject = fga_ids.user_object(context.token.subject)
     relations = _can_relations(fga_type)
-    # Every action in one BatchCheck request while the type's actions fit one batch (`fga_reads.CHECKS_PER_BATCH`); an item
-    # OpenFGA does not answer fails the whole answer closed, a 503, never a false.
-    answered = await fga_reads.check_each(client, {r: fga_reads.CheckQuestion(fga_user=subject, relation=r, obj=obj) for r in relations})
-    return MyPermissionsResponse(object=obj, name=name, subject=subject, permissions={r: answered[r] for r in relations})
+    # The door's own gate admitted the caller to the object, so no visibility is asked again.
+    (permissions,) = await _permissions_of(client, subject, [_SelfQuestion(obj=obj, relations=relations)])
+    return MyPermissionsResponse(object=obj, name=name, subject=subject, permissions=permissions)
+
+
+class _SelfQuestion(BaseModel):
+    """What the caller asks about one object: its ``relations``, answered only where it holds ``visible_by`` there."""
+
+    model_config = ConfigDict(frozen=True)
+
+    #: The object, or ``None`` for a name that resolves to none, answered all-false unasked.
+    obj: str | None
+    relations: tuple[str, ...]
+    #: The relation that shows the object to its holder, asked beside the rest; ``None`` where a door's own gate asked it.
+    visible_by: str | None = None
+
+
+async def _permissions_of(client: OpenFgaClient, subject: str, asked: Sequence[_SelfQuestion]) -> list[dict[str, bool]]:
+    """``subject``'s verdict on each question's relations, in the order asked, every (relation, object) pair once in one
+    OpenFGA BatchCheck (:func:`fga_reads.check_each`).
+
+    A question whose object is ``None``, is no object id OpenFGA accepts, or that ``subject`` may not see answers every
+    relation ``false``, so the answer tells an object the caller cannot see from one that is not there no better than a
+    refusal does. An item OpenFGA does not answer fails the whole answer closed, a 503, never a false.
+
+    Raises:
+        ServiceUnavailableError: OpenFGA did not answer an item.
+    """
+    questions: dict[str, fga_reads.CheckQuestion] = {}
+    for question in asked:
+        if question.obj is None or not fga_ids.is_object_id(question.obj):
+            continue
+        for relation in (*question.relations, *(() if question.visible_by is None else (question.visible_by,))):
+            questions.setdefault(_pair(relation, question.obj), fga_reads.CheckQuestion(fga_user=subject, relation=relation, obj=question.obj))
+    answered = await fga_reads.check_each(client, questions)
+
+    def verdicts(question: _SelfQuestion) -> dict[str, bool]:
+        obj = question.obj
+        if obj is None or not fga_ids.is_object_id(obj):
+            return dict.fromkeys(question.relations, False)
+        if question.visible_by is not None and not answered[_pair(question.visible_by, obj)]:
+            return dict.fromkeys(question.relations, False)
+        return {relation: answered[_pair(relation, obj)] for relation in question.relations}
+
+    return [verdicts(question) for question in asked]
+
+
+def _pair(relation: str, obj: str) -> str:
+    """The key of one (relation, object) question: an object id holds no space (:func:`fga_ids.is_object_id`)."""
+    return f"{relation} {obj}"
 
 
 @table_router.post("/{id}/access/my-permissions")
@@ -563,7 +859,12 @@ async def _grant_access(
     context: AuthzContext, *, announcer: Announcer, resolver: Resolver, target: _AccessTarget, hold: _Hold | None = None
 ) -> AccessGrantResponse:
     """Grant one grantable rung (:func:`_change_access`), writing it inside ``hold``, the hold on its object's row where the
-    object has one."""
+    object has one, to a subject no principal names or one an issuer of the deployment names.
+
+    Raises:
+        InvalidInputError: The subject is a principal under an idp id no configured issuer names.
+    """
+    fga_ids.require_a_named_issuer(fga_ids.grantee_object(target.body.user), context.settings.named_idp_ids)
     return await _change_access(
         context,
         announcer=announcer,
@@ -951,6 +1252,92 @@ async def my_classification_permissions(
     """Which classification actions the caller holds on this label — the same self-service read the
     data types carry, and the only way a holder can discover a delegation made to them."""
     return await _my_permissions(context, resolver=resolver, fga_type="classification", id=id)
+
+
+#: What shows each kind of object to its holder, the relation its own self-view door is gated on: a project's base rung
+#: ``member`` (that type defines no reader-tier action), every other kind's ``can_get_metadata``. Asked beside the
+#: actions because not every action implies it (``lakehouse/governed/auth/model.fga``): a table's ``maintainer`` holds
+#: ``can_maintain`` (``maintainer_effective``) while ``can_get_metadata`` reads ``describer_effective`` alone, and a
+#: project's ``decider`` holds ``can_decide_access`` without being a ``member``; so are a ``tagger``'s, a
+#: ``classifier``'s and a bare ``manage_grants`` holder's actions.
+_VISIBLE_BY: Final[frozendict[str, str]] = frozendict(
+    {"table": "can_get_metadata", "namespace": "can_get_metadata", "warehouse": "can_get_metadata", "classification": "can_get_metadata", "project": "member"}
+)
+
+
+async def _asked_object(resolver: Resolver, item: SelfViewItem) -> str | None:
+    """The object ``item`` names, as its own self-view door resolves it (:func:`_target`); ``None`` for a name no object
+    of the kind holds, or one that records no uuid. A one-segment namespace name is a warehouse, which is asked about as
+    a warehouse, never under a namespace's actions.
+
+    Raises:
+        InvalidInputError: A table's or namespace's name has a segment that is not a name.
+    """
+    segments = parse_identifier(item.id)
+    match item.kind:
+        case "table" | "namespace" as kind:
+            require_names(segments)
+            obj = await listed_object(resolver, kind, item.id, segments=segments) if segments else None
+            return obj if obj is not None and obj.startswith(f"{kind}:") else None
+        case _:
+            return f"{item.kind}:{fga_ids.canonical_object_id(segments)}"
+
+
+@self_view_router.post("/my-permissions")
+async def my_permissions_on_many(*, context: AuthzContextDep, resolver: ResolverDep, body: MyPermissionsBatchRequest) -> MyPermissionsBatchResponse:
+    """What the caller may do on each of many objects, for the caller alone, in one OpenFGA round trip: the self-view a
+    list page asks once for every row it shows and every action each row offers.
+
+    Each item names an object as its own self-view door takes it (a table or namespace by name, resolved through the
+    request's resolver as every door resolves one; a warehouse, project or classification label by id) and the actions
+    asked, every ``can_*`` the model defines on the kind when it names none. An object the caller may not see (the
+    relation its own door is gated on: ``can_get_metadata``, a project's ``member``), and a name no object holds, are
+    answered every action ``false`` alike, so the answer discloses nothing a refusal would not. Every (relation, object)
+    pair, and each object's visibility, is asked in one BatchCheck (:func:`_permissions_of`).
+
+    Takes no subject: the subject is the caller's verified principal and nothing else, as on the per-object door. Not
+    audited, as that door is not: a caller learning their own permissions learns nothing an attempt would not tell them.
+    \f
+
+    Raises:
+        InvalidInputError: An action is no ``can_*`` the model defines on its kind, a name holds a segment that is not a
+            name, the items ask more than ``MOST_SELF_VIEW_QUESTIONS`` (relation, object) pairs, each object's
+            visibility counted among them where its item does not ask it, or they name more than
+            ``MOST_TABLES_IN_A_BATCH`` tables and namespaces.
+        UnsupportedOperationError: Authorization is off, so there are no verdicts to answer.
+        UnauthenticatedError: Nobody is signed in.
+        ServiceUnavailableError: OpenFGA, or the store a name is resolved through, did not answer.
+    """
+    client = decisions.require_fga(context.settings, context.client, feature="permission self-view")
+    if context.token is None:
+        raise UnauthenticatedError("the permission self-view needs an authenticated caller")
+    asked: list[tuple[str, ...]] = []
+    for item in body.items:
+        defined = _can_relations(item.kind)
+        if item.relations is not None and (unknown := sorted(set(item.relations) - set(defined))):
+            raise InvalidInputError(f"{', '.join(map(repr, unknown))} is not a can_* relation on {item.kind}")
+        asked.append(tuple(item.relations) if item.relations is not None else defined)
+    # Each object's visibility is a pair the BatchCheck asks too, unless the item asks it itself, so the bound holds the
+    # whole BatchCheck to one wave of OpenFGA requests (`fga_reads._MOST_PARALLEL_BATCHES` of `fga_reads.CHECKS_PER_BATCH`).
+    pairs = sum(len({*relations, _VISIBLE_BY[item.kind]}) for item, relations in zip(body.items, asked, strict=True))
+    if pairs > MOST_SELF_VIEW_QUESTIONS:
+        raise InvalidInputError(
+            f"the items ask {pairs} (relation, object) pairs, each object's visibility among them; one request asks at most {MOST_SELF_VIEW_QUESTIONS}"
+        )
+    # Every name is resolved through the store, so the names one request may ask about are capped as a batch door's are
+    # ([[LH-585]]), and refused before any resolves; and resolved one after another, as the batch gate resolves its
+    # (`route_guard`), so one request holds one request thread at a time rather than the pool.
+    if (named := sum(item.kind in ("table", "namespace") for item in body.items)) > MOST_TABLES_IN_A_BATCH:
+        raise InvalidInputError(f"one request names at most {MOST_TABLES_IN_A_BATCH} tables and namespaces, and this one names {named}")
+    objects = [await _asked_object(resolver, item) for item in body.items]
+    subject = fga_ids.user_object(context.token.subject)
+    questions = [
+        _SelfQuestion(obj=obj, relations=relations, visible_by=_VISIBLE_BY[item.kind]) for item, obj, relations in zip(body.items, objects, asked, strict=True)
+    ]
+    verdicts = await _permissions_of(client, subject, questions)
+    return MyPermissionsBatchResponse(
+        results=[ObjectPermissions(kind=item.kind, id=item.id, permissions=permissions) for item, permissions in zip(body.items, verdicts, strict=True)]
+    )
 
 
 def _graph_node(node_id: str) -> GraphNode:

@@ -366,6 +366,9 @@ _TABLE = "table:0b6f8a52-4c1e-4f7a-9d3e-2a1c5b7e9f01"
 
 #: The door's refusal of `alice`, bare or as the stored user id `user:alice`, which names the same string.
 _NOT_A_PRINCIPAL = "'alice' is not a principal: 'alice' names no identity provider: a principal is '<idp-id>~<subject>'"
+#: The door's refusal of a principal under an idp id no issuer of this catalog names, which names that idp id and none
+#: the catalog's configuration names.
+_NO_ISSUER_NAMES = "no issuer this deployment names gives the idp id 'okta', so 'okta~alice' is nobody a grant can reach"
 
 
 @pytest.mark.parametrize(
@@ -381,6 +384,7 @@ _NOT_A_PRINCIPAL = "'alice' is not a principal: 'alice' names no identity provid
         ),
         pytest.param("alice", 400, "application/problem+json", {"detail": _NOT_A_PRINCIPAL}, [], id="a-bare-name-is-refused"),
         pytest.param("user:alice", 400, "application/problem+json", {"detail": _NOT_A_PRINCIPAL}, [], id="a-user-id-naming-no-principal-is-refused"),
+        pytest.param("okta~alice", 400, "application/problem+json", {"detail": _NO_ISSUER_NAMES}, [], id="a-principal-no-configured-issuer-names-is-refused"),
     ],
 )
 def test_a_seeded_tuple_names_a_principal_and_a_bare_name_is_refused(

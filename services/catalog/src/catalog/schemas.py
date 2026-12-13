@@ -117,6 +117,72 @@ class MyPermissionsResponse(BaseModel):
     permissions: dict[str, bool]
 
 
+#: The most (relation, object) questions one batch self-view asks: what one BatchCheck wave of OpenFGA answers
+#: (`lakehouse.governed.fga_reads`), and a page of a console's rows with every action each offers.
+MOST_SELF_VIEW_QUESTIONS: Final = 1000
+
+#: The kinds of object a caller may ask its own permissions on, each as its own self-view door takes it.
+type SelfViewKind = Literal["table", "namespace", "warehouse", "project", "classification"]
+
+
+class SelfViewItem(RequestBody):
+    """One object the caller asks about: a table or namespace by its name, a warehouse, project or classification label
+    by its id, and the ``can_*`` actions asked, every one the model defines on the kind when none are named."""
+
+    kind: SelfViewKind
+    id: str
+    relations: list[str] | None = Field(default=None, min_length=1)
+
+
+class MyPermissionsBatchRequest(RequestBody):
+    """The objects the caller asks its own permissions on, at most ``MOST_SELF_VIEW_QUESTIONS`` (relation, object) pairs
+    in all, each object's visibility (``can_get_metadata``, a project's ``member``) counted among them where its item
+    does not ask it."""
+
+    items: list[SelfViewItem] = Field(min_length=1, max_length=MOST_SELF_VIEW_QUESTIONS)
+
+
+class ObjectPermissions(BaseModel):
+    """The caller's verdict on each action asked about one object, keyed as the request named it. Every action is
+    ``false`` on an object the caller may not see, and on a name no object holds, alike."""
+
+    kind: SelfViewKind
+    id: str
+    permissions: dict[str, bool]
+
+
+class MyPermissionsBatchResponse(BaseModel):
+    """The caller's verdicts, one entry per item asked, in the order asked."""
+
+    results: list[ObjectPermissions]
+
+
+#: The kinds of object a grant listing of a project, a warehouse or a namespace names.
+type GrantKind = Literal["project", "role", "warehouse", "namespace", "table"]
+
+
+class ScopedGrant(BaseModel):
+    """One tuple granting ``relation`` on ``object`` to ``user``, as the store holds it."""
+
+    kind: GrantKind
+    #: The object as OpenFGA holds it: a table or namespace by its uuid (``table:<uuid>``), anything else by its id.
+    object: str
+    #: The name it holds now: a table's or namespace's catalog id, a role's name, a project's or warehouse's id.
+    name: str
+    #: The subject as the store holds it, a principal's ``user:<key>`` percent-encoded or a userset as written, which a
+    #: revoke sends back.
+    user: str
+    relation: str
+
+
+class ScopedGrantPage(BaseModel):
+    """A page of grants, ordered by object and ending at an object's last grant, and the token that resumes the listing
+    after that object; no token once the listing is done."""
+
+    grants: list[ScopedGrant]
+    page_token: str | None = None
+
+
 class AccessCheckRequest(RequestBody):
     """A simulated authorization question — does ``user`` hold ``relation`` on this object?
 
@@ -1037,6 +1103,11 @@ class MeProject(BaseModel):
     role: Literal["admin", "member"]
 
 
+#: A lookup ``/management/v1/me`` makes of OpenFGA: the two estate verbs, and the projects the caller administers and
+#: the ones it is a member of.
+type MeLookup = Literal["estate_admin", "can_create_project", "admin_projects", "member_projects"]
+
+
 class MeResponse(BaseModel):
     """The caller's self-describe: verified claims + effective (possibly degraded) FGA standing."""
 
@@ -1047,6 +1118,10 @@ class MeResponse(BaseModel):
     #: Whether ``POST /management/v1/projects`` would admit the caller: the estate admin or an operator (ADR 0143).
     can_create_project: bool
     projects: list[MeProject]
+    #: The lookups OpenFGA did not answer within the request's budget, each read as the answer that grants nothing
+    #: (``false``, or no project), so a reader tells "you belong to no project" from "could not be read". Empty when every
+    #: lookup answered.
+    unanswered: list[MeLookup] = Field(default_factory=list)
 
 
 #: The membership ladder the members API will grant, most privileged first, and the request type that
@@ -1243,12 +1318,16 @@ class ProjectWarehouse(BaseModel):
 
 
 class ProjectResponse(BaseModel):
-    """A tenant: its name, the warehouses that stand in it, its effective FGA admins (``[]`` when FGA is off or
-    unavailable: degraded, never fabricated), and its deletion protection."""
+    """A tenant: its name, the warehouses that stand in it, its effective FGA admins (``[]`` when FGA is off, and
+    ``[]`` with ``admins_unanswered`` when OpenFGA did not answer: degraded, never fabricated), and its deletion
+    protection."""
 
     project: str
     warehouses: list[ProjectWarehouse]
     admins: list[str]
+    #: Whether OpenFGA did not answer who administers the project, so ``admins`` is empty for want of an answer and
+    #: says nothing about who administers it.
+    admins_unanswered: bool = False
     #: Whether the project's delete is refused without `force=true` ([[LH-549]]), set and cleared through
     #: `POST /management/v1/projects/{project_id}/protection`.
     protected: bool = False

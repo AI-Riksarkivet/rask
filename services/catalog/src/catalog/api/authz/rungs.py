@@ -272,6 +272,8 @@ OWNER_SUFFIX_RELATION: Final[frozendict[str, frozendict[str, str]]] = frozendict
                 # each type's map is its own, and a suffix it does not declare is refused.
                 "access/my-permissions": "can_get_metadata",
                 "access/graph": "can_review_access",
+                # Every grant on the namespace and beneath it: the same disclosure as its access listing, so the same rung.
+                "grants": "can_review_access",
                 # The rungs the declaring identity recorded here: who holds what, so the rung that reads assignments. The
                 # declaring identity, which holds no rung here, is admitted in its place (`route_guard`).
                 DECLARED_GRANTS_SUFFIX: "can_read_assignments",

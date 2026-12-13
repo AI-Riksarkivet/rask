@@ -192,6 +192,7 @@ _DOORS: list[_Door] = [
         refused=_NOT_FOUND,
     ),
     _Refusing(method="POST", route="/management/v1/projects/{id}/access/my-permissions", params={"id": PROJECT}),
+    _Refusing(method="GET", route="/management/v1/projects/{id}/grants", params={"id": PROJECT}),
     _Refusing(method="POST", route="/management/v1/projects/{id}/access/list", params={"id": PROJECT}, body={}),
     _Refusing(method="GET", route="/management/v1/projects/{id}/access/declared", params={"id": PROJECT}),
     _Refusing(
@@ -227,6 +228,7 @@ _DOORS: list[_Door] = [
     _Refusing(method="POST", route="/management/v1/warehouses/{warehouse_id}/validate", params={"warehouse_id": WAREHOUSE}, refused=_NOT_FOUND),
     _Refusing(method="GET", route="/management/v1/warehouses/{warehouse_id}/trash", params={"warehouse_id": WAREHOUSE}),
     _Refusing(method="GET", route="/management/v1/warehouses/{warehouse_id}/statistics", params={"warehouse_id": WAREHOUSE}),
+    _Refusing(method="GET", route="/management/v1/warehouses/{warehouse_id}/grants", params={"warehouse_id": WAREHOUSE}),
     # Maintenance's reclaim of a trash record, every door asked before any record is read, so the uuid names none.
     _Refusing(method="POST", route="/management/v1/trash/{kind}/{uuid}/credentials", params={"kind": "table", "uuid": ROLE}),
     _Refusing(method="POST", route="/management/v1/trash/{kind}/{uuid}/release", params={"kind": "table", "uuid": ROLE}),
@@ -261,6 +263,18 @@ _DOORS: list[_Door] = [
         route="/management/v1/decisions/check",
         body={"user": "dex~alice", "relation": "can_read_data", "tables": [TABLE]},
         shown={"allowed": {}, "tables": {TABLE: {"allowed": False, "table_uuid": None, "namespace_uuid": None}}},
+    ),
+    # The caller's own permissions on many objects, each it may not see answered as one nothing holds.
+    _Listing(
+        method="POST",
+        route="/management/v1/access/my-permissions",
+        body={"items": [{"kind": "table", "id": TABLE, "relations": ["can_drop"]}, {"kind": "project", "id": PROJECT, "relations": ["can_administer"]}]},
+        shown={
+            "results": [
+                {"kind": "table", "id": TABLE, "permissions": {"can_drop": False}},
+                {"kind": "project", "id": PROJECT, "permissions": {"can_administer": False}},
+            ]
+        },
     ),
     _Listing(method="GET", route="/management/v1/projects", shown={"projects": [], "page_token": None}),
     _Listing(method="GET", route="/management/v1/warehouses", shown={"warehouses": []}),

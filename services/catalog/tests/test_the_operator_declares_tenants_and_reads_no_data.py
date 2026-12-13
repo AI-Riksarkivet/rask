@@ -68,7 +68,10 @@ def test_the_operator_makes_a_project_git_declares_and_sets_its_protection(estat
     made_again = estate.client.post("/management/v1/projects", json={"id": PROJECT}, headers=estate.bearer(ROOT))
 
     assert _refusal(made_again) == GIT_OWNS_IT
-    assert (made.status_code, made.json()) == (200, {"project": PROJECT, "warehouses": [], "admins": [], "protected": False, "managed_by": "git"})
+    assert (made.status_code, made.json()) == (
+        200,
+        {"project": PROJECT, "warehouses": [], "admins": [], "admins_unanswered": False, "protected": False, "managed_by": "git"},
+    )
     assert (declared_again.status_code, declared_again.json()["protected"]) == (200, True), declared_again.text
     assert [event.object_id for event in announced.events if event.action == "project_created"] == [f"project:{PROJECT}"]
     assert (armed.status_code, armed.json()) == (200, {"id": PROJECT, "protected": True})
@@ -76,6 +79,7 @@ def test_the_operator_makes_a_project_git_declares_and_sets_its_protection(estat
         "project": PROJECT,
         "warehouses": [],
         "admins": [],
+        "admins_unanswered": False,
         "protected": True,
         "protected_by": estate.person(OPERATOR),
         "managed_by": "git",
@@ -104,7 +108,7 @@ def test_a_project_is_marked_only_by_adopting_it_and_released_only_by_its_releas
     assert (declared.status_code, declared.json()["code"], declared.json()["type"]) == (409, 2, NOT_GITS)
     assert read.status_code == 404, "the operator reads only what git declares"
     assert filed == []
-    as_made = {"project": PROJECT, "warehouses": [], "admins": [f"dex~{ROOT}"], "protected": False, "managed_by": "self"}
+    as_made = {"project": PROJECT, "warehouses": [], "admins": [f"dex~{ROOT}"], "admins_unanswered": False, "protected": False, "managed_by": "self"}
     assert after_creates == stood == as_made | {"protected_by": None}
     assert adopted == as_made | {"managed_by": "git"}
     assert granted.status_code == 200, granted.text

@@ -26,7 +26,7 @@ from typing import Self
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from lakehouse.governed.principal import CLIENT_IDP_SUFFIX, is_machine_idp, require_idp_id
+from lakehouse.governed.principal import CLIENT_IDP_SUFFIX, SERVICE_ACCOUNT_IDP, is_machine_idp, require_idp_id
 
 
 class FgaSettings:
@@ -222,6 +222,17 @@ class OidcSettings:
             refusals = "; ".join(str(error["msg"]).removeprefix("Value error, ") for error in exc.errors())
             raise ValueError(f"RASK_OIDC_ISSUER's settings are refused: {refusals}") from None
         return [primary, *self.oidc_providers]
+
+    @property
+    def named_idp_ids(self) -> frozenset[str]:
+        """Every idp id a caller of this deployment can be a principal of: each issuer's people, its clients and its Dex
+        connectors, and the cluster's service accounts where a service-account issuer is named. A grant to a principal
+        under any other idp id names nobody a token can prove, so the grant doors refuse it
+        (`lakehouse.governed.fga_ids.require_a_named_issuer`)."""
+        named = {idp_id for provider in self.oidc_person_providers for idp_id in provider.idp_ids}
+        if self.sa_issuer:
+            named.add(SERVICE_ACCOUNT_IDP)
+        return frozenset(named)
 
     @model_validator(mode="after")
     def _validate_person_naming(self) -> Self:

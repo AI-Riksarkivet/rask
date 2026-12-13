@@ -6,6 +6,7 @@ A subject becomes a ``user`` only through :func:`user_object`, and a table or na
 """
 
 import unicodedata
+from collections.abc import Collection
 from typing import Final
 from urllib.parse import unquote
 
@@ -55,6 +56,30 @@ def grantee_object(grantee: str) -> str:
     if typed and kind != "user" and kind in model_types():
         return grantee
     return user_object(subject_of(rest) if typed and kind == "user" else grantee)
+
+
+def require_a_named_issuer(user: str, idp_ids: Collection[str]) -> str:
+    """``user``, an OpenFGA user a grant writes (:func:`grantee_object`'s answer), when no principal is named in it or its
+    principal's idp id is one of ``idp_ids``, the deployment's (``OidcSettings.named_idp_ids``).
+
+    A principal under an idp id no configured issuer names is no caller any token can prove, so its grant would be a
+    tuple nobody holds, and one a later issuer configured under that id would hand to whoever it names. A typed object
+    other than a user (``role:<id>#assignee``) and the wildcard ``user:*`` name no principal and pass.
+
+    Raises:
+        InvalidInputError: The principal's idp id is not among ``idp_ids``; the message names it.
+    """
+    kind, typed, rest = user.partition(":")
+    if kind != "user" or not typed or user == USER_WILDCARD or "#" in rest:
+        return user
+    try:
+        principal = Principal.parse(subject_of(rest))
+    except ValueError as exc:
+        raise InvalidInputError(f"{subject_of(rest)!r} is not a principal: {exc}") from exc
+    if principal.idp_id not in idp_ids:
+        # Names only what the caller sent: which issuers the deployment names is its configuration, not a grantor's.
+        raise InvalidInputError(f"no issuer this deployment names gives the idp id {principal.idp_id!r}, so {principal.key!r} is nobody a grant can reach")
+    return user
 
 
 def is_object_id(obj: str) -> bool:

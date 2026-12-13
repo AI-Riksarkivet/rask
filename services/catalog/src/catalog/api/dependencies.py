@@ -367,6 +367,12 @@ class Resolver:
         served = await _resolve_warehouse_root(self._request, self._settings, warehouse_id)
         return served.project if served is not None else None
 
+    async def warehouse_root(self, warehouse_id: str) -> str | None:
+        """The root warehouse ``warehouse_id`` is served from, read as the request routes it; ``None`` for an id no
+        warehouse that stands holds."""
+        served = await _resolve_warehouse_root(self._request, self._settings, warehouse_id)
+        return served.root_uri if served is not None else None
+
     async def require_active_warehouse(self, warehouse_id: str) -> None:
         """Refuse a name in a deactivated warehouse, asked once the caller is known to be admitted at the door.
 

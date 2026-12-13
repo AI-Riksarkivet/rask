@@ -88,6 +88,8 @@ for _router in (
     access.warehouse_router,
     access.project_router,
     access.classification_router,
+    access.self_view_router,
+    access.warehouses_router,
     access_admin.management_router,
     decisions.management_router,
     events.management_router,

@@ -118,14 +118,16 @@ _ADMINS_TIMEOUT_SECONDS = 2.0
 _DECLARES: Final = "can_declare_projects"
 
 
-async def _admins_for(client: OpenFgaClient | None, settings: FgaSettings, project: str) -> list[str]:
-    """The project's effective ``can_administer`` subjects via ``fga_reads.list_users`` (#51), or ``[]``.
+async def _admins_for(client: OpenFgaClient | None, settings: FgaSettings, project: str) -> list[str] | None:
+    """The project's effective ``can_administer`` subjects via ``fga_reads.list_users`` (#51); ``None`` where OpenFGA did
+    not answer.
 
-    Degrades on an outage: FGA off yields ``[]`` outright (on with no client wired it is the 503 every gate answers); an OpenFGA outage
-    (``ServiceUnavailableError``) or a lookup blowing the per-call ``_ADMINS_TIMEOUT_SECONDS`` budget is
-    logged and yields ``[]`` too, so the registry-derived facts still serve while the authz lookup is
-    down or slow. The estate gate already ran fail-closed before this, so a degraded ``admins`` is a
-    display gap, not an authz gap.
+    FGA off yields ``[]`` outright (on with no client wired it is the 503 every gate answers). An OpenFGA outage
+    (``ServiceUnavailableError``) or a lookup blowing the per-call ``_ADMINS_TIMEOUT_SECONDS`` budget is logged and
+    yields ``None``, which the answer reports as ``admins_unanswered`` beside an empty ``admins``, so the registry-derived
+    facts still serve while the authz lookup is down or slow and no reader takes the empty list for a project nobody
+    administers. The estate gate already ran fail-closed before this, so a degraded ``admins`` is a display gap, not an
+    authz gap.
     """
     if (client := decisions.wired(settings, client)) is None:
         return []
@@ -134,7 +136,7 @@ async def _admins_for(client: OpenFgaClient | None, settings: FgaSettings, proje
             return await fga_reads.list_users(client, relation="can_administer", obj=fga_ids.project_object(project), retry=fga_resilience.ONE_ATTEMPT)
     except ServiceUnavailableError, TimeoutError:
         log.warning("project_admins_unavailable", extra={"project": project})
-        return []
+        return None
 
 
 class Tenant(BaseModel):
@@ -150,13 +152,15 @@ class Tenant(BaseModel):
     record: ProjectRecord
     warehouses: list[ProjectWarehouse] = Field(default_factory=list)
 
-    def response(self, admins: list[str]) -> ProjectResponse:
-        """The tenant as its read answers it, with ``admins`` as its effective admins."""
+    def response(self, admins: list[str] | None) -> ProjectResponse:
+        """The tenant as its read answers it, with ``admins`` as its effective admins; ``None`` where OpenFGA did not
+        answer who they are."""
         record = self.record
         return ProjectResponse(
             project=record.id,
             warehouses=self.warehouses,
-            admins=admins,
+            admins=admins or [],
+            admins_unanswered=admins is None,
             protected=record.protected,
             protected_by=record.protected_by,
             managed_by=GIT if record.managed_by == GIT else "self",
@@ -201,6 +205,9 @@ async def create_project(
     admin = object_grants.project_admin_for(context.token, body.admin) if claim is None else None
     verb = "can_create_project" if claim is None else _DECLARES
     await door_gates.require_relation(context, relation=verb, obj=context.settings.fga_root_object)
+    # After the gate, so a caller the door refuses learns nothing of which issuers the deployment names.
+    if body.admin is not None and admin is not None:
+        fga_ids.require_a_named_issuer(fga_ids.user_object(admin), context.settings.named_idp_ids)
     # Judged before the create files what it announces, so a create refused here announces nothing.
     async with database.reading() as session:
         stands = await project_registry.get_project(session, project_id)
@@ -375,8 +382,8 @@ async def list_projects(*, context: AuthzContextDep, database: DatabaseDep, limi
     """A page of the caller's tenants, in their order of creation: every tenant for the estate admin, else the ones the
     caller is a member of; and the token that resumes after it.
 
-    ``admins`` degrades to ``[]`` when FGA is off or the ``list_users`` lookup is unavailable — the registry
-    facts still serve; the visibility decision itself fails closed (``_sees_every_project``)."""
+    ``admins`` is ``[]`` when FGA is off, and ``[]`` with ``admins_unanswered`` when the ``list_users`` lookup is
+    unavailable: the registry facts still serve; the visibility decision itself fails closed (``_sees_every_project``)."""
     every = await _sees_every_project(context)
 
     async def fetch(after: ListingKey | None, size: int) -> list[tuple[ListingKey, ProjectRecord]]:
@@ -398,7 +405,7 @@ async def list_projects(*, context: AuthzContextDep, database: DatabaseDep, limi
     # The per-project admins lookups run CONCURRENTLY: sequential awaits would stack N × the per-call
     # budget on a slow OpenFGA (a brownout, not an outage) and blow past the caller's request deadline;
     # gathered, the worst case is ONE _ADMINS_TIMEOUT_SECONDS regardless of tenant count (each call
-    # still degrades to [] on its own expiry — see _admins_for).
+    # still degrades to an unanswered admins on its own expiry — see _admins_for).
     admins = await asyncio.gather(*(_admins_for(context.client, context.settings, tenant.record.id) for tenant in tenants))
     return ProjectListing(projects=[tenant.response(held) for tenant, held in zip(tenants, admins, strict=True)], page_token=listing_token(last))
 

@@ -125,6 +125,87 @@ def test_reports_the_callers_own_verdicts(
     assert {relation: answered.json()["permissions"][relation] for relation in allowed} == allowed
 
 
+@pytest.fixture
+def round_trips(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """How many checks each BatchCheck the catalog sends asks, one entry a call of the client's ``batch_check``: the
+    SDK sends one call's checks as one wave of parallel requests."""
+    calls: list[int] = []
+    batch_check = OpenFgaClient.batch_check
+
+    async def counted(client: OpenFgaClient, body: Any, **kwargs: Any) -> Any:  # noqa: ANN401 — the SDK's untyped request and answer
+        calls.append(len(body.checks))
+        return await batch_check(client, body, **kwargs)
+
+    monkeypatch.setattr(OpenFgaClient, "batch_check", counted)
+    return calls
+
+
+def _projects(count: int, *relations: str) -> list[dict[str, Any]]:
+    return [{"kind": "project", "id": f"p{index}", "relations": list(relations)} for index in range(count)]
+
+
+@pytest.mark.parametrize(
+    ("items", "status"),
+    [
+        pytest.param(None, 200, id="objects-seen-unseen-and-absent-in-one-round-trip"),
+        pytest.param(_projects(500, "can_administer"), 200, id="a-thousand-pairs-in-one-round-trip"),
+        pytest.param([*_projects(499, "can_administer"), *_projects(1, "can_administer", "can_create_warehouse")], 400, id="one-pair-more-is-refused"),
+        pytest.param(
+            [{"kind": "table", "id": f"lance_catalog$db$t{index}", "relations": ["can_get_metadata"]} for index in range(101)],
+            400,
+            id="a-hundred-and-one-names-to-resolve-are-refused",
+        ),
+    ],
+)
+def test_the_callers_permissions_on_many_objects_are_answered_in_one_round_trip(
+    governed_catalog: Any,  # noqa: ANN401 — the catalog conftest's GovernedCatalog
+    round_trips: list[int],
+    items: list[dict[str, Any]] | None,
+    status: int,
+) -> None:
+    """``POST /management/v1/access/my-permissions`` answers bob, a reader of one namespace, his verdict on each object he
+    names, in one BatchCheck: what the real model gives him on a table he sees, and every action false on a namespace he
+    cannot see, on a name nothing holds and on a project he is no member of, alike. Ids that need no resolution carry the
+    thousand pairs; a hundred and one names, each resolved through the store, are refused before any is. A table he maintains and cannot see
+    answers ``can_maintain`` false too: the model's ``maintainer`` holds that action without ``can_get_metadata``, so
+    only the visibility asked beside it keeps the answer from telling him the table is there. At most a thousand (relation, object)
+    pairs, each object's visibility among them, are asked; one more is refused before anything is asked."""
+    catalog = governed_catalog
+    for namespace in ("db", "hidden"):
+        assert catalog.create_in_the_estate("alice", namespace).status_code == 200
+    catalog.create_table("alice", "lance_catalog$db$t")
+    catalog.create_table("alice", "lance_catalog$hidden$h")
+    catalog.ok("/management/v1/namespace/lance_catalog$db/access/grant", "alice", json={"user": "dex~bob", "relation": "reader"})
+    catalog.ok("/management/v1/table/lance_catalog$hidden$h/access/grant", "alice", json={"user": "dex~bob", "relation": "maintainer"})
+    seen = [
+        {"kind": "table", "id": "lance_catalog$db$t", "relations": ["can_get_metadata", "can_read_data", "can_drop"]},
+        {"kind": "namespace", "id": "lance_catalog$hidden", "relations": ["can_get_metadata", "can_create_table"]},
+        {"kind": "table", "id": "lance_catalog$hidden$h", "relations": ["can_maintain"]},
+        {"kind": "table", "id": "lance_catalog$db$absent", "relations": ["can_get_metadata"]},
+        {"kind": "project", "id": "p1", "relations": ["can_administer"]},
+    ]
+    round_trips.clear()
+
+    answered = catalog.client.post("/management/v1/access/my-permissions", json={"items": items or seen}, headers=catalog.bearer("bob"))
+
+    if status == 400:
+        assert (answered.status_code, answered.json().get("code"), round_trips) == (400, 13, [])
+        return
+    assert answered.status_code == 200, answered.text
+    results = answered.json()["results"]
+    assert len(round_trips) == 1 and round_trips[0] <= 1000, round_trips
+    if items is not None:
+        assert (len(results), any(any(result["permissions"].values()) for result in results)) == (500, False)
+        return
+    assert results == [
+        {"kind": "table", "id": "lance_catalog$db$t", "permissions": {"can_get_metadata": True, "can_read_data": True, "can_drop": False}},
+        {"kind": "namespace", "id": "lance_catalog$hidden", "permissions": {"can_get_metadata": False, "can_create_table": False}},
+        {"kind": "table", "id": "lance_catalog$hidden$h", "permissions": {"can_maintain": False}},
+        {"kind": "table", "id": "lance_catalog$db$absent", "permissions": {"can_get_metadata": False}},
+        {"kind": "project", "id": "p1", "permissions": {"can_administer": False}},
+    ]
+
+
 def test_no_token_is_refused_rather_than_answered_for_anonymous() -> None:
     """The siblings fall back to "anonymous" for their AUDIT row; here the subject IS the subject of
     every Check, so an anonymous fallback would silently answer a different question."""

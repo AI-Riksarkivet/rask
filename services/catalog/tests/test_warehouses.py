@@ -334,6 +334,13 @@ def test_a_machine_that_mints_a_project_names_its_person_admin_and_holds_nothing
         with pytest.raises(InvalidInputError):
             _create_project_as(settings, machine, proj_ep.CreateProjectRequest(id="acme", admin=unnamed), openfga_store)
         assert seeding.read_project(catalog_database.url, "acme") is None, f"a refused create ({unnamed!r}) wrote the tenant anyway"
+    # The admin's issuer is judged after the door's gate: a machine the door refuses is refused alike whichever issuer
+    # it names, so it learns nothing of which the deployment names; one the door admits is refused the unnamed issuer.
+    stranger = ServicePrincipal.for_account("system:serviceaccount:ops:stranger")
+    with pytest.raises(PermissionDeniedError):
+        _create_project_as(settings, stranger, proj_ep.CreateProjectRequest(id="acme", admin="okta~alice"), openfga_store)
+    with pytest.raises(InvalidInputError, match="the idp id 'okta'"):
+        _create_project_as(settings, machine, proj_ep.CreateProjectRequest(id="acme", admin="okta~alice"), openfga_store)
 
     minted = _create_project_as(settings, machine, proj_ep.CreateProjectRequest(id="acme", admin="dex~alice"), openfga_store)
 

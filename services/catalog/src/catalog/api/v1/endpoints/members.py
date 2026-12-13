@@ -178,7 +178,7 @@ async def grant_member(
     obj = fga_ids.project_object(project_id)
     declaring = await _admitted(context, relation=payload.relation, project_id=project_id)
     wired = _client_or_conflict(context.client, context.settings)
-    user = _user_string(payload.user)
+    user = fga_ids.require_a_named_issuer(_user_string(payload.user), context.settings.named_idp_ids)
     actor = caller_subject(context.token)
     if declaring:
         await grant_authority.refuse_self_elevation(wired, user=actor, grantee=user, relation=payload.relation, obj=obj)

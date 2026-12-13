@@ -158,7 +158,7 @@ def test_admins_degrade_on_fga_outage(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ep.fga_reads, "list_users", _outage)
     result = _list(_settings(fga_enabled=True), token=_BOB, client=_client())
     assert [p.project for p in result] == ["acme", "globex"]
-    assert all(p.admins == [] for p in result)
+    assert [(p.admins, p.admins_unanswered) for p in result] == [([], True), ([], True)]  # empty for want of an answer, and said so
 
 
 @pytest.mark.usefixtures("tenants")

@@ -20,7 +20,8 @@ the callers the door admits.
 ``projects`` comes from the #51 ``fga_reads.list_objects`` wrapper on the ``project`` type — ``can_administer``
 first, then ``member`` (the model folds admins into members, so the admin-first pass wins the dedupe).
 All lookups share one 2s wall-clock budget and each degrades on its own outage/expiry: an OpenFGA
-brownout costs display fidelity, never the whole self-describe. None of them are audited — the #41 trail
+brownout costs display fidelity, never the whole self-describe, and the answer names each lookup that did not answer
+(``unanswered``), so the shell says "could not be read" rather than showing an empty state. None of them are audited — the #41 trail
 records authorization *decisions* (allow/deny gates), and these gate nothing (the ``/management/v1/projects``
 ``_admins_for`` precedent). FGA off → ``estate_admin=true``, ``projects=[]`` (dev parity: every
 ``require_*`` gate is a no-op there, so the caller genuinely can do everything).
@@ -36,7 +37,7 @@ from openfga_sdk import OpenFgaClient
 from catalog.api.authz import decisions
 from catalog.api.authz.context import AuthzContextDep
 from catalog.api.security import Caller
-from catalog.schemas import MeProject, MeResponse
+from catalog.schemas import MeLookup, MeProject, MeResponse
 from lakehouse.governed import fga_reads, fga_resilience
 from lakehouse.governed.idp_identity import PersonPrincipal
 from lakehouse.governed.settings import FgaSettings
@@ -64,33 +65,34 @@ def _claim(token: Caller, name: str) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
-async def _estate_standing(client: OpenFgaClient, settings: FgaSettings, sub: str, *, relation: str, deadline: float) -> bool:
-    """Whether the caller holds ``relation`` on the fixed root object, or ``False`` when OpenFGA cannot say.
+async def _estate_standing(client: OpenFgaClient, settings: FgaSettings, sub: str, *, relation: str, deadline: float) -> bool | None:
+    """Whether the caller holds ``relation`` on the fixed root object; ``None`` when OpenFGA cannot say.
 
-    Display-only (gates nothing here), so it is not audited and degrades to ``False`` on an OpenFGA
-    outage or budget expiry — fail-safe: a broken authz layer must never paint admin surfaces onto the
-    shell (each door behind them still fails closed on its own).
+    Display-only (gates nothing here), so it is not audited, and an OpenFGA outage or budget expiry is answered ``None``,
+    which the caller reads as ``False`` and names among ``unanswered`` — fail-safe: a broken authz layer must never paint
+    admin surfaces onto the shell (each door behind them still fails closed on its own).
     """
     try:
         async with asyncio.timeout_at(deadline):
             return await fga_reads.check(client, user=sub, relation=relation, obj=settings.fga_root_object, retry=fga_resilience.ONE_ATTEMPT)
     except ServiceUnavailableError, TimeoutError:
         log.warning("me_estate_standing_unavailable", extra={"relation": relation})
-        return False
+        return None
 
 
-async def _project_ids(client: OpenFgaClient, sub: str, relation: str, *, deadline: float) -> list[str]:
-    """The project ids the caller holds ``relation`` on, via ``fga_reads.list_objects`` (#51) — sorted.
+async def _project_ids(client: OpenFgaClient, sub: str, relation: str, *, deadline: float) -> list[str] | None:
+    """The project ids the caller holds ``relation`` on, via ``fga_reads.list_objects`` (#51) — sorted; ``None`` when
+    OpenFGA cannot say.
 
-    Degrades to ``[]`` PER RELATION on an outage or budget expiry (never 5xxes the endpoint): a missing
-    member list still leaves the admin list serving, and vice versa.
+    Answered PER RELATION, never 5xxing the endpoint: a missing member list still leaves the admin list serving, and vice
+    versa.
     """
     try:
         async with asyncio.timeout_at(deadline):
             objects = (await fga_reads.list_objects(client, user=sub, relation=relation, object_type="project", retry=fga_resilience.ONE_ATTEMPT)).objects
     except ServiceUnavailableError, TimeoutError:
         log.warning("me_projects_unavailable", extra={"relation": relation})
-        return []
+        return None
     return sorted(o.removeprefix("project:") for o in objects)
 
 
@@ -100,7 +102,8 @@ async def get_me(context: AuthzContextDep) -> MeResponse:
 
     Any verified token → 200; anonymous → 401. FGA off → ``estate_admin=true``, ``can_create_project=true`` + ``projects=[]`` (dev
     parity). With FGA on, the lookups are display-only and DEGRADE per relation on an OpenFGA
-    outage/brownout — this endpoint never 5xxes over authz-lookup health."""
+    outage/brownout — this endpoint never 5xxes over authz-lookup health, and names each lookup that did not answer in
+    ``unanswered``."""
     # Authn floor: with FGA on the router-wide authorize already 401'd an anonymous call; with FGA off it
     # is a no-op, so the contract's 401 is enforced here — there is no self to describe without a token.
     if context.token is None:
@@ -117,9 +120,23 @@ async def get_me(context: AuthzContextDep) -> MeResponse:
     can_create_project = await _estate_standing(client, context.settings, context.token.subject, relation="can_create_project", deadline=deadline)
     admin_ids = await _project_ids(client, context.token.subject, "can_administer", deadline=deadline)
     member_ids = await _project_ids(client, context.token.subject, "member", deadline=deadline)
+    looked_up: dict[MeLookup, object] = {
+        "estate_admin": estate_admin,
+        "can_create_project": can_create_project,
+        "admin_projects": admin_ids,
+        "member_projects": member_ids,
+    }
     # The model folds admins into members (`member: ... or admin`), so every admin project also shows up
     # in the member list — keep the admin row, drop the duplicate.
-    projects = [MeProject(project=p, role="admin") for p in admin_ids]
-    admin_set = set(admin_ids)
-    projects += [MeProject(project=p, role="member") for p in member_ids if p not in admin_set]
-    return MeResponse(sub=context.token.subject, name=name, email=email, estate_admin=estate_admin, can_create_project=can_create_project, projects=projects)
+    projects = [MeProject(project=p, role="admin") for p in admin_ids or []]
+    admin_set = set(admin_ids or [])
+    projects += [MeProject(project=p, role="member") for p in member_ids or [] if p not in admin_set]
+    return MeResponse(
+        sub=context.token.subject,
+        name=name,
+        email=email,
+        estate_admin=bool(estate_admin),
+        can_create_project=bool(can_create_project),
+        projects=projects,
+        unanswered=[lookup for lookup, answer in looked_up.items() if answer is None],
+    )

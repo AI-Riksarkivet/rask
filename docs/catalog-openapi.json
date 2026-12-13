@@ -7909,6 +7909,16 @@
         "title": "GrantCensusResponse",
         "type": "object"
       },
+      "GrantKind": {
+        "enum": [
+          "project",
+          "role",
+          "warehouse",
+          "namespace",
+          "table"
+        ],
+        "type": "string"
+      },
       "GrantRequest": {
         "additionalProperties": false,
         "properties": {
@@ -9577,6 +9587,15 @@
         "title": "MaterializedViewUdtfEntry",
         "type": "object"
       },
+      "MeLookup": {
+        "enum": [
+          "estate_admin",
+          "can_create_project",
+          "admin_projects",
+          "member_projects"
+        ],
+        "type": "string"
+      },
       "MeProject": {
         "description": "One tenant the caller belongs to, at their strongest role (``admin`` wins over ``member``).",
         "properties": {
@@ -9643,6 +9662,13 @@
           "sub": {
             "title": "Sub",
             "type": "string"
+          },
+          "unanswered": {
+            "items": {
+              "$ref": "#/components/schemas/MeLookup"
+            },
+            "title": "Unanswered",
+            "type": "array"
           }
         },
         "required": [
@@ -9807,6 +9833,43 @@
           "match_queries"
         ],
         "title": "MultiMatchQuery",
+        "type": "object"
+      },
+      "MyPermissionsBatchRequest": {
+        "additionalProperties": false,
+        "description": "The objects the caller asks its own permissions on, at most ``MOST_SELF_VIEW_QUESTIONS`` (relation, object) pairs\nin all, each object's visibility (``can_get_metadata``, a project's ``member``) counted among them where its item\ndoes not ask it.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SelfViewItem"
+            },
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "MyPermissionsBatchRequest",
+        "type": "object"
+      },
+      "MyPermissionsBatchResponse": {
+        "description": "The caller's verdicts, one entry per item asked, in the order asked.",
+        "properties": {
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/ObjectPermissions"
+            },
+            "title": "Results",
+            "type": "array"
+          }
+        },
+        "required": [
+          "results"
+        ],
+        "title": "MyPermissionsBatchResponse",
         "type": "object"
       },
       "MyPermissionsResponse": {
@@ -10013,6 +10076,32 @@
           "labels"
         ],
         "title": "ObjectLabelsResponse",
+        "type": "object"
+      },
+      "ObjectPermissions": {
+        "description": "The caller's verdict on each action asked about one object, keyed as the request named it. Every action is\n``false`` on an object the caller may not see, and on a name no object holds, alike.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/SelfViewKind"
+          },
+          "permissions": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "title": "Permissions",
+            "type": "object"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "permissions"
+        ],
+        "title": "ObjectPermissions",
         "type": "object"
       },
       "ObligationState": {
@@ -10782,7 +10871,7 @@
         "type": "object"
       },
       "ProjectResponse": {
-        "description": "A tenant: its name, the warehouses that stand in it, its effective FGA admins (``[]`` when FGA is off or\nunavailable: degraded, never fabricated), and its deletion protection.",
+        "description": "A tenant: its name, the warehouses that stand in it, its effective FGA admins (``[]`` when FGA is off, and\n``[]`` with ``admins_unanswered`` when OpenFGA did not answer: degraded, never fabricated), and its deletion\nprotection.",
         "properties": {
           "admins": {
             "items": {
@@ -10790,6 +10879,11 @@
             },
             "title": "Admins",
             "type": "array"
+          },
+          "admins_unanswered": {
+            "default": false,
+            "title": "Admins Unanswered",
+            "type": "boolean"
           },
           "managed_by": {
             "default": "self",
@@ -12294,6 +12388,111 @@
         "enum": [
           "admin",
           "member"
+        ],
+        "type": "string"
+      },
+      "ScopedGrant": {
+        "description": "One tuple granting ``relation`` on ``object`` to ``user``, as the store holds it.",
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/GrantKind"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "object": {
+            "title": "Object",
+            "type": "string"
+          },
+          "relation": {
+            "title": "Relation",
+            "type": "string"
+          },
+          "user": {
+            "title": "User",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "object",
+          "name",
+          "user",
+          "relation"
+        ],
+        "title": "ScopedGrant",
+        "type": "object"
+      },
+      "ScopedGrantPage": {
+        "description": "A page of grants, ordered by object and ending at an object's last grant, and the token that resumes the listing\nafter that object; no token once the listing is done.",
+        "properties": {
+          "grants": {
+            "items": {
+              "$ref": "#/components/schemas/ScopedGrant"
+            },
+            "title": "Grants",
+            "type": "array"
+          },
+          "page_token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Token"
+          }
+        },
+        "required": [
+          "grants"
+        ],
+        "title": "ScopedGrantPage",
+        "type": "object"
+      },
+      "SelfViewItem": {
+        "additionalProperties": false,
+        "description": "One object the caller asks about: a table or namespace by its name, a warehouse, project or classification label\nby its id, and the ``can_*`` actions asked, every one the model defines on the kind when none are named.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/SelfViewKind"
+          },
+          "relations": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Relations"
+          }
+        },
+        "required": [
+          "kind",
+          "id"
+        ],
+        "title": "SelfViewItem",
+        "type": "object"
+      },
+      "SelfViewKind": {
+        "enum": [
+          "table",
+          "namespace",
+          "warehouse",
+          "project",
+          "classification"
         ],
         "type": "string"
       },
@@ -14323,6 +14522,101 @@
           }
         ],
         "summary": "Get Access Model",
+        "tags": [
+          "access"
+        ]
+      }
+    },
+    "/management/v1/access/my-permissions": {
+      "post": {
+        "description": "What the caller may do on each of many objects, for the caller alone, in one OpenFGA round trip: the self-view a\nlist page asks once for every row it shows and every action each row offers.\n\nEach item names an object as its own self-view door takes it (a table or namespace by name, resolved through the\nrequest's resolver as every door resolves one; a warehouse, project or classification label by id) and the actions\nasked, every ``can_*`` the model defines on the kind when it names none. An object the caller may not see (the\nrelation its own door is gated on: ``can_get_metadata``, a project's ``member``), and a name no object holds, are\nanswered every action ``false`` alike, so the answer discloses nothing a refusal would not. Every (relation, object)\npair, and each object's visibility, is asked in one BatchCheck (:func:`_permissions_of`).\n\nTakes no subject: the subject is the caller's verified principal and nothing else, as on the per-object door. Not\naudited, as that door is not: a caller learning their own permissions learns nothing an attempt would not tell them.",
+        "operationId": "my_permissions_on_many_management_v1_access_my_permissions_post",
+        "parameters": [
+          {
+            "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
+            "in": "query",
+            "name": "delimiter",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
+              "title": "Delimiter"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MyPermissionsBatchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyPermissionsBatchResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "How many seconds to wait before retrying.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "My Permissions On Many",
         "tags": [
           "access"
         ]
@@ -16719,7 +17013,7 @@
     },
     "/management/v1/me": {
       "get": {
-        "description": "Describe the signed-in caller: verified claims, estate standing, and tenant memberships.\n\nAny verified token \u2192 200; anonymous \u2192 401. FGA off \u2192 ``estate_admin=true``, ``can_create_project=true`` + ``projects=[]`` (dev\nparity). With FGA on, the lookups are display-only and DEGRADE per relation on an OpenFGA\noutage/brownout \u2014 this endpoint never 5xxes over authz-lookup health.",
+        "description": "Describe the signed-in caller: verified claims, estate standing, and tenant memberships.\n\nAny verified token \u2192 200; anonymous \u2192 401. FGA off \u2192 ``estate_admin=true``, ``can_create_project=true`` + ``projects=[]`` (dev\nparity). With FGA on, the lookups are display-only and DEGRADE per relation on an OpenFGA\noutage/brownout \u2014 this endpoint never 5xxes over authz-lookup health, and names each lookup that did not answer in\n``unanswered``.",
         "operationId": "get_me_management_v1_me_get",
         "parameters": [
           {
@@ -17485,6 +17779,191 @@
           }
         ],
         "summary": "Revoke Namespace Access",
+        "tags": [
+          "access"
+        ]
+      }
+    },
+    "/management/v1/namespace/{id}/grants": {
+      "get": {
+        "description": "Every grant on the namespace and on each table and namespace beneath it, paged by object; the router asks\n``can_review_access``, the rung its access listing asks. Audited as an access review.",
+        "operationId": "list_namespace_grants_management_v1_namespace__id__grants_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "a subject whose grants are listed: a principal key (`<idp-id>~<subject>`), its stored `user:<id>`, or a userset (`role:<id>#assignee`)",
+            "in": "query",
+            "name": "user",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "a subject whose grants are listed: a principal key (`<idp-id>~<subject>`), its stored `user:<id>`, or a userset (`role:<id>#assignee`)",
+              "title": "User"
+            }
+          },
+          {
+            "description": "only grants of this relation",
+            "in": "query",
+            "name": "relation",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "only grants of this relation",
+              "title": "Relation"
+            }
+          },
+          {
+            "description": "only grants on objects of this kind",
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/GrantKind"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "only grants on objects of this kind",
+              "title": "Kind"
+            }
+          },
+          {
+            "description": "the object the previous page ended at, as its page_token named it",
+            "in": "query",
+            "name": "page_token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "the object the previous page ended at, as its page_token named it",
+              "title": "Page Token"
+            }
+          },
+          {
+            "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
+            "in": "query",
+            "name": "delimiter",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
+              "title": "Delimiter"
+            }
+          },
+          {
+            "description": "An inclusive upper bound of the number of results. An absent limit, or one above 1000, is answered at most 1000 results and a page_token that continues the listing. Zero and below are refused 400.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An inclusive upper bound of the number of results. An absent limit, or one above 1000, is answered at most 1000 results and a page_token that continues the listing. Zero and below are refused 400.",
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScopedGrantPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "How many seconds to wait before retrying.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Namespace Grants",
         "tags": [
           "access"
         ]
@@ -19035,7 +19514,7 @@
     },
     "/management/v1/projects": {
       "get": {
-        "description": "A page of the caller's tenants, in their order of creation: every tenant for the estate admin, else the ones the\ncaller is a member of; and the token that resumes after it.\n\n``admins`` degrades to ``[]`` when FGA is off or the ``list_users`` lookup is unavailable \u2014 the registry\nfacts still serve; the visibility decision itself fails closed (``_sees_every_project``).",
+        "description": "A page of the caller's tenants, in their order of creation: every tenant for the estate admin, else the ones the\ncaller is a member of; and the token that resumes after it.\n\n``admins`` is ``[]`` when FGA is off, and ``[]`` with ``admins_unanswered`` when the ``list_users`` lookup is\nunavailable: the registry facts still serve; the visibility decision itself fails closed (``_sees_every_project``).",
         "operationId": "list_projects_management_v1_projects_get",
         "parameters": [
           {
@@ -19929,6 +20408,191 @@
           }
         ],
         "summary": "Revoke Project Access",
+        "tags": [
+          "access"
+        ]
+      }
+    },
+    "/management/v1/projects/{id}/grants": {
+      "get": {
+        "description": "What one subject holds inside the project, the caller by default: its grants on the project, its roles, its\nwarehouses and every table and namespace named in them, each named as it is now, paged by object.\n\nA caller asking about itself is answered as a ``member`` of the project, and shown its grants on the objects it can\nsee (``_SEEN_BY``). A caller asking about anyone else needs ``can_read_assignments`` on the project, the rung its\naccess listing asks, and is shown the subject's grants only on the objects whose own assignments it may read\n(``_ASSIGNMENTS_READ_BY``), every object judged before the listing pages, so no page and no page token names one it\nmay not be shown: the project's security admin reads its assignments and\nnone of its warehouses', namespaces' or tables'. Audited as an access review.",
+        "operationId": "list_project_grants_management_v1_projects__id__grants_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "a subject whose grants are listed: a principal key (`<idp-id>~<subject>`), its stored `user:<id>`, or a userset (`role:<id>#assignee`)",
+            "in": "query",
+            "name": "user",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "a subject whose grants are listed: a principal key (`<idp-id>~<subject>`), its stored `user:<id>`, or a userset (`role:<id>#assignee`)",
+              "title": "User"
+            }
+          },
+          {
+            "description": "only grants of this relation",
+            "in": "query",
+            "name": "relation",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "only grants of this relation",
+              "title": "Relation"
+            }
+          },
+          {
+            "description": "only grants on objects of this kind",
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/GrantKind"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "only grants on objects of this kind",
+              "title": "Kind"
+            }
+          },
+          {
+            "description": "the object the previous page ended at, as its page_token named it",
+            "in": "query",
+            "name": "page_token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "the object the previous page ended at, as its page_token named it",
+              "title": "Page Token"
+            }
+          },
+          {
+            "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
+            "in": "query",
+            "name": "delimiter",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
+              "title": "Delimiter"
+            }
+          },
+          {
+            "description": "An inclusive upper bound of the number of results. An absent limit, or one above 1000, is answered at most 1000 results and a page_token that continues the listing. Zero and below are refused 400.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An inclusive upper bound of the number of results. An absent limit, or one above 1000, is answered at most 1000 results and a page_token that continues the listing. Zero and below are refused 400.",
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScopedGrantPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "How many seconds to wait before retrying.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Project Grants",
         "tags": [
           "access"
         ]
@@ -27811,6 +28475,191 @@
         "summary": "Deactivate Warehouse",
         "tags": [
           "warehouse"
+        ]
+      }
+    },
+    "/management/v1/warehouses/{warehouse_id}/grants": {
+      "get": {
+        "description": "Every grant on the warehouse and on each table and namespace named in it, paged by object, to who may see who\nholds what on it (``can_read_assignments``, the rung its access listing asks). Audited as an access review.",
+        "operationId": "list_warehouse_grants_management_v1_warehouses__warehouse_id__grants_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "warehouse_id",
+            "required": true,
+            "schema": {
+              "title": "Warehouse Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "a subject whose grants are listed: a principal key (`<idp-id>~<subject>`), its stored `user:<id>`, or a userset (`role:<id>#assignee`)",
+            "in": "query",
+            "name": "user",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "a subject whose grants are listed: a principal key (`<idp-id>~<subject>`), its stored `user:<id>`, or a userset (`role:<id>#assignee`)",
+              "title": "User"
+            }
+          },
+          {
+            "description": "only grants of this relation",
+            "in": "query",
+            "name": "relation",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "only grants of this relation",
+              "title": "Relation"
+            }
+          },
+          {
+            "description": "only grants on objects of this kind",
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/GrantKind"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "only grants on objects of this kind",
+              "title": "Kind"
+            }
+          },
+          {
+            "description": "the object the previous page ended at, as its page_token named it",
+            "in": "query",
+            "name": "page_token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "the object the previous page ended at, as its page_token named it",
+              "title": "Page Token"
+            }
+          },
+          {
+            "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
+            "in": "query",
+            "name": "delimiter",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
+              "title": "Delimiter"
+            }
+          },
+          {
+            "description": "An inclusive upper bound of the number of results. An absent limit, or one above 1000, is answered at most 1000 results and a page_token that continues the listing. Zero and below are refused 400.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An inclusive upper bound of the number of results. An absent limit, or one above 1000, is answered at most 1000 results and a page_token that continues the listing. Zero and below are refused 400.",
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScopedGrantPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "How many seconds to wait before retrying.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Warehouse Grants",
+        "tags": [
+          "access"
         ]
       }
     },

@@ -8,6 +8,11 @@ The estate has **two** identity facts, both from the frozen `GET /management/v1/
 | `estate_admin`               | `boolean`                  | `can_administer_estate` on the FGA root object: the estate owner.      |
 | `projects[].role`            | `'admin' \| 'member'`      | Per-project membership, one row per project the caller can see.        |
 
+A lookup OpenFGA does not answer within the request's budget is answered as granting nothing (`false`, no project)
+and named in `unanswered` (`estate_admin`, `can_create_project`, `admin_projects`, `member_projects`), so a page says
+"could not be read" rather than "you belong to no project". The project listing marks the same gap on each project
+whose `admins` it could not read (`admins_unanswered`).
+
 There is no third tier and no client-side role invention: anything finer (can this user drop THIS
 table, grant on THIS namespace) is an FGA check the backend makes per request. The frontend never
 decides authorization — it decides **disclosure**.

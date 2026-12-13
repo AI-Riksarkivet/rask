@@ -161,6 +161,37 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/management/v1/access/my-permissions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * My Permissions On Many
+         * @description What the caller may do on each of many objects, for the caller alone, in one OpenFGA round trip: the self-view a
+         *     list page asks once for every row it shows and every action each row offers.
+         *
+         *     Each item names an object as its own self-view door takes it (a table or namespace by name, resolved through the
+         *     request's resolver as every door resolves one; a warehouse, project or classification label by id) and the actions
+         *     asked, every ``can_*`` the model defines on the kind when it names none. An object the caller may not see (the
+         *     relation its own door is gated on: ``can_get_metadata``, a project's ``member``), and a name no object holds, are
+         *     answered every action ``false`` alike, so the answer discloses nothing a refusal would not. Every (relation, object)
+         *     pair, and each object's visibility, is asked in one BatchCheck (:func:`_permissions_of`).
+         *
+         *     Takes no subject: the subject is the caller's verified principal and nothing else, as on the per-object door. Not
+         *     audited, as that door is not: a caller learning their own permissions learns nothing an attempt would not tell them.
+         */
+        post: operations["my_permissions_on_many_management_v1_access_my_permissions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/management/v1/access/principals/{principal}": {
         parameters: {
             query?: never;
@@ -714,7 +745,8 @@ export interface paths {
          *
          *     Any verified token → 200; anonymous → 401. FGA off → ``estate_admin=true``, ``can_create_project=true`` + ``projects=[]`` (dev
          *     parity). With FGA on, the lookups are display-only and DEGRADE per relation on an OpenFGA
-         *     outage/brownout — this endpoint never 5xxes over authz-lookup health.
+         *     outage/brownout — this endpoint never 5xxes over authz-lookup health, and names each lookup that did not answer in
+         *     ``unanswered``.
          */
         get: operations["get_me_management_v1_me_get"];
         put?: never;
@@ -860,6 +892,27 @@ export interface paths {
          * @description Revoke a base rung on the namespace from a subject — gated per rung, identically to grant.
          */
         post: operations["revoke_namespace_access_management_v1_namespace__id__access_revoke_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/management/v1/namespace/{id}/grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Namespace Grants
+         * @description Every grant on the namespace and on each table and namespace beneath it, paged by object; the router asks
+         *     ``can_review_access``, the rung its access listing asks. Audited as an access review.
+         */
+        get: operations["list_namespace_grants_management_v1_namespace__id__grants_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1208,8 +1261,8 @@ export interface paths {
          * @description A page of the caller's tenants, in their order of creation: every tenant for the estate admin, else the ones the
          *     caller is a member of; and the token that resumes after it.
          *
-         *     ``admins`` degrades to ``[]`` when FGA is off or the ``list_users`` lookup is unavailable — the registry
-         *     facts still serve; the visibility decision itself fails closed (``_sees_every_project``).
+         *     ``admins`` is ``[]`` when FGA is off, and ``[]`` with ``admins_unanswered`` when the ``list_users`` lookup is
+         *     unavailable: the registry facts still serve; the visibility decision itself fails closed (``_sees_every_project``).
          */
         get: operations["list_projects_management_v1_projects_get"];
         put?: never;
@@ -1396,6 +1449,34 @@ export interface paths {
          * @description Revoke a rung on the project from a subject, gated by :func:`require_project_revoke` ([[LH-563]]).
          */
         post: operations["revoke_project_access_management_v1_projects__id__access_revoke_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/management/v1/projects/{id}/grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Project Grants
+         * @description What one subject holds inside the project, the caller by default: its grants on the project, its roles, its
+         *     warehouses and every table and namespace named in them, each named as it is now, paged by object.
+         *
+         *     A caller asking about itself is answered as a ``member`` of the project, and shown its grants on the objects it can
+         *     see (``_SEEN_BY``). A caller asking about anyone else needs ``can_read_assignments`` on the project, the rung its
+         *     access listing asks, and is shown the subject's grants only on the objects whose own assignments it may read
+         *     (``_ASSIGNMENTS_READ_BY``), every object judged before the listing pages, so no page and no page token names one it
+         *     may not be shown: the project's security admin reads its assignments and
+         *     none of its warehouses', namespaces' or tables'. Audited as an access review.
+         */
+        get: operations["list_project_grants_management_v1_projects__id__grants_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -3197,6 +3278,27 @@ export interface paths {
          *     Admin-gated on the warehouse's project. Idempotent (re-deactivating is a no-op).
          */
         post: operations["deactivate_warehouse_management_v1_warehouses__warehouse_id__deactivate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/management/v1/warehouses/{warehouse_id}/grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Warehouse Grants
+         * @description Every grant on the warehouse and on each table and namespace named in it, paged by object, to who may see who
+         *     holds what on it (``can_read_assignments``, the rung its access listing asks). Audited as an access review.
+         */
+        get: operations["list_warehouse_grants_management_v1_warehouses__warehouse_id__grants_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -8318,6 +8420,8 @@ export interface components {
             /** Enabled */
             enabled: boolean;
         };
+        /** @enum {string} */
+        GrantKind: "project" | "role" | "warehouse" | "namespace" | "table";
         /** GrantRequest */
         GrantRequest: {
             relation: components["schemas"]["Rung"];
@@ -9032,6 +9136,8 @@ export interface components {
              */
             udtf_version: string;
         };
+        /** @enum {string} */
+        MeLookup: "estate_admin" | "can_create_project" | "admin_projects" | "member_projects";
         /**
          * MeProject
          * @description One tenant the caller belongs to, at their strongest role (``admin`` wins over ``member``).
@@ -9062,6 +9168,8 @@ export interface components {
             projects: components["schemas"]["MeProject"][];
             /** Sub */
             sub: string;
+            /** Unanswered */
+            unanswered?: components["schemas"]["MeLookup"][];
         };
         /**
          * Member
@@ -9129,6 +9237,24 @@ export interface components {
         MultiMatchQuery: {
             /** Match Queries */
             match_queries: components["schemas"]["MatchQuery"][];
+        };
+        /**
+         * MyPermissionsBatchRequest
+         * @description The objects the caller asks its own permissions on, at most ``MOST_SELF_VIEW_QUESTIONS`` (relation, object) pairs
+         *     in all, each object's visibility (``can_get_metadata``, a project's ``member``) counted among them where its item
+         *     does not ask it.
+         */
+        MyPermissionsBatchRequest: {
+            /** Items */
+            items: components["schemas"]["SelfViewItem"][];
+        };
+        /**
+         * MyPermissionsBatchResponse
+         * @description The caller's verdicts, one entry per item asked, in the order asked.
+         */
+        MyPermissionsBatchResponse: {
+            /** Results */
+            results: components["schemas"]["ObjectPermissions"][];
         };
         /**
          * MyPermissionsResponse
@@ -9214,6 +9340,20 @@ export interface components {
             };
             /** Uuid */
             uuid: string;
+        };
+        /**
+         * ObjectPermissions
+         * @description The caller's verdict on each action asked about one object, keyed as the request named it. Every action is
+         *     ``false`` on an object the caller may not see, and on a name no object holds, alike.
+         */
+        ObjectPermissions: {
+            /** Id */
+            id: string;
+            kind: components["schemas"]["SelfViewKind"];
+            /** Permissions */
+            permissions: {
+                [key: string]: boolean;
+            };
         };
         /** @enum {string} */
         ObligationState: "open" | "released";
@@ -9553,12 +9693,18 @@ export interface components {
         };
         /**
          * ProjectResponse
-         * @description A tenant: its name, the warehouses that stand in it, its effective FGA admins (``[]`` when FGA is off or
-         *     unavailable: degraded, never fabricated), and its deletion protection.
+         * @description A tenant: its name, the warehouses that stand in it, its effective FGA admins (``[]`` when FGA is off, and
+         *     ``[]`` with ``admins_unanswered`` when OpenFGA did not answer: degraded, never fabricated), and its deletion
+         *     protection.
          */
         ProjectResponse: {
             /** Admins */
             admins: string[];
+            /**
+             * Admins Unanswered
+             * @default false
+             */
+            admins_unanswered?: boolean;
             /**
              * Managed By
              * @default self
@@ -10192,6 +10338,46 @@ export interface components {
         };
         /** @enum {string} */
         Rung: "admin" | "member";
+        /**
+         * ScopedGrant
+         * @description One tuple granting ``relation`` on ``object`` to ``user``, as the store holds it.
+         */
+        ScopedGrant: {
+            kind: components["schemas"]["GrantKind"];
+            /** Name */
+            name: string;
+            /** Object */
+            object: string;
+            /** Relation */
+            relation: string;
+            /** User */
+            user: string;
+        };
+        /**
+         * ScopedGrantPage
+         * @description A page of grants, ordered by object and ending at an object's last grant, and the token that resumes the listing
+         *     after that object; no token once the listing is done.
+         */
+        ScopedGrantPage: {
+            /** Grants */
+            grants: components["schemas"]["ScopedGrant"][];
+            /** Page Token */
+            page_token?: string | null;
+        };
+        /**
+         * SelfViewItem
+         * @description One object the caller asks about: a table or namespace by its name, a warehouse, project or classification label
+         *     by its id, and the ``can_*`` actions asked, every one the model defines on the kind when none are named.
+         */
+        SelfViewItem: {
+            /** Id */
+            id: string;
+            kind: components["schemas"]["SelfViewKind"];
+            /** Relations */
+            relations?: string[] | null;
+        };
+        /** @enum {string} */
+        SelfViewKind: "table" | "namespace" | "warehouse" | "project" | "classification";
         /**
          * SetLabelRequest
          * @description Attach a label the object's project defines, with its value; a marker carries none.
@@ -11183,6 +11369,62 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AccessModelResponse"];
+                };
+            };
+            /** @description Validation Error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    /** @description How many seconds to wait before retrying. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    my_permissions_on_many_management_v1_access_my_permissions_post: {
+        parameters: {
+            query?: {
+                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                delimiter?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MyPermissionsBatchRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MyPermissionsBatchResponse"];
                 };
             };
             /** @description Validation Error */
@@ -12937,6 +13179,70 @@ export interface operations {
             };
         };
     };
+    list_namespace_grants_management_v1_namespace__id__grants_get: {
+        parameters: {
+            query?: {
+                /** @description a subject whose grants are listed: a principal key (`<idp-id>~<subject>`), its stored `user:<id>`, or a userset (`role:<id>#assignee`) */
+                user?: string | null;
+                /** @description only grants of this relation */
+                relation?: string | null;
+                /** @description only grants on objects of this kind */
+                kind?: components["schemas"]["GrantKind"] | null;
+                /** @description the object the previous page ended at, as its page_token named it */
+                page_token?: string | null;
+                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                delimiter?: string | null;
+                /** @description An inclusive upper bound of the number of results. An absent limit, or one above 1000, is answered at most 1000 results and a page_token that continues the listing. Zero and below are refused 400. */
+                limit?: number | null;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScopedGrantPage"];
+                };
+            };
+            /** @description Validation Error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    /** @description How many seconds to wait before retrying. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
     describe_namespace_labels_management_v1_namespace__id__labels_describe_post: {
         parameters: {
             query?: {
@@ -14246,6 +14552,70 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AccessGrantResponse"];
+                };
+            };
+            /** @description Validation Error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    /** @description How many seconds to wait before retrying. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    list_project_grants_management_v1_projects__id__grants_get: {
+        parameters: {
+            query?: {
+                /** @description a subject whose grants are listed: a principal key (`<idp-id>~<subject>`), its stored `user:<id>`, or a userset (`role:<id>#assignee`) */
+                user?: string | null;
+                /** @description only grants of this relation */
+                relation?: string | null;
+                /** @description only grants on objects of this kind */
+                kind?: components["schemas"]["GrantKind"] | null;
+                /** @description the object the previous page ended at, as its page_token named it */
+                page_token?: string | null;
+                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                delimiter?: string | null;
+                /** @description An inclusive upper bound of the number of results. An absent limit, or one above 1000, is answered at most 1000 results and a page_token that continues the listing. Zero and below are refused 400. */
+                limit?: number | null;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScopedGrantPage"];
                 };
             };
             /** @description Validation Error */
@@ -18404,6 +18774,70 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WarehouseResponse"];
+                };
+            };
+            /** @description Validation Error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    /** @description How many seconds to wait before retrying. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    list_warehouse_grants_management_v1_warehouses__warehouse_id__grants_get: {
+        parameters: {
+            query?: {
+                /** @description a subject whose grants are listed: a principal key (`<idp-id>~<subject>`), its stored `user:<id>`, or a userset (`role:<id>#assignee`) */
+                user?: string | null;
+                /** @description only grants of this relation */
+                relation?: string | null;
+                /** @description only grants on objects of this kind */
+                kind?: components["schemas"]["GrantKind"] | null;
+                /** @description the object the previous page ended at, as its page_token named it */
+                page_token?: string | null;
+                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                delimiter?: string | null;
+                /** @description An inclusive upper bound of the number of results. An absent limit, or one above 1000, is answered at most 1000 results and a page_token that continues the listing. Zero and below are refused 400. */
+                limit?: number | null;
+            };
+            header?: never;
+            path: {
+                warehouse_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScopedGrantPage"];
                 };
             };
             /** @description Validation Error */
