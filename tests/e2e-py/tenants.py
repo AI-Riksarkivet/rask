@@ -151,9 +151,14 @@ def sweep(http: requests.Session, catalog: str, *, now: datetime) -> list[str]:
     """End every warehouse and project a suite made that :func:`stale` names at ``now``; what failed."""
     base = catalog.rstrip("/")
     failed: list[str] = []
-    for kind, url, key in (("warehouse", f"{base}/management/v1/warehouses", "warehouses"), ("project", f"{base}/management/v1/projects", "projects")):
+    # Each listing names its entries under its own field: a warehouse's `id`, a project's `project` (ProjectResponse).
+    listings: tuple[tuple[Kind, str, str, str], ...] = (
+        ("warehouse", f"{base}/management/v1/warehouses", "warehouses", "id"),
+        ("project", f"{base}/management/v1/projects", "projects", "project"),
+    )
+    for kind, url, key, field in listings:
         try:
-            names = [entry["id"] for entry in _listed(http, url, key)]
+            names = [entry[field] for entry in _listed(http, url, key)]
         except requests.RequestException as exc:
             failed.append(f"listing the {key}: {type(exc).__name__}")
             continue
