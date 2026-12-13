@@ -382,6 +382,7 @@ type DeleteWarehouseResponse struct {
 	Id                string   `json:"id"`
 	NamespacesDropped []string `json:"namespaces_dropped"`
 	ObjectsPurged     int      `json:"objects_purged"`
+	TablesRemoved     []string `json:"tables_removed"`
 	TuplesRevoked     int      `json:"tuples_revoked"`
 }
 
