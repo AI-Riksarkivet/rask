@@ -278,6 +278,13 @@ _DOORS: list[_Door] = [
             ]
         },
     ),
+    # The names behind principal keys, each a stranger may not see answered with none.
+    _Listing(
+        method="POST",
+        route="/management/v1/principals/names",
+        body={"keys": ["dex~alice"]},
+        shown={"names": [{"key": "dex~alice", "display_name": None, "email": None}], "complete": True},
+    ),
     _Listing(method="GET", route="/management/v1/projects", shown={"projects": [], "page_token": None}),
     _Listing(method="GET", route="/management/v1/warehouses", shown={"warehouses": []}),
     _Listing(method="GET", route="/v1/table", shown={"tables": []}),

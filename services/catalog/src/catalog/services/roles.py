@@ -114,6 +114,15 @@ async def list_roles(session: AsyncSession, project: str) -> list[RoleRecord]:
     return [RoleRecord.model_validate(row.model_dump()) for row in rows]
 
 
+async def projects_of(session: AsyncSession, role_ids: Collection[uuid.UUID]) -> dict[uuid.UUID, str]:
+    """The project of each standing role of ``role_ids``, by role; a role with no row stands nowhere and is left out.
+
+    The query runs for no role too (an empty ``IN`` matches nothing), so a caller of the names door cannot tell by its
+    time whether a principal it asked about holds a role."""
+    rows = await session.exec(select(col(RoleRow.id), col(RoleRow.project)).where(col(RoleRow.id).in_(sorted(role_ids))))
+    return dict(rows.all())
+
+
 async def read_role(session: AsyncSession, project: str, role_id: uuid.UUID | str) -> RoleRecord | None:
     """The standing role ``role_id`` of ``project``, or ``None`` when the project holds no role of that id."""
     try:

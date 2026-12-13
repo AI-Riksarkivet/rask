@@ -1180,6 +1180,49 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/management/v1/principals/names": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Name Principals
+         * @description The name and email behind each key asked, to a caller who can already see that key, and none to anyone else.
+         *
+         *     The rule is the owner's (2026-12-13, "Name where key is visible"): a name is shown only where its key already is. A
+         *     caller sees the name of: itself; anyone, when it is the estate admin (``can_administer_authz`` on the root); an
+         *     assignee of a role of a project where it holds ``can_list_roles``, since a member lists the project's roles and
+         *     their assignees; and a member, directly or through a role, of a project where it holds ``can_read_assignments``,
+         *     since a security admin lists the project's members. A plain member is not shown a direct co-member's name: the
+         *     members listing is a security admin's, so the member never sees that key.
+         *
+         *     A key the caller may not see, a key with no profile, a machine's key (a machine's token gives no name; the console
+         *     names a service account from its key) and a departed principal's key are each answered with no name and no email,
+         *     so nothing here tells a hidden principal from an unknown one, and no key is refused for being either.
+         *
+         *     The names are only those each principal's own verified token gave at ``/management/v1/me``. A principal granted
+         *     access and never signed in has none: a grant carries no claim any token verified, so the door that grants writes no
+         *     profile, and a name a granter typed would be one nobody vouched for.
+         *
+         *     Each answer is audited as a read of identities (``principal_names``) with how many keys were asked and how many were
+         *     answered with a name or an email, never a name or an email.
+         *
+         *     Raises:
+         *         InvalidInputError: A key is not a principal key (`<idp-id>~<subject>`), as a grant door refuses it.
+         *         ServiceUnavailableError: OpenFGA did not answer, or authorization is on and not wired.
+         *         UnauthenticatedError: Authorization is on and nobody is signed in.
+         */
+        post: operations["name_principals_management_v1_principals_names_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/management/v1/principals/search": {
         parameters: {
             query?: never;
@@ -9634,6 +9677,41 @@ export interface components {
             revoked: number;
         };
         /**
+         * PrincipalName
+         * @description One key's answer: the name and email its own token gave, or none, for a principal the caller may not see as for one
+         *     with no profile.
+         */
+        PrincipalName: {
+            /** Display Name */
+            display_name: string | null;
+            /** Email */
+            email: string | null;
+            /** Key */
+            key: string;
+        };
+        /**
+         * PrincipalNames
+         * @description The answer to each key asked, in the order asked, and whether every project the caller shares with a principal was
+         *     asked about (false when the caller's projects were cut to the bound, so a member may be answered with no name).
+         */
+        PrincipalNames: {
+            /** Complete */
+            complete: boolean;
+            /** Names */
+            names: components["schemas"]["PrincipalName"][];
+        };
+        /**
+         * PrincipalNamesRequest
+         * @description The principal keys whose names are asked, as a grant, a commit or an event names them.
+         */
+        PrincipalNamesRequest: {
+            /**
+             * Keys
+             * @description Principal keys (`<idp-id>~<subject>`), at most 100; each is answered, in the order asked.
+             */
+            keys: string[];
+        };
+        /**
          * PrincipalProfile
          * @description A principal a search found: its key, which a grant names, and what its own token last said of it.
          */
@@ -14002,6 +14080,62 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CreateNamespaceResponse"];
+                };
+            };
+            /** @description Validation Error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    /** @description How many seconds to wait before retrying. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    name_principals_management_v1_principals_names_post: {
+        parameters: {
+            query?: {
+                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                delimiter?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PrincipalNamesRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrincipalNames"];
                 };
             };
             /** @description Validation Error */

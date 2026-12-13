@@ -118,6 +118,7 @@ class AuditAction(StrEnum):
     PROJECT_MEMBER_REVOKE = "project_member_revoke"
     PRINCIPAL_DELETE = "principal_delete"
     PRINCIPAL_SEARCH = "principal_search"
+    PRINCIPAL_NAMES = "principal_names"
     ROLE_CREATE = "role_create"
     ROLE_DELETE = "role_delete"
     ROLE_ASSIGN = "role_assign"

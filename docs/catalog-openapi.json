@@ -10690,6 +10690,86 @@
         "title": "PrincipalDeleted",
         "type": "object"
       },
+      "PrincipalName": {
+        "description": "One key's answer: the name and email its own token gave, or none, for a principal the caller may not see as for one\nwith no profile.",
+        "properties": {
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "display_name",
+          "email"
+        ],
+        "title": "PrincipalName",
+        "type": "object"
+      },
+      "PrincipalNames": {
+        "description": "The answer to each key asked, in the order asked, and whether every project the caller shares with a principal was\nasked about (false when the caller's projects were cut to the bound, so a member may be answered with no name).",
+        "properties": {
+          "complete": {
+            "title": "Complete",
+            "type": "boolean"
+          },
+          "names": {
+            "items": {
+              "$ref": "#/components/schemas/PrincipalName"
+            },
+            "title": "Names",
+            "type": "array"
+          }
+        },
+        "required": [
+          "names",
+          "complete"
+        ],
+        "title": "PrincipalNames",
+        "type": "object"
+      },
+      "PrincipalNamesRequest": {
+        "additionalProperties": false,
+        "description": "The principal keys whose names are asked, as a grant, a commit or an event names them.",
+        "properties": {
+          "keys": {
+            "description": "Principal keys (`<idp-id>~<subject>`), at most 100; each is answered, in the order asked.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Keys",
+            "type": "array"
+          }
+        },
+        "required": [
+          "keys"
+        ],
+        "title": "PrincipalNamesRequest",
+        "type": "object"
+      },
       "PrincipalProfile": {
         "description": "A principal a search found: its key, which a grant names, and what its own token last said of it.",
         "properties": {
@@ -19419,6 +19499,101 @@
         "summary": "Undrop Namespace",
         "tags": [
           "namespace-management"
+        ]
+      }
+    },
+    "/management/v1/principals/names": {
+      "post": {
+        "description": "The name and email behind each key asked, to a caller who can already see that key, and none to anyone else.\n\nThe rule is the owner's (2026-12-13, \"Name where key is visible\"): a name is shown only where its key already is. A\ncaller sees the name of: itself; anyone, when it is the estate admin (``can_administer_authz`` on the root); an\nassignee of a role of a project where it holds ``can_list_roles``, since a member lists the project's roles and\ntheir assignees; and a member, directly or through a role, of a project where it holds ``can_read_assignments``,\nsince a security admin lists the project's members. A plain member is not shown a direct co-member's name: the\nmembers listing is a security admin's, so the member never sees that key.\n\nA key the caller may not see, a key with no profile, a machine's key (a machine's token gives no name; the console\nnames a service account from its key) and a departed principal's key are each answered with no name and no email,\nso nothing here tells a hidden principal from an unknown one, and no key is refused for being either.\n\nThe names are only those each principal's own verified token gave at ``/management/v1/me``. A principal granted\naccess and never signed in has none: a grant carries no claim any token verified, so the door that grants writes no\nprofile, and a name a granter typed would be one nobody vouched for.\n\nEach answer is audited as a read of identities (``principal_names``) with how many keys were asked and how many were\nanswered with a name or an email, never a name or an email.\n\nRaises:\n    InvalidInputError: A key is not a principal key (`<idp-id>~<subject>`), as a grant door refuses it.\n    ServiceUnavailableError: OpenFGA did not answer, or authorization is on and not wired.\n    UnauthenticatedError: Authorization is on and nobody is signed in.",
+        "operationId": "name_principals_management_v1_principals_names_post",
+        "parameters": [
+          {
+            "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
+            "in": "query",
+            "name": "delimiter",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Identifier separator. Must match the server's, which is returned in the refusal when it does not.",
+              "title": "Delimiter"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrincipalNamesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrincipalNames"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "How many seconds to wait before retrying.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Name Principals",
+        "tags": [
+          "principals"
         ]
       }
     },

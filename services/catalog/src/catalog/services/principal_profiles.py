@@ -15,8 +15,12 @@ A profile is written at most once a :data:`SIGHTING_EVERY` per principal, on the
 the console calls ``/me`` at every page load, and a write each time would hold a row lock and leave a dead tuple per
 call for a ``last_seen`` nobody reads to the second. Fifteen minutes is the granularity ``last_seen`` is useful at, and the
 longest a name changed at the IdP takes to reach the directory.
+
+Two doors read a profile: the search a granter finds a principal by (:func:`search_page`) and the names behind keys a
+caller already holds (:func:`shown_profiles`); both read a departed principal's name and email as none.
 """
 
+from collections.abc import Collection
 from datetime import timedelta
 from typing import Final, Literal
 
@@ -44,11 +48,13 @@ __all__ = [
     "FoundProfile",
     "ProfileKey",
     "SeenProfile",
+    "ShownProfile",
     "erase",
     "hold_principal",
     "record_sighting",
     "search_page",
     "seen_in",
+    "shown_profiles",
 ]
 
 #: Separates the keys of a principal's profile lock from every other key the catalog's database is asked for
@@ -177,6 +183,30 @@ async def erase(session: AsyncSession, principal: str) -> None:
     """Null the name and the email ``principal``'s profile holds, in its offboarding's transaction; its key, kind and when
     it was seen stay, as the record of who held a profile."""
     await session.exec(update(PrincipalProfileRow).where(col(PrincipalProfileRow.principal) == principal).values(display_name=None, email=None))
+
+
+class ShownProfile(BaseModel):
+    """What a principal's profile shows of it: the name and email its own token gave, each ``None`` for a principal
+    holding a deletion record."""
+
+    model_config = ConfigDict(frozen=True)
+
+    display_name: str | None
+    email: str | None
+
+
+async def shown_profiles(session: AsyncSession, principals: Collection[str]) -> dict[str, ShownProfile]:
+    """The profile of each of ``principals`` that holds a name or an email to show, by principal; a principal with no
+    profile, a machine's, and a departed principal's (read as :func:`search_page` reads it) are left out."""
+    if not principals:
+        return {}
+    name, email = _unless_departed(col(PrincipalProfileRow.display_name)), _unless_departed(col(PrincipalProfileRow.email))
+    found = await session.exec(select(col(PrincipalProfileRow.principal), name, email).where(col(PrincipalProfileRow.principal).in_(sorted(set(principals)))))
+    return {
+        principal: ShownProfile(display_name=shown_name, email=shown_email)
+        for principal, shown_name, shown_email in found.all()
+        if shown_name is not None or shown_email is not None
+    }
 
 
 def _rank(search: str) -> ColumnElement[int]:
