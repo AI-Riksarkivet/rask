@@ -28,7 +28,9 @@ from lance._dataset.refs import Tags
 
 from catalog.services.hidden_branch_rows import HiddenBranch
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
+from lakehouse.database import Database
 from lakehouse.naming import UUID_PROPERTY
+from lakehouse.records.history_holds import HistoryEndedError, HistoryFencedError, HistoryWork, TableHistory
 from tests import seeding
 from tests.integration.live_catalog import catalog_bus, catalog_tick, live_catalog
 from tests.postgres_server import PostgresDatabase
@@ -262,17 +264,11 @@ def _restore_cut_past_its_deadline(catalog: httpx.Client, database_url: str, mon
 def _restore_cut_then_an_erasure_recorded(catalog: httpx.Client, database_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """That restore, then an erasure recorded while another branch step held the table's history, so its own delete of
     the table's hidden branches did not run and the erasure is still in flight."""
-    from catalog.core.config import get_settings
-    from catalog.services import table_claims
-    from lakehouse.records.history_fences import HistoryWork, TableHistory
-
     _restore_cut_before_its_tag_went(catalog, database_url, monkeypatch)
-    store = table_claims.control_root(get_settings())
     uuid = catalog.post(f"/v1/table/{_TABLE}/describe", json={}).json()["properties"][UUID_PROPERTY]
-    history = TableHistory(control_root=store.control_root, storage_options=store.storage_options, table_uuid=uuid)
-    token = history.take(HistoryWork.BRANCH)
+    seeding.put_history_hold(database_url, uuid, work="branch")
     assert catalog.post(_ERASURE, json={"predicate": "id = 2"}).status_code == 202
-    history.release(token)
+    seeding.end_history_holds(database_url, uuid)
 
 
 def _writable(catalog: httpx.Client) -> object:
@@ -326,24 +322,14 @@ def test_a_step_on_a_deleted_branch_cut_part_way_is_completed_or_undone(  # noqa
 
 def _held_by_another_branch_step(catalog: httpx.Client, database_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """Another request's branch create, delete or restore holding the table's history, as a hide in flight does."""
-    from catalog.core.config import get_settings
-    from catalog.services import table_claims
-    from lakehouse.records.history_fences import HistoryWork, TableHistory
-
-    store = table_claims.control_root(get_settings())
     uuid = catalog.post(f"/v1/table/{_TABLE}/describe", json={}).json()["properties"][UUID_PROPERTY]
-    TableHistory(control_root=store.control_root, storage_options=store.storage_options, table_uuid=uuid).take(HistoryWork.BRANCH)
+    seeding.put_history_hold(database_url, uuid, work="branch")
 
 
 def _held_by_the_timer(catalog: httpx.Client, database_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """The branch-trash timer, or an erasure, deleting or bringing back a hidden branch of the table."""
-    from catalog.core.config import get_settings
-    from catalog.services import table_claims
-    from lakehouse.records.history_fences import HistoryWork, TableHistory
-
-    store = table_claims.control_root(get_settings())
     uuid = catalog.post(f"/v1/table/{_TABLE}/describe", json={}).json()["properties"][UUID_PROPERTY]
-    TableHistory(control_root=store.control_root, storage_options=store.storage_options, table_uuid=uuid).take(HistoryWork.HIDDEN)
+    seeding.put_history_hold(database_url, uuid, work="hidden")
 
 
 def _destroying_delete(catalog: httpx.Client) -> httpx.Response:
@@ -414,9 +400,8 @@ def test_a_purge_judges_the_row_as_it_stands_once_it_holds_the_tables_history(  
 ) -> None:
     from catalog.api.dependencies import app_wire
     from catalog.api.ticks import Tick
-    from catalog.services import hidden_branch_rows, table_claims
+    from catalog.services import hidden_branch_rows
     from catalog.services.tables import hidden_branches
-    from lakehouse.database import Database
 
     async def read(ctx: Tick) -> HiddenBranch:
         async with app_wire(ctx.request, "database", Database).reading() as session:
@@ -426,7 +411,6 @@ def test_a_purge_judges_the_row_as_it_stands_once_it_holds_the_tables_history(  
     async def purge_as_read(ctx: Tick) -> bool:
         purge = partial(
             hidden_branches.purge,
-            table_claims.control_root(ctx.settings),
             ctx.storage_options,
             app_wire(ctx.request, "database", Database),
             hidden=read_before,
@@ -657,23 +641,20 @@ def test_a_deregister_whose_purge_the_store_refuses_leaves_the_table_registered(
 
 
 def test_a_branch_step_arriving_while_a_deregister_ends_the_tables_rows_is_refused(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase, catalog_pool: Database
 ) -> None:
-    from catalog.core.config import get_settings
-    from catalog.services import object_endings, table_claims
-    from lakehouse.records.history_fences import HistoryFencedError, HistoryWork, TableHistory
+    from catalog.services import object_endings
 
     with _a_table_with_a_branch_holding_a_commit(tmp_path, monkeypatch) as catalog:
-        store = table_claims.control_root(get_settings())
         uuid = catalog.post(f"/v1/table/{_TABLE}/describe", json={}).json()["properties"][UUID_PROPERTY]
-        history = TableHistory(control_root=store.control_root, storage_options=store.storage_options, table_uuid=uuid)
+        history = TableHistory(database=catalog_pool, table_uuid=uuid)
         rows_ended = object_endings._end_rows
         taken: list[str] = []
 
         async def a_branch_step_first(*args: Any, **kwargs: Any) -> None:
             # A branch delete that resolved the table before its detach, taking the history as the ending reaches its rows.
             try:
-                history.take(HistoryWork.BRANCH)
+                await run_in_threadpool(history.take, HistoryWork.BRANCH)
                 taken.append("taken")
             except HistoryFencedError:
                 taken.append("refused")
@@ -726,7 +707,6 @@ def test_a_branch_step_whose_last_row_write_is_not_answered_is_announced_once_as
 
     from catalog.api import branch_trash
     from catalog.services import hidden_branch_rows
-    from lakehouse.database import Database
     from lakehouse.problems.ns_errors import CommitOutcomeUnknownError
 
     with _a_table_with_a_branch_holding_a_commit(tmp_path, monkeypatch, announcing=True) as catalog:
@@ -778,25 +758,19 @@ def test_a_branch_step_whose_last_row_write_is_not_answered_is_announced_once_as
         assert (answer.status_code, _branch_news(catalog_database.url, after=before), _hidden(catalog_database.url)) == (answered, *left)
 
 
-def test_a_deregister_whose_history_fence_the_store_will_not_delete_still_ends_the_table(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase
+def test_a_tables_ending_leaves_no_hold_on_its_history_and_refuses_a_later_take(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase, catalog_pool: Database
 ) -> None:
-    from lakehouse.records import history_fences, object_records
-
-    deleted = object_records.delete_record
-
-    def refused_for_the_fence(control_root: str, storage_options: Any, key: str) -> bool:
-        if key.startswith(history_fences.PREFIX):
-            raise OSError("the store refused the delete")
-        return deleted(control_root, storage_options, key)
-
+    """A deregister ends the table holding its history for hidden-branch work; the hold goes with the table's row, and a
+    branch step that resolved the table before the ending is refused at its take, never holding a table that is gone."""
     with _a_table_with_a_branch_holding_a_commit(tmp_path, monkeypatch) as catalog:
-        monkeypatch.setattr(object_records, "delete_record", refused_for_the_fence)
+        uuid = catalog.post(f"/v1/table/{_TABLE}/describe", json={}).json()["properties"][UUID_PROPERTY]
 
         deregister = catalog.post(f"/v1/table/{_TABLE}/deregister", json={})
 
-        described = catalog.post(f"/v1/table/{_TABLE}/describe", json={"vend_credentials": False})
-        assert (deregister.status_code, described.status_code) == (200, 404)
+        with pytest.raises(HistoryEndedError):
+            TableHistory(database=catalog_pool, table_uuid=uuid).take(HistoryWork.BRANCH)
+        assert (deregister.status_code, seeding.history_holds(catalog_database.url, uuid)) == (200, [])
 
 
 _BOTH_BACK = ([_BRANCH, f"{_BRANCH}/x"], [_BRANCH, f"{_BRANCH}/x"], [], 0)

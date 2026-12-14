@@ -46,7 +46,7 @@ from lakehouse.lancekit.features import FLAG_MIXED_DATA_FILE_VERSIONS, BasePathR
 from lakehouse.problems.outage import store_refusal
 from lakehouse.records import base_registry, clone_sources, table_rows
 from lakehouse.records.control_root import ControlRoot
-from lakehouse.records.history_fences import HistoryFencedError
+from lakehouse.records.history_holds import HistoryFencedError
 from lakehouse.storage.options import StorageOptions
 
 
@@ -712,7 +712,7 @@ def settle_admitted(admitted: Admitted, *, context: RegistrationContext) -> None
 
 def _tag(source: clone_sources.CloneSource, *, clone_location: str, so: StorageOptions, context: RegistrationContext) -> None:
     try:
-        clone_sources.take(source, clone_location=clone_location, control_root=context.control.control_root, storage_options=so)
+        clone_sources.take(source, clone_location=clone_location, database=context.database, storage_options=so)
     except clone_sources.CloneSourceGoneError as exc:
         raise InvalidInputError(
             f"the clone reads version {source.version} of {source.table}, which the source no longer keeps; clone a version it still holds, "

@@ -146,9 +146,8 @@ def reclaim(rustfs_store: ThrowawayStore, postgres_database: PostgresDatabase) -
         released_at=released_at,
     )
     for key in (
-        record_key("_history_fences", "table", table_uuid),
         record_key("_commit_turns", "table", table_uuid),
-        record_key("_history_fences", "table", other_uuid),
+        record_key("_commit_turns", "table", other_uuid),
     ):
         put_record(control_root, own, key, record={"kept": "until the reclaim"})
     scope = ReclaimScope(location=location)
@@ -165,7 +164,7 @@ def reclaim(rustfs_store: ThrowawayStore, postgres_database: PostgresDatabase) -
         table=f"lance_catalog$ns${name}",
         uuid=table_uuid,
         location=location,
-        other_record=record_key("_history_fences", "table", other_uuid),
+        other_record=record_key("_commit_turns", "table", other_uuid),
         parent=(parent, secret),
         issued=(issued["AccessKeyId"], issued["SecretAccessKey"], issued["SessionToken"]),
     )
@@ -186,10 +185,9 @@ def test_the_purge_deletes_a_trashed_tables_bytes_under_its_reclaim_session(
     parent = _options(reclaim.store, *reclaim.parent)
 
     def _ended(_request: httpx.Request) -> httpx.Response:
-        # As the catalog's release ends a table (`catalog.services.object_endings`): its records, its row, its fence last.
+        # As the catalog's release ends a table (`catalog.services.object_endings`): its records, then its row.
         object_records.end_object_records(f"s3://{reclaim.control}", parent, "table", uuid=reclaim.uuid)
         seeding.end_trash(postgres_database.url, reclaim.uuid)
-        object_records.end_history_fence(f"s3://{reclaim.control}", parent, uuid=reclaim.uuid)
         return httpx.Response(200, json={"tuples_revoked": 0})
 
     with respx.mock() as door:

@@ -33,7 +33,7 @@ __all__ = [
 ]
 
 
-# The retired records: rows of the catalog's database since revisions 0037 and 0038 (ADR 0230 §4), so no lakehouse code
+# The retired records: rows of the catalog's database since revisions 0037 to 0039 (ADR 0230 §4), so no lakehouse code
 # reads or writes them. They stay named while the control-root backup that copies them stands, and so that no path guard
 # or walk treats what an upgraded estate left under them as a table's bytes.
 COMMIT_AUTHORS: Final = "_commit_authors"
@@ -43,7 +43,8 @@ MAINTENANCE_FILES: Final = "_maintenance_files"
 
 # The leases: each record holds for a time judged on the store's clock, then lapses.
 COMMIT_TURNS: Final = "_commit_turns"
-#: Retired with the records above: a door's filing of a commit it is about to make is a row (revision 0037).
+#: Retired with the records above: a door's filing of a commit it is about to make is a row (revision 0037), and a hold
+#: of a table's history is one (revision 0039).
 COMMIT_PENDING: Final = "_commit_pending"
 HISTORY_FENCES: Final = "_history_fences"
 

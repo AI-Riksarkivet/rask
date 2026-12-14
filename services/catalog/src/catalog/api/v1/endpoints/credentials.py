@@ -25,7 +25,6 @@ from lance_namespace import InvalidTableStateError, TableBranchNotFoundError
 from catalog.api.dependencies import DatabaseDep, DoorTableDep, Resolver, ResolverDep, SettingsDep, VendorDep
 from catalog.api.security import CurrentSubject, CurrentToken
 from catalog.core.vending import (
-    TableRecords,
     Tier,
     dataset_facts,
     requested_tier,
@@ -99,7 +98,7 @@ async def vend_credentials(
     tier: Annotated[
         Tier,
         Query(
-            description="`read` (can_read_data), `write` (can_write_data: read the table, put data, transaction, deletion and index files and a staged manifest for CreateTableVersion to finalize) or `maintain` (can_vend_maintain, the maintenance identity's alone: get and delete the whole prefix but its refs, and put nothing of the table; get and put the table's history fence, and get and delete its committed-file records, on the control root)."
+            description="`read` (can_read_data), `write` (can_write_data: read the table, put data, transaction, deletion and index files and a staged manifest for CreateTableVersion to finalize) or `maintain` (can_vend_maintain, the maintenance identity's alone: get and delete the whole prefix but its refs, and put nothing)."
         ),
     ] = "read",
     # [[LH-055]] WHICH branch this credential is for. Naming one narrows the grant rather than widening
@@ -183,7 +182,7 @@ async def vend_credentials(
         log.info("vend_server_mediated_unreachable_bases", extra={"location": location, "bases": list(missed)})
         return CredentialResponse(mode="server_mediated", file_format=facts.file_format)
     # A vend is a grant on the table its uuid identifies, so a table no uuid identifies is refused before anything is
-    # minted ([[LH-534]]); the uuid also keys the records a maintain-tier vend reaches on the control root.
+    # minted ([[LH-534]]).
     table_uuid = table.resolved.require_uuid()
     # The blocking STS exchange runs in the threadpool; a refused or unreachable exchange answers 503
     # (`vend_or_refuse`), never a bare 500.
@@ -197,7 +196,6 @@ async def vend_credentials(
             bases=bases.bases,
             data_directories=bases.data_directories,
             branch=branch,
-            records=TableRecords(control_root=settings.registry_root, table_uuid=table_uuid),
         )
     )
     # The secret and the session token leave the catalog in this body and nowhere else ([[LH-072]]), built before the

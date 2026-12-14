@@ -9,6 +9,7 @@ per ref. Like every reclaim, it reclaims nothing while a write of the table's ta
 """
 
 import inspect
+import time
 from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
@@ -26,11 +27,14 @@ from catalog.core.identifiers import with_minted_uuid
 from catalog.services.erasure import ErasureReport, ref_heads, verify
 from catalog.services.tables.creation import create_table
 from lakehouse.database import Database
+from lakehouse.records import history_holds
 from lakehouse.records.control_root import ControlRoot
-from lakehouse.records.history_fences import HistoryWork, TableHistory
+from lakehouse.records.history_holds import TableHistory
 from lakehouse.storage.options import StorageOptions
+from tests import seeding
 from tests.catalog_settings import catalog_settings
 from tests.door_tables import judged
+from tests.postgres_server import PostgresDatabase
 
 
 def test_a_table_mixing_file_versions_is_not_reclaimed_on_any_ref(tmp_path: Path, erasure_job: Any) -> None:  # noqa: ANN401 — conftest.ErasureJob
@@ -66,7 +70,12 @@ def _versions(uri: str) -> dict[str, list[int]]:
     return {ref: [int(v["version"]) for v in lance.dataset(uri).checkout_version((ref, None)).versions()] for ref in ("main", "work")}
 
 
-def test_no_ref_is_reclaimed_while_a_ref_write_holds_the_tables_history(tmp_path: Path, erasure_job: Any) -> None:  # noqa: ANN401 — conftest.ErasureJob
+def test_no_ref_is_reclaimed_while_a_ref_write_holds_the_tables_history(
+    tmp_path: Path,
+    erasure_job: Any,  # noqa: ANN401 — conftest.ErasureJob
+    catalog_pool: Database,
+    postgres_database: PostgresDatabase,
+) -> None:
     """Lance reads the refs once per reclaim, so a tag or branch written meanwhile could pin a version it deletes; the
     verification reclaims no ref, says so per ref, and leaves the obligation open for the next verification."""
     uri = str(tmp_path / "subjects")
@@ -75,8 +84,10 @@ def test_no_ref_is_reclaimed_while_a_ref_write_holds_the_tables_history(tmp_path
     recorded = ref_heads(lance.dataset(uri))
     erasure_job(uri, PREDICATE).run()
     versions = _versions(uri)
-    history = TableHistory(control_root=str(tmp_path / "control"), storage_options={}, table_uuid="0b5d8a8c-2f6e-4d1a-9c3b-7e1f0a2d4c6b")
-    history.take(HistoryWork.REFS)
+    table_uuid = "0b5d8a8c-2f6e-4d1a-9c3b-7e1f0a2d4c6b"
+    seeding.put_table(postgres_database.url, table_uuid, name="lance_catalog$db$t", location=uri)
+    seeding.put_history_hold(postgres_database.url, table_uuid, work="refs")
+    history = TableHistory(database=catalog_pool, table_uuid=table_uuid)
 
     report = verify(
         lance.dataset(uri),
@@ -94,6 +105,56 @@ def test_no_ref_is_reclaimed_while_a_ref_write_holds_the_tables_history(tmp_path
     assert outcomes == {"history:main": "failed", "history:work": "failed"}, report.surfaces
     assert _versions(uri) == versions, "a reclaim ran while a ref write held the history"
     assert report.settled is False
+
+
+def test_a_reclaim_whose_hold_is_lost_part_way_reclaims_no_further_ref(  # noqa: PLR0913 — the fixtures
+    tmp_path: Path,
+    erasure_job: Any,  # noqa: ANN401 — conftest.ErasureJob
+    catalog_pool: Database,
+    postgres_database: PostgresDatabase,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A hold whose renewal finds it gone no longer keeps a ref write out, so the verification stops before the next ref's
+    cleanup: the ref reclaimed before stays reclaimed, the next says it was not, and the obligation stays open. The hold
+    lasts 3 s here, so its keeper renews every second and notices the deleted row within one, with two seconds to spare
+    for a renewal a loaded worker delays."""
+    uri = str(tmp_path / "subjects")
+    lance.write_dataset(rows("alice", "bob"), uri, data_storage_version="2.2", enable_stable_row_ids=True)
+    lance.dataset(uri).create_branch("work")
+    recorded = ref_heads(lance.dataset(uri))
+    erasure_job(uri, PREDICATE).run()
+    main_before = _versions(uri)["main"]
+    table_uuid = "0b5d8a8c-2f6e-4d1a-9c3b-7e1f0a2d4c6b"
+    seeding.put_table(postgres_database.url, table_uuid, name="lance_catalog$db$t", location=uri)
+    monkeypatch.setattr(history_holds, "HOLD", timedelta(seconds=3))
+    real_cleanup = lance.LanceDataset.cleanup_old_versions
+
+    def _the_hold_lost_after_the_first_ref(ds: lance.LanceDataset, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401 — Lance's own signature
+        cleaned = real_cleanup(ds, *args, **kwargs)
+        seeding.end_history_holds(postgres_database.url, table_uuid)
+        deadline = time.monotonic() + 20
+        while not any(record.message == "history_hold_lost" for record in caplog.records):
+            assert time.monotonic() < deadline, "the keeper never found its hold gone"
+            time.sleep(0.05)
+        return cleaned
+
+    monkeypatch.setattr(lance.LanceDataset, "cleanup_old_versions", _the_hold_lost_after_the_first_ref)
+
+    report = verify(
+        lance.dataset(uri),
+        storage_options=StorageOptions(),
+        reopen=lambda: lance.dataset(uri),
+        table="t",
+        predicate=PREDICATE,
+        retention=timedelta(0),
+        trusted=recorded,
+        history=TableHistory(database=catalog_pool, table_uuid=table_uuid),
+        derived=list,
+    )
+
+    outcomes = {s.surface: s.outcome for s in report.surfaces if s.surface.startswith("history:")}
+    assert (outcomes, _versions(uri)["main"], report.settled) == ({"history:work": "reclaimed", "history:main": "failed"}, main_before, False)
 
 
 def test_the_door_reads_the_store_the_table_lives_in_with_the_requests_options(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, catalog_pool: Database) -> None:

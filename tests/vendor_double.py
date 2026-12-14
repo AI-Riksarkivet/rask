@@ -11,7 +11,7 @@ from typing import Any, Final
 
 from pydantic import SecretStr
 
-from catalog.core.vending import ReclaimScope, SessionTier, TableRecords, VendedSession
+from catalog.core.vending import ReclaimScope, SessionTier, VendedSession
 from lakehouse.storage.credential import S3KeyPair
 
 
@@ -42,7 +42,6 @@ class RecordingVendor:
         bases: Sequence[str] = (),
         data_directories: Sequence[str] = (),
         branch: str = "",
-        records: TableRecords | None = None,
     ) -> VendedSession | None:
         """Keep a table's ask."""
         self.calls.append(
@@ -53,7 +52,6 @@ class RecordingVendor:
                 "bases": bases,
                 "data_directories": data_directories,
                 "branch": branch,
-                "records": records,
             }
         )
         return VENDED

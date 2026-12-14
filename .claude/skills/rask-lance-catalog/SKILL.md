@@ -815,7 +815,7 @@ tuples both declarations ask for held). `docs/OPERATORS.md` § 2 is the operator
 | maintenance's due list, cadence stamps and each table's last pass | rows of `rask.maintenance_due`, `rask.cadence_stamps` and `rask.maintenance_outcomes` (`lakehouse.records.maintenance_due.DueRow`, `lakehouse.records.maintenance_policies.CadenceStampRow`, `lakehouse.records.maintenance_outcomes.OutcomeRow`: when the pass ran, whether it failed, the step and the failure's class, never its message, and how many in a row failed; revision 0036), maintenance's own, each deleted with its table's row; the catalog serves the last pass at the table's tasks door |
 | principals' profiles | rows of `rask.principal_profiles` (`catalog.core.rows.PrincipalProfileRow`, revision 0035): the name and email a principal's own verified token gave at `GET /management/v1/me`, at most once a quarter hour, its kind derived from its idp id; read by `POST /management/v1/principals/search` (the text in the body, off every access log and span) for a caller who may grant somewhere (`door_gates.require_may_grant_somewhere`); and by `POST /management/v1/principals/names` (keys in the body), a name shown only where its key already is (owner, 2026-12-13): to the principal itself, the estate admin, a role's assignee to a caller holding `can_list_roles` on the role's project and a member to a caller holding `can_read_assignments` there, every other key answered with no name; the offboarding door nulls the name and email in the transaction that records the deletion, both it and a sighting holding the principal's advisory lock (`principal_profiles.hold_principal`), and the search reads a principal holding a deletion record as having none |
 | timer windows, idempotency keys | rows of `rask.timer_windows` and `rask.idempotency_keys` (`catalog.core.rows.TimerWindowRow`, `IdempotencyKeyRow`) |
-| the records about a commit | rows of `rask.commit_authors`, `rask.commit_pending`, `rask.commit_marks` (revision 0037, `catalog.services.commit_rows`, the catalog's alone) and `rask.committed_files` (revision 0038, `lakehouse.records.committed_files`: the catalog inserts, maintenance reads and deletes), each a child of its table's `rask.governed_objects` row under `ON DELETE CASCADE` (ADR 0230 §4, [[LH-639]]); maintenance keeps no copy. The leases still on the control root lapse and are never restored (`LEASE_PREFIXES`: `_commit_turns/`, `_history_fences/`); the retired record prefixes stay named in `control_prefixes` for the control-root backup and the path guards |
+| the records about a commit | rows of `rask.commit_authors`, `rask.commit_pending`, `rask.commit_marks` (revision 0037, `catalog.services.commit_rows`, the catalog's alone) and `rask.committed_files` (revision 0038, `lakehouse.records.committed_files`: the catalog inserts, maintenance reads and deletes) and the holds of a table's history in `rask.history_holds` (revision 0039, `lakehouse.records.history_holds`: the catalog and maintenance each take, renew and release their own), each a child of its table's `rask.governed_objects` row under `ON DELETE CASCADE` (ADR 0230 §4, [[LH-639]]); maintenance keeps no copy. The lease still on the control root lapses and is never restored (`LEASE_PREFIXES`: `_commit_turns/`, with the retired `_commit_pending/` and `_history_fences/`); the retired record prefixes stay named in `control_prefixes` for the control-root backup and the path guards |
 | authz | OpenFGA, on the platform's Postgres (the `postgres` fixture in development) |
 
 The catalog's governance records are rows of its own Postgres database (`catalog`, schema `rask`, ADR 0230, #859): each
@@ -1072,9 +1072,9 @@ governing their data. The project-scoped surface is the console's project page, 
   `catalog.services.object_endings` ends with the rest, and its labels, maintenance's due row and its cadence stamps
   (`rask.maintenance_due`, `rask.cadence_stamps`), which its row's delete deletes, a write of either racing that delete
   writing nothing (`governed_objects.written_while_it_stands`); an erasure obligation and its release (each naming
-  `uuid`/`table_uuid`); a table's commit authors, filings, marks and committed files, which its row's delete deletes;
-  on the control root its commit turns (`lakehouse.records.object_records.OBJECT_RECORD_PREFIXES`) and its history fence
-  after its rows (`object_records.end_history_fence`). A door resolves the uuid from the name it is addressed by
+  `uuid`/`table_uuid`); a table's commit authors, filings, marks, committed files and history holds, which its row's
+  delete deletes (a take after it fails the foreign key, `HistoryEndedError`); on the control root its commit turns
+  (`lakehouse.records.object_records.OBJECT_RECORD_PREFIXES`). A door resolves the uuid from the name it is addressed by
   as the request resolved it (`ResolvedTable.require_uuid`, `objects.identify_namespace`; a deliberate fresh read is
   `objects.standing`) and refuses `InternalError` for an object that records none,
   never reading it as unprotected. A rename moves no record and no grant (only, into another namespace, its parent
@@ -1387,7 +1387,7 @@ governing their data. The project-scoped surface is the console's project page, 
   `_versions/`. The catalog finalizes what the writer staged (`version/create`, below). `maintain` (`can_vend_maintain`) gets and deletes on the whole prefix for
   cleanup and puts nothing of the table (ADR 0204, [[LH-575]]: maintenance's commits are the catalog's, at its maintainer
   doors), with an explicit Deny of delete on `<prefix>/_refs/*` (`lakehouse.lancekit.table_layout.REFS_GLOB`), plus, on
-  the control root, the table's history fence (get/put) (`vending.TableRecords`, [[LH-219]]), and get/delete on the table's own data directories, those of its declared bases its base record holds as
+  the control root nothing, and get/delete on the table's own data directories, those of its declared bases its base record holds as
   `data` entries (`vending.VendableBases`, [[LH-286]]); every other base is read-only at every tier. The warehouse scope
   probe signs with `probe` (`vending.SessionTier`): get, put and delete in its probe prefix, which no door vends, since a
   door's `tier` query takes only `vending.Tier`. The management vend door checks the one rung its
@@ -1433,8 +1433,8 @@ governing their data. The project-scoped surface is the console's project page, 
   (`kubernetes~system:serviceaccount:<ns>:<release>-sa-maintenance`, `lance.saSubject`), each written as the user it is
   (`fga_ids.user_object`); a bare name in it is refused when the catalog's settings are read ([[LH-063]]). An owner is a
   maintainer and keeps the maintainer doors, and is
-  not vended the tier. The tier gets and deletes on the table's prefix but `_refs/` and puts nothing of the table, only
-  the table's history fence on the control root: maintenance's two commits are the catalog's, at the maintainer doors
+  not vended the tier. The tier gets and deletes on the table's prefix but `_refs/` and puts nothing at all
+  (its hold of the table's history is a row of the catalog's database): maintenance's two commits are the catalog's, at the maintainer doors
   `maintenance/disarm` and `maintenance/floor` (ADR 0204, [[LH-575]]), and the warehouse scope probe signs with a `probe`
   tier of its own, which no door vends. The management door refuses the tier 409 code 19 for a table whose maintenance policy keeps its
   whole history (`cleanup_enabled` false, `lakehouse.records.maintenance_policies.PolicyRecord.keeps_whole_history`, gate
@@ -1455,7 +1455,7 @@ governing their data. The project-scoped surface is the console's project page, 
   none while a registered clone's tag stands on the table, `trash_reclaim.clone_refusal`, ADR 0198 §1);
   `DELETE ...` ends a released object once its place holds nothing (`catalog.services.object_endings.end_trashed`:
   its policy and contract, the records it holds under its uuid, its base record and with it a clone's tags, then its
-  row, which holds its location and data directories, then a table's history fence); `POST .../refusals` counts maintenance's own refusals on the row. A door refuses while another request's
+  row, which holds its location and data directories, and with it a table's history holds); `POST .../refusals` counts maintenance's own refusals on the row. A door refuses while another request's
   step on the object is owed. The release comes first, so the telling of each person who loses access precedes any
   delete; maintenance's purge selects released rows only (`trash.due_for_purge`, least refused first, as the database
   orders them), and the daily scan releases
@@ -1635,18 +1635,19 @@ governing their data. The project-scoped surface is the console's project page, 
   refuses it as it refuses any tagged version, `maintenance/run` exempts it as every cleanup exempts a tagged version,
   and the erasure's verification reports the tag as a `held` surface it never drops, which the clone's own end
   releases (`erasure._HELD_BY_A_CLONE`).
-  **A ref written during a reclaim is held off by the table's history fence** ([[LH-308]], ADR 0176,
-  `lakehouse.records.history_fences`). Lance reads tags and branches once per `cleanup_old_versions`
+  **A ref written during a reclaim is held off by the table's history hold** ([[LH-308]], ADR 0176,
+  `lakehouse.records.history_holds`). Lance reads tags and branches once per `cleanup_old_versions`
   (`cleanup.rs:472-511` at v13.0.0); measured on pylance 13.0.0, a tag created mid-cleanup named a deleted version in
   20 of 60 races and a branch could not be read in 9 of 60. So every reclaim (`maintenance/run`, `version/delete`, the
   erasure verification's step 3, maintenance's expiry pass while it deletes) and every ref write (`tags/create`,
-  `tags/update`, `branches/create`, the erasure release's branch re-creation) holds the fence,
-  one record per table uuid under `_history_fences/`; holders of one kind share it, the other kind is refused 409 code
+  `tags/update`, `branches/create`, the erasure release's branch re-creation) holds the history,
+  one row of `rask.history_holds` a hold, taken behind an advisory lock named by the table; holders of one kind share it, the other kind is refused 409 code
   14 (`DoorTable.history_held`), and a fenced expiry is `skipped="history_fenced"`, its table's pass tried again after
   `retrySeconds` (`table_pass._dataset_due_at`). A branch create (the create door,
   the erasure release's re-creation) holds the kind `branch`, which also excludes another branch create, so two creates
   of nesting names on one table take turns and each judges a listing no other create changes (ADR 0179, [[LH-413]]). A
-  hold lapses after 15 minutes on the store's clock.
+  hold lapses 15 minutes after its last renewal on the database's clock; a holder renews every five while its work
+  runs, and maintenance's expiry stops before its data-directory reclaim when its hold was lost (`Hold.lost`).
   Pinned by `services/catalog/tests/test_tag_and_branch_failures_carry_their_spec_code.py` and
   `tests/integration/test_no_reclaim_deletes_a_version_while_a_ref_is_written.py`.
 - **An erasure is an obligation a bring-your-own job fulfils and the catalog verifies** ([[LH-493]], ADR 0163).

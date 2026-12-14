@@ -18,7 +18,7 @@ from pydantic import SecretStr
 
 from catalog.api.dependencies import get_vendor
 from catalog.core.config import get_settings
-from catalog.core.vending import TableRecords, Tier, VendedSession
+from catalog.core.vending import Tier, VendedSession
 from lakehouse.storage.credential import S3KeyPair
 from tests.app_state import app_of
 from tests.vendor_double import RecordingVendor
@@ -48,7 +48,6 @@ def test_direct_creds_from_the_vendor_carry_scoped_storage_options(client: TestC
             bases: Sequence[str] = (),
             data_directories: Sequence[str] = (),
             branch: str = "",
-            records: TableRecords | None = None,
         ) -> VendedSession:
             captured.update(table_location=table_location, tier=tier)
             key_pair = S3KeyPair(access_key_id="AK", secret_access_key=SecretStr("SK"), session_token=SecretStr("ST"))
@@ -80,7 +79,6 @@ def test_an_exchange_the_store_refuses_answers_unavailable(client: TestClient, c
             bases: Sequence[str] = (),
             data_directories: Sequence[str] = (),
             branch: str = "",
-            records: TableRecords | None = None,
         ) -> VendedSession:
             raise ClientError({"Error": {"Code": "AccessDenied", "Message": "token verification failed"}}, "AssumeRoleWithWebIdentity")
 

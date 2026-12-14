@@ -32,7 +32,7 @@ from lakehouse.lancekit.features import (
 from lakehouse.lancekit.lance_session import open_dataset
 from lakehouse.records import trash
 from lakehouse.records.base_registry import RecordedBase
-from lakehouse.records.history_fences import HistoryFencedError, HistoryWork, TableHistory
+from lakehouse.records.history_holds import HistoryFencedError, HistoryWork, Hold, TableHistory
 from lakehouse.storage.options import StorageOptions
 from lakehouse.storage.stored_objects import delete_objects, list_under_at, recording_removed_transactions
 from maintenance.core.config import shared_lance_session
@@ -173,8 +173,7 @@ class ExpiryTarget(BaseModel):
     data_directories: list[RecordedBase] = Field(default_factory=list)
     #: The tick's clock, which a file's age in a data directory is judged by.
     now: datetime = Field(default_factory=lambda: datetime.now(UTC))
-    #: Where the table's history fence is kept, under the vend, which the pass holds while it deletes ([[LH-308]]); ``None``
-    #: holds none.
+    #: The table's history, which the pass holds while it deletes ([[LH-308]]); ``None`` holds none.
     history: TableHistory | None = None
     #: The table's uuid, by which whether a drop keeps it is read again once its history is held and before anything is
     #: reclaimed; ``None`` reads none.
@@ -454,7 +453,7 @@ def _deletes(result: DatasetResult, target: ExpiryTarget, policy: ExpiryPolicy) 
     return _versions_due(result, policy) or (policy.cleanup_enabled and bool(target.data_directories))
 
 
-def _history_held(result: DatasetResult, target: ExpiryTarget, policy: ExpiryPolicy) -> AbstractContextManager[None]:
+def _history_held(result: DatasetResult, target: ExpiryTarget, policy: ExpiryPolicy) -> AbstractContextManager[Hold | None]:
     """The table's history held for a reclaim while a pass that deletes runs ([[LH-308]]); nothing held for one that does not.
 
     ``cleanup_old_versions`` reads the table's tags and branches once, when it starts, so a ref written while it runs can
@@ -462,7 +461,8 @@ def _history_held(result: DatasetResult, target: ExpiryTarget, policy: ExpiryPol
     reclaims nothing.
 
     Raises:
-        HistoryFencedError: A write of the table's tags or branches holds its history.
+        HistoryFencedError: A write of the table's tags or branches holds its history, or the table ended.
+        ServiceUnavailableError: The catalog's database did not answer the take.
     """
     if target.history is None or not _deletes(result, target, policy):
         return nullcontext()
@@ -517,12 +517,17 @@ def expire_versions(target: ExpiryTarget, policy: ExpiryPolicy, *, opener: Datas
             if _versions_due(result, policy):
                 log.info("maintenance_reclaim_awaits_its_vend", extra={"uri": result.uri, "reclaimable": result.reclaimable_versions})
             return result
-        with _history_held(result, target, policy):
+        with _history_held(result, target, policy) as hold:
             if _dropped_since(target):
                 log.info("maintenance_table_trashed_mid_pass", extra={"uri": result.uri, "uuid": target.table_uuid})
                 result.trashed = target.table_uuid
                 return result
             _reclaim_versions(opened.ds, result=result, target=target, vend=vend, policy=policy)
+            # A hold its renewals lost no longer keeps a ref write out, so the deletes that can stop here do, and the
+            # data directories wait for the next pass.
+            if hold is not None and hold.lost:
+                log.warning("maintenance_history_hold_lost", extra={"uri": result.uri, "table_id": result.table_id})
+                return result
             _reclaim_data_directories(opened.ds, result=result, target=target, vend=vend)
         # Whether or not any version is due: a lost staged manifest is no version's, so no ref's fence guards it, and a
         # pass that left it would find the table due again at once.

@@ -213,15 +213,15 @@ KMS_KEY = "arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-123456
     [
         pytest.param("read", ["kms:Decrypt"], id="read-decrypts-only"),
         pytest.param("write", ["kms:Decrypt", "kms:GenerateDataKey"], id="write-also-encrypts"),
-        pytest.param("maintain", ["kms:Decrypt", "kms:GenerateDataKey"], id="maintain-also-encrypts"),
+        pytest.param("maintain", ["kms:Decrypt"], id="maintain-decrypts-only"),
     ],
 )
 def test_a_vend_may_use_the_configured_kms_key_and_no_other(sessions: _Rig, tier: str, kms_actions: list[str]) -> None:
     """A vend that tells its writer to encrypt with a KMS key grants the key's use, or every SSE-KMS read and write is refused.
 
     S3 asks `kms:Decrypt` of a GET and `kms:GenerateDataKey` of a PUT (a multipart upload both), and a session's
-    policy can only narrow the catalog's own, so the session names exactly the configured key and, below the writer
-    rungs, only decryption ([[LH-262]]).
+    policy can only narrow the catalog's own, so the session names exactly the configured key and, at every tier that
+    puts nothing (a reader, a maintainer), only decryption ([[LH-262]]).
     """
     table = f"lance_catalog$ses{uuid.uuid4().hex[:10]}$t"
     assert sessions.catalog.post(f"/v1/namespace/{table.rpartition('$')[0]}/create", json={}).status_code == 200

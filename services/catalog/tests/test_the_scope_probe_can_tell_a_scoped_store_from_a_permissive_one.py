@@ -24,7 +24,7 @@ from pydantic import SecretStr
 
 from catalog.api.authz.context import AuthzContext
 from catalog.api.v1.endpoints import warehouses as endpoint
-from catalog.core.vending import ReclaimScope, TableRecords, VendedSession
+from catalog.core.vending import ReclaimScope, VendedSession
 from catalog.services import storage_probe
 from catalog.services.vend_probe import CAS_CHECK, SCOPE_CHECK, STORE_ANSWERED, ProbeCheck
 from lakehouse.storage.credential import S3KeyPair
@@ -61,7 +61,6 @@ class _Vendor:
         bases: Sequence[str] = (),
         data_directories: Sequence[str] = (),
         branch: str = "",
-        records: TableRecords | None = None,
     ) -> VendedSession | None:
         self.asked.append((table_location, tier))
         if self._error is not None:

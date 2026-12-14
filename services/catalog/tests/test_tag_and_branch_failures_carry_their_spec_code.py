@@ -62,8 +62,8 @@ from catalog.services.tables.creation import create_table
 from catalog.services.tables.refs import create_branch, create_tag, delete_branch, delete_tag, get_tag_version, list_branches, list_tags, update_tag
 from lakehouse.database import Database
 from lakehouse.records.control_root import ControlRoot
-from lakehouse.records.history_fences import HistoryWork, TableHistory
 from lakehouse.storage.options import StorageOptions
+from tests import seeding
 from tests.door_tables import door_table, held_and_resolved
 from tests.postgres_server import PostgresDatabase
 
@@ -281,12 +281,14 @@ def test_creating_a_branch_that_already_exists_mints_branch_already_exists(table
         ("branches/create", lambda table: create_branch(table, StorageOptions(), CreateTableBranchRequest(id=TABLE_ID, name="fresh"))),
     ],
 )
-def test_a_ref_write_while_a_reclaim_holds_the_tables_history_mints_concurrent_modification(table: DoorTable, tmp_path: Path, door: str, call: _Call) -> None:
+def test_a_ref_write_while_a_reclaim_holds_the_tables_history_mints_concurrent_modification(
+    table: DoorTable, postgres_database: PostgresDatabase, door: str, call: _Call
+) -> None:
     """Spec code 14, and no ref written: Lance's reclaim reads the refs once, so a ref written while it runs can name a
     version it then deletes ([[LH-308]]). The caller retries once the reclaim ends."""
     dataset = table.open_unchecked(StorageOptions())
     refs = (dataset.tags.list(), dataset.branches.list())
-    TableHistory(control_root=str(tmp_path / "control"), storage_options={}, table_uuid=table.resolved.require_uuid()).take(HistoryWork.RECLAIM)
+    seeding.put_history_hold(postgres_database.url, table.resolved.require_uuid(), work="reclaim")
 
     with pytest.raises(ConcurrentModificationError) as caught:
         call(table)

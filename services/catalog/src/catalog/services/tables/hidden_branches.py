@@ -47,8 +47,7 @@ from lakehouse.governed import fga_ids
 from lakehouse.lancekit import branch_layout
 from lakehouse.lancekit.lance_session import open_dataset
 from lakehouse.problems.ns_errors import CommitOutcomeUnknownError
-from lakehouse.records import history_fences
-from lakehouse.records.control_root import ControlRoot
+from lakehouse.records import history_holds
 from lakehouse.storage.options import StorageOptions
 
 
@@ -242,8 +241,20 @@ def _open(hidden: HiddenBranch, so: StorageOptions) -> lance.LanceDataset:
     return open_dataset(hidden.location, storage_options=so.in_clear(), session=shared_lance_session())
 
 
-def _history(store: ControlRoot, table_uuid: str) -> history_fences.TableHistory:
-    return history_fences.TableHistory(control_root=store.control_root, storage_options=store.storage_options, table_uuid=table_uuid)
+def _history(database: Database, table_uuid: str) -> history_holds.TableHistory:
+    return history_holds.TableHistory(database=database, table_uuid=table_uuid)
+
+
+def _still_held(hold: history_holds.Hold) -> None:
+    """Go on only while ``hold`` keeps the table's history: a step after a hold its renewals lost could delete a cut
+    point's tag while a reclaim lists the refs, so it stops before claiming its row and before releasing a tag, and
+    leaves its row owed; what runs between the two checks unpins no cut point.
+
+    Raises:
+        history_holds.HistoryFencedError: The hold is lost; the next pass finishes the step.
+    """
+    if hold.lost:
+        raise history_holds.HistoryFencedError("the table's history was no longer held, so the step stopped before its next store write")
 
 
 def _row_now(database: Database, hidden: HiddenBranch) -> HiddenBranch | None:
@@ -251,11 +262,11 @@ def _row_now(database: Database, hidden: HiddenBranch) -> HiddenBranch | None:
     return database.read_blocking(partial(hidden_branch_rows.get, table_uuid=hidden.table_uuid, name=hidden.name))
 
 
-def purge(store: ControlRoot, so: StorageOptions, database: Database, *, hidden: HiddenBranch, telling: Telling, due_by: datetime | None = None) -> bool:
+def purge(so: StorageOptions, database: Database, *, hidden: HiddenBranch, telling: Telling, due_by: datetime | None = None) -> bool:
     """End what a recoverable delete kept of the branch ``hidden`` names; whether a hidden branch was deleted for good.
     With ``due_by``, only a row whose deadline has passed by then is purged.
 
-    Held under the table's history fence for hidden-branch work (:mod:`lakehouse.records.history_fences`), which excludes
+    Held under the table's history fence for hidden-branch work (:mod:`lakehouse.records.history_holds`), which excludes
     every other holder on the table (another such step, a ref write, a branch create, delete or restore, and a reclaim),
     so a step the row owes is one a request cut part-way left. The row is read again inside the fence, since the one ``hidden`` gives may
     have been settled, restored or written anew since. A hide it owes is settled first (:func:`settle`, which owes its
@@ -266,25 +277,28 @@ def purge(store: ControlRoot, so: StorageOptions, database: Database, *, hidden:
     file is put back first.
 
     Raises:
-        history_fences.HistoryFencedError: Other work holds the table's history; the next pass purges it.
+        history_holds.HistoryFencedError: Other work holds the table's history; the next pass purges it.
         OSError: The store refused a step; the row stays owed, and the next pass finishes it.
     """
-    with _history(store, hidden.table_uuid).held(history_fences.HistoryWork.HIDDEN):
-        return _purge_one(so, database, hidden=hidden, telling=telling, due_by=due_by)
+    with _history(database, hidden.table_uuid).held(history_holds.HistoryWork.HIDDEN) as hold:
+        return _purge_one(so, database, hold, hidden=hidden, telling=telling, due_by=due_by)
 
 
-def _purge_one(so: StorageOptions, database: Database, *, hidden: HiddenBranch, telling: Telling, due_by: datetime | None = None) -> bool:
+def _purge_one(
+    so: StorageOptions, database: Database, hold: history_holds.Hold, *, hidden: HiddenBranch, telling: Telling, due_by: datetime | None = None
+) -> bool:
     """:func:`purge`, the fence held."""
     now = _row_now(database, hidden)
     if now is None or (due_by is not None and now.deadline > due_by):
         return False
     by = hidden_branch_rows.new_request()
-    if now.owed_step == "hide" and _settle_held(so, database, hidden=now, by=by, telling=telling) != "kept":
+    if now.owed_step == "hide" and _settle_held(so, database, hold, hidden=now, by=by, telling=telling) != "kept":
         return False
-    return _purge_held(so, database, hidden=now, by=by)
+    return _purge_held(so, database, hold, hidden=now, by=by)
 
 
-def _purge_held(so: StorageOptions, database: Database, *, hidden: HiddenBranch, by: str) -> bool:
+def _purge_held(so: StorageOptions, database: Database, hold: history_holds.Hold, *, hidden: HiddenBranch, by: str) -> bool:
+    _still_held(hold)
     held = database.write_blocking(partial(hidden_branch_rows.take_over_for_purge, table_uuid=hidden.table_uuid, name=hidden.name, by=by))
     if held is None:
         return False
@@ -295,6 +309,7 @@ def _purge_held(so: StorageOptions, database: Database, *, hidden: HiddenBranch,
             dataset.branches.delete(held.name)
     else:
         _forget_reference(held, so)
+    _still_held(hold)
     _release(dataset, held)
     database.write_blocking(partial(hidden_branch_rows.end, table_uuid=held.table_uuid, name=held.name, by=by))
     log.info("hidden_branch_purged", extra={"table_uuid": held.table_uuid, "branch": held.name, "dropped_at": held.dropped_at.isoformat()})
@@ -308,7 +323,7 @@ def _forget_reference(hidden: HiddenBranch, so: StorageOptions) -> None:
         delete_table_object(hidden.location, so, branch_refs.reference(hidden.name))
 
 
-def settle(store: ControlRoot, so: StorageOptions, database: Database, *, hidden: HiddenBranch, now: datetime, telling: Telling) -> Settled:
+def settle(so: StorageOptions, database: Database, *, hidden: HiddenBranch, now: datetime, telling: Telling) -> Settled:
     """Finish or undo the step a request cut part-way left the row of the branch ``hidden`` names owing, read again
     under the table's history fence for hidden-branch work (:func:`purge`): a hide whose reference file is gone is completed and one whose file
     stands is undone, a restore is completed, and a purge is finished. A hide or restore of a branch whose own versions
@@ -319,29 +334,29 @@ def settle(store: ControlRoot, so: StorageOptions, database: Database, *, hidden
     restore to :func:`purge` instead while an erasure of the table is in flight.
 
     Raises:
-        history_fences.HistoryFencedError: Other work holds the table's history; the next pass settles it.
+        history_holds.HistoryFencedError: Other work holds the table's history; the next pass settles it.
         OSError: The store refused a step; the row stays owed, and the next pass settles it.
     """
-    with _history(store, hidden.table_uuid).held(history_fences.HistoryWork.HIDDEN):
+    with _history(database, hidden.table_uuid).held(history_holds.HistoryWork.HIDDEN) as hold:
         row = _row_now(database, hidden)
         if row is None:
             return "gone"
         by = hidden_branch_rows.new_request()
         match row.owed_step:
             case "purge":
-                return "purged" if _purge_held(so, database, hidden=row, by=by) else "gone"
+                return "purged" if _purge_held(so, database, hold, hidden=row, by=by) else "gone"
             case "restore" if row.past_deadline(now):
-                return "purged" if _purge_held(so, database, hidden=row, by=by) else "gone"
+                return "purged" if _purge_held(so, database, hold, hidden=row, by=by) else "gone"
             case "hide" | "restore":
-                outcome = _settle_held(so, database, hidden=row, by=by, telling=telling)
+                outcome = _settle_held(so, database, hold, hidden=row, by=by, telling=telling)
                 if outcome == "restored":
-                    _restore_inside(so, database, outer=row, now=now, telling=telling)
+                    _restore_inside(so, database, hold, outer=row, now=now, telling=telling)
                 return outcome
             case None:
                 return "gone"
 
 
-def _restore_inside(so: StorageOptions, database: Database, *, outer: HiddenBranch, now: datetime, telling: Telling) -> None:
+def _restore_inside(so: StorageOptions, database: Database, hold: history_holds.Hold, *, outer: HiddenBranch, now: datetime, telling: Telling) -> None:
     """Restore each hidden branch inside ``outer``, which stands again, the fence held, each announced with its row's
     delete. A row another request owes a step is left to it, as the restore door leaves it. A step the store or the
     database refuses ends the restore there: ``outer`` and what came back before stand, and each row claimed and not
@@ -353,12 +368,12 @@ def _restore_inside(so: StorageOptions, database: Database, *, outer: HiddenBran
         by = hidden_branch_rows.new_request()
         claimed = database.write_blocking(partial(hidden_branch_rows.claim_restore, table_uuid=outer.table_uuid, names=inside, by=by, now=now))
         for row in sorted(claimed, key=lambda row: len(row.name)):
-            _settle_held(so, database, hidden=row, by=by, telling=telling)
-    except (OSError, ValueError, ServiceUnavailableError, InternalError) as exc:
+            _settle_held(so, database, hold, hidden=row, by=by, telling=telling)
+    except (OSError, ValueError, ServiceUnavailableError, InternalError, history_holds.HistoryFencedError) as exc:
         log.warning("hidden_branch_restore_stopped", extra={"table_uuid": outer.table_uuid, "branch": outer.name, "error": str(exc)[:300]})
 
 
-def _settle_held(so: StorageOptions, database: Database, *, hidden: HiddenBranch, by: str, telling: Telling) -> Settled:
+def _settle_held(so: StorageOptions, database: Database, hold: history_holds.Hold, *, hidden: HiddenBranch, by: str, telling: Telling) -> Settled:
     """:func:`settle` of a hide or restore, the fence held: ``kept`` where the branch is hidden and its row owes nothing,
     ``restored`` where it stands again, ``undone`` where the hide never took it away, ``ended`` where its versions are
     gone, and ``gone`` where another pass settled the row first. A hide it completes, or ends with the branch's versions
@@ -367,6 +382,7 @@ def _settle_held(so: StorageOptions, database: Database, *, hidden: HiddenBranch
     step = hidden.owed_step
     if step not in ("hide", "restore"):
         raise TypeError(f"a settle of a hide or restore was handed a row owing {step!r}")
+    _still_held(hold)
     held = database.write_blocking(partial(hidden_branch_rows.take_over_owed, table_uuid=hidden.table_uuid, name=hidden.name, step=step, by=by))
     if held is None:
         return "gone"
@@ -379,6 +395,7 @@ def _settle_held(so: StorageOptions, database: Database, *, hidden: HiddenBranch
         _put_back(held, so)
     if not stands:
         _forget_reference(held, so)
+    _still_held(hold)
     _release(_open(held, so), held)
     news: BranchNews | None = None
     if stands and step == "restore":
@@ -392,7 +409,7 @@ def _settle_held(so: StorageOptions, database: Database, *, hidden: HiddenBranch
     return "restored" if step == "restore" else "undone"
 
 
-def purge_all(store: ControlRoot, so: StorageOptions, database: Database, *, table_uuid: str, telling: Telling) -> list[str]:
+def purge_all(so: StorageOptions, database: Database, *, table_uuid: str, telling: Telling) -> list[str]:
     """Delete for good every hidden branch of the table, whatever its deadline or the step its row owes, the innermost
     first, under one hold of the table's history for hidden-branch work; their names.
 
@@ -404,19 +421,23 @@ def purge_all(store: ControlRoot, so: StorageOptions, database: Database, *, tab
         OSError: The store refused a step; that branch's row stays owed.
     """
     try:
-        with _history(store, table_uuid).held(history_fences.HistoryWork.HIDDEN):
-            return _purge_every(so, database, table_uuid=table_uuid, telling=telling)
-    except history_fences.HistoryFencedError as exc:
+        with _history(database, table_uuid).held(history_holds.HistoryWork.HIDDEN) as hold:
+            return _purge_every(so, database, hold, table_uuid=table_uuid, telling=telling)
+    except history_holds.HistoryFencedError as exc:
         raise ConcurrentModificationError(f"the table's history is held, so its deleted branches cannot be removed now: {exc}") from exc
 
 
-def _purge_every(so: StorageOptions, database: Database, *, table_uuid: str, telling: Telling) -> list[str]:
-    """:func:`purge_all`, the fence held."""
+def _purge_every(so: StorageOptions, database: Database, hold: history_holds.Hold, *, table_uuid: str, telling: Telling) -> list[str]:
+    """:func:`purge_all`, the fence held; a hold lost part-way stops it before its next store write (:func:`_still_held`).
+
+    Raises:
+        history_holds.HistoryFencedError: The hold was lost; what was not purged stays owed.
+    """
     kept = database.read_blocking(partial(hidden_branch_rows.of_table, table_uuid=table_uuid))
     purged = [
         hidden.name
         for hidden in sorted(kept, key=lambda kept_one: len(kept_one.name), reverse=True)
-        if _purge_one(so, database, hidden=hidden, telling=telling)
+        if _purge_one(so, database, hold, hidden=hidden, telling=telling)
     ]
     if left := database.read_blocking(partial(hidden_branch_rows.of_table, table_uuid=table_uuid)):
         raise ConcurrentModificationError(f"deleted branch {left[0].name!r} of the table is still kept once every purge ran; ask again")
@@ -424,7 +445,7 @@ def _purge_every(so: StorageOptions, database: Database, *, table_uuid: str, tel
 
 
 @asynccontextmanager
-async def ending(store: ControlRoot, so: StorageOptions, database: Database, *, table_uuid: str, telling: Telling) -> AsyncGenerator[list[str]]:
+async def ending(so: StorageOptions, database: Database, *, table_uuid: str, telling: Telling) -> AsyncGenerator[list[str]]:
     """For a deregister: every hidden branch of the table deleted for good (:func:`purge_all`), their names handed to
     the block, then the block run, all
     under one hold of the table's history for hidden-branch work, so no branch delete hides another between the purge and
@@ -436,12 +457,18 @@ async def ending(store: ControlRoot, so: StorageOptions, database: Database, *, 
         ServiceUnavailableError: The catalog's database did not answer; the block did not run.
         OSError: The store refused a purge's step; that branch's row stays owed, and the block did not run.
     """
-    hold = _history(store, table_uuid).held(history_fences.HistoryWork.HIDDEN)
+    held = _history(database, table_uuid).held(history_holds.HistoryWork.HIDDEN)
     try:
-        await run_in_threadpool(hold.__enter__)
-    except history_fences.HistoryFencedError as exc:
+        hold = await run_in_threadpool(held.__enter__)
+    except history_holds.HistoryFencedError as exc:
         raise ConcurrentModificationError(f"the table's history is held, so its deleted branches cannot be removed now: {exc}") from exc
     try:
-        yield await run_in_threadpool(partial(_purge_every, so, database, table_uuid=table_uuid, telling=telling))
+        try:
+            purged = await run_in_threadpool(partial(_purge_every, so, database, hold, table_uuid=table_uuid, telling=telling))
+            # The block ends the table's rows: a hold lost by now admits a branch delete whose row that end would take.
+            _still_held(hold)
+        except history_holds.HistoryFencedError as exc:
+            raise ConcurrentModificationError(f"the table's history was no longer held, so it was not ended: {exc}") from exc
+        yield purged
     finally:
-        await run_in_threadpool(hold.__exit__, None, None, None)
+        await run_in_threadpool(held.__exit__, None, None, None)

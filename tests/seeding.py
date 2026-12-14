@@ -639,3 +639,30 @@ def commit_authors_of(database_url: str, table_uuid: str) -> list[tuple[str, int
             (table_uuid,),
         ).fetchall()
     return [(str(transaction), int(version)) for transaction, version in found]
+
+
+def put_history_hold(database_url: str, table_uuid: str, *, work: str) -> None:
+    """Hold the history of the table ``table_uuid``, whose row the catalog's database at ``database_url`` keeps, for
+    ``work`` for fifteen minutes from the database's clock, as another request's live take leaves it."""
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        connection.execute(
+            f"INSERT INTO {SCHEMA}.history_holds (token, table_uuid, work, held_by, expires_at)"  # noqa: S608 — the schema is a constant
+            " VALUES (gen_random_uuid(), %s, %s, 'seeded', clock_timestamp() + interval '15 minutes')",
+            (table_uuid, work),
+        )
+
+
+def end_history_holds(database_url: str, table_uuid: str) -> None:
+    """End every hold of the table ``table_uuid``'s history, as each holder's release does."""
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        connection.execute(f"DELETE FROM {SCHEMA}.history_holds WHERE table_uuid = %s", (table_uuid,))  # noqa: S608 — the schema is a constant
+
+
+def history_holds(database_url: str, table_uuid: str) -> list[tuple[str, timedelta]]:
+    """Each hold of the table ``table_uuid``'s history, as its work and how long it is held from its take, oldest first."""
+    with psycopg.connect(database_url) as connection:
+        found = connection.execute(
+            f"SELECT work, expires_at - taken_at FROM {SCHEMA}.history_holds WHERE table_uuid = %s ORDER BY taken_at, token",  # noqa: S608 — the schema is a constant
+            (table_uuid,),
+        ).fetchall()
+    return [(work, held) for work, held in found]

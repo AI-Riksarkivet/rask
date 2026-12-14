@@ -997,10 +997,9 @@ async def deregister_table(
     # would leave a hidden branch whose purge failed after the detach with nothing to end it. Its cost: a detach refused
     # after the purge (a rename landing) leaves the table registered with its hidden branches deleted for good, which the
     # deregister asked for and the audit records branch by branch.
-    store = table_claims.control_root(context.settings)
     telling = await hidden_branches.telling(control, table_uuid=table_uuid, table_name=canonical, actor=actor_of(context.token))
     async with (
-        hidden_branches.ending(store, context.settings.storage_options(plane="data"), database, table_uuid=table_uuid, telling=telling) as purged,
+        hidden_branches.ending(context.settings.storage_options(plane="data"), database, table_uuid=table_uuid, telling=telling) as purged,
         announcer.announcing(door="deregister_table", target=fga_ids.table_object(table_uuid), announcements=[detached, detached_event]) as filing,
     ):
         for branch in purged:

@@ -85,9 +85,9 @@ Lakekeeper writes a drop, its soft-delete mark and its clean-up task in one tran
    touch the store and clear it or delete the row after; the branch-trash timer completes or undoes a step a request
    left owed past its lease, and finds the branches past their deadline by an index whose predicate is its filter. The
    purge, the timer's settle and an erasure's or deregister's purge of every hidden branch hold the table's history
-   fence for hidden-branch work, which excludes every other holder and stays on the object store (§4), since that fence
-   is what excludes the ref writes of a branch create, delete and restore, and a reclaim's listing of the refs, which no
-   row of the database sees. A table's ending deletes that fence's record after its rows.
+   for hidden-branch work, which excludes every other holder (§4), since that hold is what excludes the ref writes of a
+   branch create, delete and restore, and a reclaim's listing of the refs. A table's ending deletes every hold with its
+   row.
    *Amended 2026-12-04 ([[LH-620]] change 2, `docs/research/postgres-move/lh620-design.md`):* the location claims and
    the data-directory claims are rows (revision 0015). A table's row in `rask.governed_objects` holds its location
    (`claimed_path`, unique, so a place has one row), the name `__manifest` holds it under, whether the catalog laid it out
@@ -195,7 +195,17 @@ Lakekeeper writes a drop, its soft-delete mark and its clean-up task in one tran
    committed-file statement of a maintain vend. A row is written only while its table's row stands (`FOR KEY SHARE`),
    else the door answers 409 code 14. Nothing is migrated (owner, 2026-12-13): the records on the store are discarded.
    The control-root backup keeps naming the retired prefixes until it goes. A write refused as read-only (SQLSTATE
-   25006) is answered 503, as the outage it is. The commit turn and the history fence stay on the store for now.
+   25006) is answered 503, as the outage it is. The commit turn stays on the store for now.
+   *Amended 2026-12-14 ([[LH-639]] slice 3):* a hold of a table's history is a row (revision 0039,
+   `rask.history_holds`, one row a hold, a child of the table's row under `ON DELETE CASCADE`), taken by the catalog and
+   by maintenance on their own roles (owner, 2026-12-13: maintenance takes, renews and releases its holds, `SELECT,
+   INSERT, UPDATE, DELETE`). A take is one short transaction behind an advisory lock named by the table: it deletes the
+   table's holds past their end, judges the rest by kind and inserts its own, stamped and ended on the database's clock
+   (15 minutes, renewed every five while its work runs). A take after the table's row is gone fails the foreign key and
+   is refused, so a table's ending leaves no hold and admits none after. The fence records on the store are discarded,
+   and with them the history statement of a maintain vend, which now puts nothing on the control root. The revision is
+   deployed in a read-only window, since a pod of the previous image would hold the history on the store while the new
+   one holds it in the database.
 5. **Provenance stays as it is**: lineage's feed and edge list are Lance tables (ADR 0158).
 6. **Authorization stays in OpenFGA and events on NATS JetStream.** A request spans the database, Lance, the
    authorizer and the bus, so the order of those steps is designed, by one rule: a failure leaves a grant missing or a

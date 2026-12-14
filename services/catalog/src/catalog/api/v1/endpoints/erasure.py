@@ -57,7 +57,7 @@ from lakehouse.governed import fga_ids, fga_reads
 from lakehouse.governed.audit import AuditAction, AuditOutcome, audit
 from lakehouse.governed.door_caller import caller_subject
 from lakehouse.lancekit.lance_session import fresh_session, open_dataset
-from lakehouse.records.history_fences import TableHistory
+from lakehouse.records.history_holds import TableHistory
 from lakehouse.storage.options import StorageOptions
 
 
@@ -189,9 +189,7 @@ async def _purge_hidden_branches(
         ServiceUnavailableError: The catalog's database did not answer.
         ConcurrentModificationError: Other work holds the table's history.
     """
-    purged = await run_in_threadpool(
-        partial(hidden_branches.purge_all, table_claims.control_root(settings), so, database, table_uuid=table_uuid, telling=telling)
-    )
+    purged = await run_in_threadpool(partial(hidden_branches.purge_all, so, database, table_uuid=table_uuid, telling=telling))
     for branch in purged:
         audit(AuditAction.ERASURE_HIDDEN_BRANCH_PURGED, AuditOutcome.SUCCESS, subject=subject, resource=fga_ids.table_object(table_uuid), branch=branch)
 
@@ -241,7 +239,6 @@ async def verify_erasure(
     """
     segments = parse_identifier(id)
     canonical = fga_ids.canonical_object_id(segments)
-    control_root, control_options = context.settings.registry_root, context.settings.storage_options()
     async with database.reading() as session:
         obligation = await erasure_obligations.read(session, obligation_id)
     table_uuid = table.resolved.require_uuid()
@@ -270,7 +267,7 @@ async def verify_erasure(
                 predicate=body.predicate,
                 retention=timedelta(days=obligation.retain_days),
                 trusted=obligation.refs,
-                history=TableHistory(control_root=control_root, storage_options=control_options, table_uuid=table_uuid),
+                history=TableHistory(database=database, table_uuid=table_uuid),
                 derived=partial(erasure_derived.judge, context.settings, database, so, obligation=obligation),
             )
         for dropped in report.untagged:

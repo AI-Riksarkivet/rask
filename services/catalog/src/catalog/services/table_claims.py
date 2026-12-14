@@ -43,7 +43,7 @@ from lakehouse.database import Database
 from lakehouse.governed import fga_ids
 from lakehouse.naming import CATALOG_DELIMITER
 from lakehouse.process.own_threads import ThreadSet
-from lakehouse.records import commit_turns, committed_files, history_fences
+from lakehouse.records import commit_turns, committed_files, history_holds
 from lakehouse.records import table_rows as rows
 from lakehouse.records.control_root import ControlRoot
 from lakehouse.records.table_rows import TableRow
@@ -466,22 +466,26 @@ class DoorTable:
         return self._database.read_blocking(partial(hidden_branch_rows.of_table, table_uuid=self._resolved.require_uuid()))
 
     @contextmanager
-    def history_held(self, work: history_fences.HistoryWork) -> Generator[None]:
+    def history_held(self, work: history_holds.HistoryWork) -> Generator[None]:
         """The table's history held for ``work`` while the block runs: no reclaim deletes a version while a tag or branch
-        is written, and no ref is written while a reclaim runs ([[LH-308]], :mod:`lakehouse.records.history_fences`).
+        is written, and no ref is written while a reclaim runs ([[LH-308]], :mod:`lakehouse.records.history_holds`).
 
         Raises:
             ConcurrentModificationError: Work that excludes ``work`` holds the history (another kind, or another branch
                 create); the block did not run.
+            TableChangedError: The table's row is gone: it ended while the request was served; the block did not run.
+            ServiceUnavailableError: The catalog's database did not answer the take; the block did not run.
             UnidentifiedTableError: The table's location carries no claim recording a uuid.
         """
-        history = history_fences.TableHistory(
-            control_root=self._claims.control_root, storage_options=self._claims.storage_options, table_uuid=self._resolved.require_uuid()
-        )
+        history = history_holds.TableHistory(database=self._database, table_uuid=self._resolved.require_uuid())
         try:
             with history.held(work):
                 yield
-        except history_fences.HistoryFencedError as exc:
+        except history_holds.HistoryEndedError as exc:
+            raise TableChangedError(
+                f"table {fga_ids.canonical_object_id(self.segments)} ended while this request was being served; describe it and retry"
+            ) from exc
+        except history_holds.HistoryFencedError as exc:
             log.info("table_history_fenced", extra={"table": self.segments, "work": work, "reason": str(exc)})
             raise ConcurrentModificationError(f"table {fga_ids.canonical_object_id(self.segments)}: {exc}") from exc
 

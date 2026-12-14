@@ -126,7 +126,7 @@ from lakehouse.lancekit import branch_layout
 from lakehouse.lancekit.base_refs import normalise
 from lakehouse.lancekit.features import describe_gc_unsupported_flags, manifest_feature_flags
 from lakehouse.records import clone_sources
-from lakehouse.records.history_fences import HistoryFencedError, HistoryWork, TableHistory
+from lakehouse.records.history_holds import HistoryFencedError, HistoryWork, Hold, TableHistory
 from lakehouse.storage import stored_objects
 from lakehouse.storage.objectfs import fs_and_base
 from lakehouse.storage.options import StorageOptions
@@ -392,7 +392,7 @@ def verify(
     everything says so with ``retain_days=0``. ``trusted`` maps each ref (`main` or a branch name) to the last version
     whose `CreateIndex` commits are read as provenance, the heads :func:`ref_heads` read when the obligation was
     recorded; a ref it does not name, a branch cut since, offers none. It has no default for the same reason. ``history``
-    is where the table's history fence is kept, which the reclaim holds ([[LH-308]]); ``None`` holds none, and it has no
+    holds the table's history for the reclaim ([[LH-308]]); ``None`` holds none, and it has no
     default for the same reason. ``derived`` judges the tables derived from this one, a surface each
     (:func:`catalog.services.erasure_derived.judge`); one that raises is a failed ``derived`` surface, and it has no
     default for the same reason.
@@ -582,10 +582,10 @@ def _reclaim(
     reclaimed and each says so, so the obligation stays open for the next verification.
     """
     if history is None:
-        return _reclaim_refs(report, dataset, deepest_first, clean=clean, retention=retention, storage_options=storage_options)
+        return _reclaim_refs(report, dataset, deepest_first, clean=clean, retention=retention, storage_options=storage_options, hold=None)
     try:
-        with history.held(HistoryWork.RECLAIM):
-            return _reclaim_refs(report, dataset, deepest_first, clean=clean, retention=retention, storage_options=storage_options)
+        with history.held(HistoryWork.RECLAIM) as hold:
+            return _reclaim_refs(report, dataset, deepest_first, clean=clean, retention=retention, storage_options=storage_options, hold=hold)
     except HistoryFencedError as exc:
         log.info("erasure_history_fenced", extra={"table": report.table, "reason": str(exc)})
         report.surfaces += [
@@ -603,9 +603,11 @@ def _reclaim_refs(
     clean: Collection[str | None],
     retention: timedelta,
     storage_options: StorageOptions,
+    hold: Hold | None,
 ) -> dict[str | None, datetime]:
     """Each clean ref's cleanup, deepest first; each reclaimed ref's cutoff. Each transaction file a cleanup removes is
-    recorded ([[LH-232]]); Lance records the rest itself.
+    recorded ([[LH-232]]); Lance records the rest itself. Once ``hold`` is lost no ref after is reclaimed, since a ref
+    written then could pin a version the next cleanup deletes; each says so, and the obligation stays open.
 
     A registered clone of this table needs no refusal here: its tag keeps the version it reads, which every cleanup
     exempts and :func:`_drop_subject_tags` never drops (ADR 0198 §1).
@@ -616,6 +618,9 @@ def _reclaim_refs(
         if ref not in clean:
             detail = "not reclaimed: this ref's head still holds the subject, so its history would go while the subject's bytes stay in its live files"
             report.surfaces.append(SurfaceResult(surface=surface, outcome="skipped", detail=detail))
+            continue
+        if hold is not None and hold.lost:
+            report.surfaces.append(SurfaceResult(surface=surface, outcome="failed", detail="the table's history was no longer held; not reclaimed"))
             continue
         try:
             # `error_if_tagged_old_versions=False` SKIPS a tagged version instead of failing the whole call. Found by

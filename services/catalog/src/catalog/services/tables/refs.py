@@ -41,7 +41,7 @@ from catalog.services.hidden_branch_rows import HiddenBranch
 from catalog.services.tables import hidden_branches
 from catalog.services.tables.versions import BRANCH_IDENTIFIER_KEY, identifier_of
 from lakehouse.lancekit import branch_layout
-from lakehouse.records.history_fences import HistoryWork
+from lakehouse.records.history_holds import HistoryWork
 from lakehouse.storage.options import StorageOptions
 
 

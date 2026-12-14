@@ -36,7 +36,7 @@ from lakehouse.governed import fga_ids
 from lakehouse.lancekit import branch_layout
 from lakehouse.maintenance_doors import CleanupDisarmed, FloorRaised, FloorRaiseRequest
 from lakehouse.records import maintenance_due
-from lakehouse.records.history_fences import HistoryWork
+from lakehouse.records.history_holds import HistoryWork
 from lakehouse.storage import stored_objects
 
 

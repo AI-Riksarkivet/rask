@@ -8,35 +8,26 @@ record an ending missed governs nothing, since no other object holds its uuid.
 
 Not listed, each for its own reason:
 
-- A table's history fence (:mod:`lakehouse.records.history_fences`) ends last, after the object's rows
-  (:func:`end_history_fence`): an ending that holds it keeps every branch step on the table out until those rows are
-  gone, and a branch step taking it once the record went would write its row under a table about to lose its own.
-
 - Grants live in OpenFGA; the catalog's ``authz.object_grants`` revokes them.
 - Everything else an object holds is a row of the catalog's database (ADR 0230): its trash, protection and location
   (``rask.governed_objects``), its contract and policy, its data directories and base record, which the catalog's
   ``services.object_endings`` ends with these, under the same uuid; its due row and cadence stamps, and a table's commit
-  authors, filings, marks and committed files, go by their foreign key's cascade. A clone's ending
+  authors, filings, marks, committed files and history holds, go by their foreign key's cascade. A clone's ending
   (:mod:`catalog.services.clone_ending_records`) is filed BY the ending of the object, to outlive it until the clone's
   holds are released, and an erasure obligation stays as the record of a request.
 
 Every function is BLOCKING IO; callers threadpool it.
 """
 
-import logging
 from typing import Final
 
-from lakehouse.records import commit_turns, history_fences
+from lakehouse.records import commit_turns
 from lakehouse.records.record_store import delete_record, record_key
 from lakehouse.storage.options import StorageOptions
 
 
-log = logging.getLogger(__name__)
-
-
 __all__ = [
     "OBJECT_RECORD_PREFIXES",
-    "end_history_fence",
     "end_object_records",
 ]
 
@@ -52,13 +43,3 @@ def end_object_records(control_root: str, storage_options: StorageOptions, kind:
         if delete_record(control_root, storage_options, record_key(prefix, kind, uuid)):
             ended.append(prefix)
     return ended
-
-
-def end_history_fence(control_root: str, storage_options: StorageOptions, *, uuid: str) -> None:
-    """Delete the history fence record of the table ``uuid``, once the rest of what it kept has ended. A hold still on
-    it ends with it: its release finds no record and returns. Never raises: the ending it closes is complete, and a
-    record the store kept governs nothing, since its holds lapse and no other table holds the uuid."""
-    try:
-        delete_record(control_root, storage_options, history_fences.fence_key(uuid))
-    except OSError as exc:
-        log.warning("history_fence_not_ended", extra={"table_uuid": uuid, "error": str(exc)[:300]})

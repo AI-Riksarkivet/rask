@@ -29,13 +29,14 @@ from pydantic import BaseModel, ConfigDict
 from lakehouse.lancekit.base_refs import decoded_path, key_uri, store_of
 from lakehouse.lancekit.branch_layout import BRANCH_CONTAINER
 from lakehouse.lancekit.lance_session import fresh_session, open_dataset
-from lakehouse.records.history_fences import HistoryWork, TableHistory
+from lakehouse.records.history_holds import HistoryWork, TableHistory
 from lakehouse.storage import objectfs, stored_objects
 
 
 if TYPE_CHECKING:
     import lance
 
+    from lakehouse.database import Database
     from lakehouse.storage.options import StorageOptions
 
 
@@ -175,7 +176,7 @@ def _holds(dataset: lance.LanceDataset, source: CloneSource) -> bool:
     return any(int(entry["version"]) == source.version for entry in ref.version_refs())
 
 
-def take(source: CloneSource, *, clone_location: str, control_root: str, storage_options: StorageOptions) -> None:
+def take(source: CloneSource, *, clone_location: str, database: Database, storage_options: StorageOptions) -> None:
     """Tag the source version the clone reads through, under the source's history fence.
 
     The fence keeps a reclaim from deleting the version between the check that the source still keeps it and the tag
@@ -185,11 +186,12 @@ def take(source: CloneSource, *, clone_location: str, control_root: str, storage
 
     Raises:
         CloneSourceGoneError: The source no longer keeps the version, or the branch it is on.
-        lakehouse.records.history_fences.HistoryFencedError: A reclaim holds the source's history; nothing was written.
+        lakehouse.records.history_holds.HistoryFencedError: A reclaim holds the source's history, or the source ended; nothing
+            was written.
     """
     tag = tag_of(clone_location)
     dataset = _open(source.location, storage_options)
-    history = TableHistory(control_root=control_root, storage_options=storage_options, table_uuid=source.table_uuid)
+    history = TableHistory(database=database, table_uuid=source.table_uuid)
     with history.held(HistoryWork.REFS):
         held = dataset.tags.list().get(tag)
         if held is not None and (int(held["version"]), held.get("branch") or None) == (source.version, source.branch):

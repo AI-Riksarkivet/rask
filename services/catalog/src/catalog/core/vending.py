@@ -49,7 +49,6 @@ from lakehouse.lancekit.table_layout import BRANCH_STAGING_GLOB, FINAL_MANIFEST_
 from lakehouse.naming import PLATFORM_PREFIX
 from lakehouse.problems.ns_errors import ProblemExtensions
 from lakehouse.problems.outage import store_refusal
-from lakehouse.records import history_fences
 from lakehouse.records.base_registry import BaseJudgement, BaseRole, BaseStanding
 from lakehouse.storage import store_session
 from lakehouse.storage.credential import S3KeyPair
@@ -74,9 +73,9 @@ _VENDED_NOTHING: Final = "no credential was vended"
 #:   (data, transaction, deletion and index files, and a staged manifest), never a final manifest, a ref or
 #:   a delete. The catalog commits the version.
 #: * ``maintain`` — the maintenance identity's reclaim (``can_vend_maintain``): get and delete anywhere in the prefix but
-#:   its refs, because cleanup deletes versions and what only they reference, and the table's own records a reclaim
-#:   writes on the control root (:class:`TableRecords`). It puts nothing of the table: the commits maintenance makes are
-#:   the catalog's, at its maintainer doors ([[LH-575]]).
+#:   its refs, because cleanup deletes versions and what only they reference. It puts nothing: the commits maintenance
+#:   makes are the catalog's, at its maintainer doors ([[LH-575]]), and the hold it takes on the table's history is a row
+#:   of the catalog's database (:mod:`lakehouse.records.history_holds`).
 #:
 #: The vocabulary a vend door's ``tier`` query accepts, so it names no tier a door must never vend.
 Tier = Literal["read", "write", "maintain"]
@@ -168,40 +167,6 @@ class VendedSession(BaseModel):
         )
 
 
-class TableRecords(BaseModel):
-    """Where one table's records are kept on the control root, which its maintain-tier vend may write ([[LH-219]]).
-
-    Maintenance signs every write of a reclaim with the table's vend, so the vend reaches the table's history fence, to
-    get and put (:mod:`lakehouse.records.history_fences`). No other record on the control root, and none of another
-    table: the records of its committed files are rows maintenance forgets on its own database role
-    (:mod:`lakehouse.records.committed_files`).
-    """
-
-    model_config = ConfigDict(frozen=True)
-
-    #: The catalog's control root, ``s3://<bucket>[/<prefix>]``.
-    control_root: str
-    #: The uuid the catalog minted for the table, which keys every record kept for it (ADR 0173 §8).
-    table_uuid: str
-
-    def maintain_statements(self) -> list[dict[str, object]]:
-        """The policy statements granting what a maintain-tier vend writes of these records.
-
-        Raises:
-            ValueError: The control root is no S3 location, or it or the uuid holds IAM policy syntax.
-        """
-        _reject_iam_policy_syntax("table uuid", self.table_uuid)
-        root = _policy_path(self.control_root, "control root")
-        return [
-            {
-                "Sid": "HistoryFence",
-                "Effect": "Allow",
-                "Action": ["s3:GetObject", "s3:PutObject"],
-                "Resource": f"arn:aws:s3:::{root}/{history_fences.fence_key(self.table_uuid)}",
-            },
-        ]
-
-
 def _policy_path(uri: str, what: str) -> str:
     """``uri`` as the ``<bucket>[/<key>]`` a policy names it by, decoded once as the store keeps it.
 
@@ -273,12 +238,11 @@ class CredentialVendor(Protocol):
         bases: Sequence[str] = (),
         data_directories: Sequence[str] = (),
         branch: str = "",
-        records: TableRecords | None = None,
     ) -> VendedSession | None:
         """Return creds for ``table_location`` at ``tier``, named ``session_name`` at the store (:func:`role_session_name`).
 
         ``data_directories`` are those of ``bases`` the table's record holds as its own data directories
-        (:class:`VendableBases`), and ``records`` are where its records are kept, ``None`` for a prefix that is no table.
+        (:class:`VendableBases`).
         ``None`` means "no direct credential" — the caller falls back to the server-mediated (Mode B) data path.
         """
         ...
@@ -329,6 +293,8 @@ _TABLE_OBJECT_ACTIONS: Final[frozendict[SessionTier, tuple[str, ...]]] = frozend
 #: and both for a multipart upload (AWS, "Using server-side encryption with AWS KMS keys") ([[LH-262]]).
 _KMS_READ_ACTIONS = ("kms:Decrypt",)
 _KMS_WRITE_ACTIONS = ("kms:Decrypt", "kms:GenerateDataKey")
+#: The tiers whose session puts an object, so encrypts one; a reader and a maintainer only get and delete.
+_PUTTING_TIERS: Final = frozenset({"write", "probe"})
 
 #: The longest inline session policy STS takes: 2,048 characters of the plaintext on AWS, and 2,048 bytes as RustFS
 #: re-serialises it (`rustfs@1.0.3:rustfs/src/admin/service/session_policy.rs:34-39`). The policy is sent as compact,
@@ -818,7 +784,6 @@ def build_session_policy(
     data_directories: Sequence[str] = (),
     branch: str = "",
     kms_key: str | None = None,
-    records: TableRecords | None = None,
 ) -> dict[str, object]:
     """Build an STS inline session policy scoping access to one table prefix + tier.
 
@@ -848,9 +813,7 @@ def build_session_policy(
       deletes versions and what only they reference. No put: a credential that could put a final manifest could commit
       around every door, so the commits maintenance makes are the catalog's, at its maintainer doors ([[LH-575]]). An
       explicit Deny keeps every delete off ``_refs/`` (``table_layout.REFS_GLOB``), which no reclaim writes: a maintainer
-      that could delete a tag could unpin a version a hold keeps ([[XC-084]]). For main, ``records`` adds the table's own
-      records on the control root that a reclaim writes under this vend and no other credential (:class:`TableRecords`,
-      [[LH-219]]).
+      that could delete a tag could unpin a version a hold keeps ([[XC-084]]).
     * ``probe``: get, put, delete and abort-upload on ``<prefix>/*``, for the warehouse scope probe's prefix, which holds
       no table.
 
@@ -870,8 +833,7 @@ def build_session_policy(
 
     ``kms_key`` is the key ARN a vend tells its writer to encrypt with (``vending.encryption``). The session may use that
     key alone, and only through S3: ``kms:Decrypt`` at every tier, since a reader GETs what was encrypted with it, and
-    ``kms:GenerateDataKey`` as well at the tiers that PUT: write, probe, and maintain, whose records on the control root
-    are its puts. Without the grant every SSE-KMS read and write through the credential is refused, since the session can
+    ``kms:GenerateDataKey`` as well at the tiers that PUT: write and probe. Without the grant every SSE-KMS read and write through the credential is refused, since the session can
     only narrow the catalog's own policy ([[LH-262]]).
 
     ``sanctioned_bases`` defaults to EMPTY, which sanctions nothing foreign: a caller that has not wired
@@ -896,8 +858,7 @@ def build_session_policy(
         ValueError: if ``prefix`` holds IAM policy syntax (:data:`IAM_POLICY_SYNTAX`) — see
             :func:`_reject_iam_policy_syntax` — or if a base names a bucket root rather than a location
             inside one, which would widen the credential to that whole bucket
-            (:func:`_reject_a_base_that_is_not_a_location`), or if ``records`` cannot be named in a policy
-            (:meth:`TableRecords.maintain_statements`).
+            (:func:`_reject_a_base_that_is_not_a_location`).
     """
     _reject_iam_policy_syntax("prefix", prefix)
     prefix = prefix.rstrip("/")
@@ -952,13 +913,13 @@ def build_session_policy(
     # (`branch_layout.BRANCH_FILE_DIRS`) stops at `a`'s own files.
     ref_root = f"{root}/{BRANCH_CONTAINER}/{branch}" if branch else root
     scope = _Scope(bucket=bucket, prefix=prefix, root=root, ref_root=ref_root, tier=tier, branch=branch)
-    statements.extend(_tier_statements(scope, records=records))
+    statements.extend(_tier_statements(scope))
     if kms_key:
         statements.append(
             {
                 "Sid": "KmsAccess",
                 "Effect": "Allow",
-                "Action": list(_KMS_READ_ACTIONS if tier == "read" else _KMS_WRITE_ACTIONS),
+                "Action": list(_KMS_WRITE_ACTIONS if tier in _PUTTING_TIERS else _KMS_READ_ACTIONS),
                 "Resource": kms_key,
                 # Only through S3: `kms:ViaService` names the service calling KMS on the session's behalf, so the
                 # credential's holder cannot call KMS with the platform's key directly.
@@ -992,11 +953,11 @@ class _Scope(BaseModel):
     branch: str
 
 
-def _tier_statements(scope: _Scope, *, records: TableRecords | None) -> list[dict[str, object]]:
+def _tier_statements(scope: _Scope) -> list[dict[str, object]]:
     """What the scope's tier adds to a session policy beyond reading the table under its root."""
     tier, root, ref_root, branch = scope.tier, scope.root, scope.ref_root, scope.branch
     # A writer's staged commit and the Deny on every final manifest, a branch maintainer's own directories, or a table
-    # maintainer's Deny on every ref and the records a reclaim writes.
+    # maintainer's Deny on every ref.
     statements: list[dict[str, object]] = []
     if tier == "write":
         # The same rung on a branch as on main, scoped to the ref the writer writes; the table's own credential also
@@ -1024,8 +985,6 @@ def _tier_statements(scope: _Scope, *, records: TableRecords | None) -> list[dic
         )
     elif tier == "maintain":
         statements.append({"Sid": "NeverARef", "Effect": "Deny", "Action": ["s3:DeleteObject"], "Resource": f"arn:aws:s3:::{root}/{REFS_GLOB}"})
-        if records is not None:
-            statements.extend(records.maintain_statements())
     return statements
 
 
@@ -1095,7 +1054,6 @@ def vend_or_refuse(
     bases: Sequence[str],
     data_directories: Sequence[str] = (),
     branch: str = "",
-    records: TableRecords | None = None,
 ) -> VendedSession | None:
     """``vendor.vend``, with a failed exchange answered as the spec's typed error rather than a bare 500.
 
@@ -1108,9 +1066,7 @@ def vend_or_refuse(
             could not be reached.
     """
     with _exchange_failures_as_unavailable(table_location):
-        return vendor.vend(
-            table_location=table_location, tier=tier, session_name=session_name, bases=bases, data_directories=data_directories, branch=branch, records=records
-        )
+        return vendor.vend(table_location=table_location, tier=tier, session_name=session_name, bases=bases, data_directories=data_directories, branch=branch)
 
 
 def reclaim_or_refuse(vendor: CredentialVendor, scope: ReclaimScope, *, session_name: str) -> VendedSession | None:
@@ -1159,7 +1115,6 @@ class ModeBVendor:
         bases: Sequence[str] = (),
         data_directories: Sequence[str] = (),
         branch: str = "",
-        records: TableRecords | None = None,
     ) -> VendedSession | None:
         return None
 
@@ -1208,7 +1163,6 @@ class WebIdentityVendor:
         bases: Sequence[str] = (),
         data_directories: Sequence[str] = (),
         branch: str = "",
-        records: TableRecords | None = None,
     ) -> VendedSession | None:
         bucket, prefix = split_s3_location(table_location)
         policy = build_session_policy(
@@ -1220,7 +1174,6 @@ class WebIdentityVendor:
             data_directories=data_directories,
             branch=branch,
             kms_key=self._encryption.kms_key_id,
-            records=records,
         )
         return self._session(policy, session_name=session_name, policy_of=f"the {tier} session policy for {table_location}")
 

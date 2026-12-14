@@ -42,7 +42,7 @@ from lakehouse.lancekit.features import flags_from_open_error, manifest_base_pat
 from lakehouse.lancekit.lance_session import affordable_cache_bytes, open_dataset
 from lakehouse.lancekit.versions import committed_at
 from lakehouse.records import base_registry, data_directories, maintenance_policies, warehouse_records
-from lakehouse.records.history_fences import TableHistory
+from lakehouse.records.history_holds import TableHistory
 from lakehouse.records.maintenance_due import delete_due
 from lakehouse.records.maintenance_outcomes import RAISED_STEP, READINGS_UNREAD, PassFailure, record_outcome
 from lakehouse.records.table_rows import TableRow
@@ -352,8 +352,8 @@ def _expire(uri: str, named: NamedDataset, plan: DatasetPlan, *, readings: PassR
     ``__manifest`` names it as ([[LH-219]]), asked for where the probe finds something to write.
 
     One name feeds the vend and the result, so the table a credential is scoped to and the table events name cannot
-    disagree. The pass holds that table's history fence, keyed by its uuid and written under the vend, while it deletes
-    ([[LH-308]]), so a pass over a branch holds the same fence as a pass over its table.
+    disagree. The pass holds that table's history, a row of the catalog's database keyed by the table's uuid, while it deletes
+    ([[LH-308]]), so a pass over a branch holds the same history as a pass over its table.
     """
     table = named.table
     options = settings.storage_options()
@@ -370,7 +370,7 @@ def _expire(uri: str, named: NamedDataset, plan: DatasetPlan, *, readings: PassR
     except _VEND_STOPS as exc:
         return _stopped_by_vend(probe, target, exc)
     disarm = _disarm(uri, table, readings=readings, settings=settings) if probe.armed else DisarmOutcome()
-    history = TableHistory(control_root=settings.resolved_control_root, storage_options=vended, table_uuid=named.owners.table_uuid)
+    history = TableHistory(database=readings.database, table_uuid=named.owners.table_uuid)
     held = {"write_options": vended, "history": history, "table_uuid": named.owners.table_uuid, "database": readings.database}
     return disarm.onto(expire_versions(target.model_copy(update=held), policy))
 

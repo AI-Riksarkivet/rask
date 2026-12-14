@@ -29,7 +29,6 @@ from catalog.core.config import Settings
 from catalog.services import table_claims
 from lakehouse.process.log_handler import DiagnosticFormatter
 from lakehouse.records.control_root import ControlRoot
-from lakehouse.records.history_fences import TableHistory
 from lakehouse.storage import store_session
 from lakehouse.storage.credential import S3KeyPair
 from maintenance.core.config import MaintenanceSettings
@@ -131,11 +130,10 @@ def _keyed_door(rig: _Rig) -> BaseModel:
 
 
 def _expiry_target(rig: _Rig) -> BaseModel:
-    """As the sweep hands it to the expiry pass: its own key pair in the history fence, and the vend the pass signs with."""
+    """As the sweep hands it to the expiry pass, holding the vend the pass signs with."""
     rig.door.post(f"{_CATALOG_URL}/management/v1/table/{_TABLE}/credentials", params={"tier": "maintain"}).mock(return_value=httpx.Response(200, json=_VEND))
     options = rig.maintenance.storage_options()
-    history = TableHistory(control_root=rig.maintenance.resolved_control_root, storage_options=options, table_uuid="0b6f8a52-4c1e-4f7a-9d3e-2a1c5b7e9f01")
-    target = ExpiryTarget(uri=_URI, storage_options=options, table_id=_TABLE, history=history)
+    target = ExpiryTarget(uri=_URI, storage_options=options, table_id=_TABLE, history=None)
     target.storage_options = credentials.PassVends().write_options_for(_URI, rig.maintenance, table_id=_TABLE)
     return target
 

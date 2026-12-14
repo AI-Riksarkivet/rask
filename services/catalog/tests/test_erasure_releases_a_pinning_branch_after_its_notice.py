@@ -49,7 +49,6 @@ from catalog.services.tables.creation import create_table
 from lakehouse.database import Database
 from lakehouse.governed.signing_key import SIGNING_STATE
 from lakehouse.records.control_root import ControlRoot
-from lakehouse.records.history_fences import HistoryWork, TableHistory
 from lakehouse.storage.options import StorageOptions
 from tests import seeding
 from tests.callers import person
@@ -334,7 +333,7 @@ def test_a_release_waits_while_a_reclaim_holds_the_tables_history(tmp_path: Path
     emitter, clock = ControlEmitterDouble(), _Clock()
     table_uuid = _scheduled(ns, catalog_database, catalog_pool, "1" * 32, due_at=clock.now)
     branches, tags = _branches(ns), open_by_name(ns, StorageOptions(), _TABLE_ID).tags.list()
-    TableHistory(control_root=str(tmp_path / "control"), storage_options={}, table_uuid=table_uuid).take(HistoryWork.RECLAIM)
+    seeding.put_history_hold(catalog_database.url, table_uuid, work="reclaim")
 
     with _catalog(ns, tmp_path, grace_days=0, emitter=emitter, clock=clock, catalog_pool=catalog_pool) as (_client, run_release):
         tick = run_release()
@@ -345,6 +344,21 @@ def test_a_release_waits_while_a_reclaim_holds_the_tables_history(tmp_path: Path
     )
     waiting = seeding.erasure_release(catalog_database.url, "1" * 32)
     assert waiting is not None and waiting["claimed_by"] is None, f"the release did not wait unclaimed for a later tick: {waiting}"
+
+
+def test_a_release_whose_table_was_deregistered_releases_its_pins_and_ends(tmp_path: Path, catalog_pool: Database, catalog_database: PostgresDatabase) -> None:
+    """A deregister keeps the bytes the release acts on and ends the table's row, so no table holds the location and nobody
+    can take its history: the release runs without a hold and ends, as an erasure cannot be blocked (ADR 0138)."""
+    ns = _pinned_subtree(tmp_path / "data", catalog_pool=catalog_pool)
+    emitter, clock = ControlEmitterDouble(), _Clock()
+    table_uuid = _scheduled(ns, catalog_database, catalog_pool, "1" * 32, due_at=clock.now)
+
+    with _catalog(ns, tmp_path, grace_days=0, emitter=emitter, clock=clock, catalog_pool=catalog_pool) as (_client, run_release):
+        seeding.end_trash(catalog_database.url, table_uuid)
+        tick = run_release()
+
+    assert (tick.changed > 0, seeding.erasure_release(catalog_database.url, "1" * 32)) == (True, None), tick
+    assert "t1" not in open_by_name(ns, StorageOptions(), _TABLE_ID).tags.list()
 
 
 def test_a_release_the_database_refuses_leaves_the_obligation_open_and_nobody_told(

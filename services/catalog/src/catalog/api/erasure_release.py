@@ -37,7 +37,8 @@ from lakehouse.database import Database
 from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.governed import fga_ids
 from lakehouse.lancekit.lance_session import fresh_session, open_dataset
-from lakehouse.records.history_fences import HistoryFencedError, HistoryWork, TableHistory
+from lakehouse.records import table_rows
+from lakehouse.records.history_holds import HistoryFencedError, HistoryWork, TableHistory
 from lakehouse.storage.options import StorageOptions
 
 
@@ -95,8 +96,7 @@ async def tick(ctx: Tick) -> ErasureReleaseTick:
 async def _release(ctx: Tick, record: erasure_release.ReleaseRecord, *, database: Database, announcer: Announcer, token: str) -> int:
     """Release ``record`` for the tick ``token``: claimed and planned, each coming change filed, the refs moved and each
     change sent, then the release ended; how many refs it changed."""
-    history = TableHistory(control_root=ctx.settings.registry_root, storage_options=ctx.settings.storage_options(), table_uuid=record.table_uuid)
-    async with _held(history):
+    async with _held(database, record):
         prepared = await run_in_threadpool(
             erasure_release.prepare, database, record, token=token, open_location=partial(_open, storage_options=ctx.storage_options)
         )
@@ -114,10 +114,26 @@ async def _release(ctx: Tick, record: erasure_release.ReleaseRecord, *, database
 
 
 @asynccontextmanager
-async def _held(history: TableHistory) -> AsyncGenerator[None]:
-    """The table's history held for a branch create while the block runs ([[LH-308]], [[LH-413]]), its take and its
-    release run off the event loop."""
-    hold = history.held(HistoryWork.BRANCH)
+async def _held(database: Database, record: erasure_release.ReleaseRecord) -> AsyncGenerator[None]:
+    """The history of the table whose row now holds the release's location, held for a branch create while the block
+    runs ([[LH-308]], [[LH-413]]), its take and its release run off the event loop.
+
+    The release acts on the location's bytes whatever table holds them: a register there since holds them now, and a
+    deregister keeps the bytes with no table to hold them, so the release runs without a hold, since nobody can take one
+    there to write a ref or reclaim (ADR 0138: an erasure cannot be blocked).
+
+    Raises:
+        HistoryFencedError: Work that excludes a branch create holds that table's history, or its row ended since it was
+            read; a later tick runs the release.
+        ServiceUnavailableError: The catalog's database did not answer.
+    """
+    async with database.reading() as session:
+        holder = await table_rows.at_path(session, record.location)
+    if holder is None:
+        log.info("erasure_release_unheld", extra={"release": record.release_id, "table_uuid": record.table_uuid, "location": record.location})
+        yield
+        return
+    hold = TableHistory(database=database, table_uuid=holder.uuid).held(HistoryWork.BRANCH)
     await run_in_threadpool(hold.__enter__)
     try:
         yield

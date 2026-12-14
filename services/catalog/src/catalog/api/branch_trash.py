@@ -37,7 +37,6 @@ from catalog.services import erasure_release, hidden_branch_rows, request_lease,
 from catalog.services.hidden_branch_rows import HiddenBranch
 from catalog.services.tables import hidden_branches
 from lakehouse.database import Database
-from lakehouse.records.control_root import ControlRoot
 
 
 log = logging.getLogger(__name__)
@@ -72,13 +71,12 @@ class BranchTrashTick(BaseModel):
 async def tick(ctx: Tick) -> BranchTrashTick:
     """Settle every step a request left owed past its lease, then delete for good every hidden branch past its deadline."""
     database = app_wire(ctx.request, "database", Database)
-    store = table_claims.control_root(ctx.settings)
     async with database.reading() as session:
         lapsed = await hidden_branch_rows.left_owed(session, older_than=request_lease.LEASE, limit=BATCH_LIMIT)
     done = BranchTrashTick()
     now = ctx.clock()
     for hidden in lapsed:
-        settled = await _attempted(hidden, partial(_settle_one, ctx, store, database, hidden=hidden, now=now), ctx=ctx, database=database, done=done)
+        settled = await _attempted(hidden, partial(_settle_one, ctx, database, hidden=hidden, now=now), ctx=ctx, database=database, done=done)
         if settled is None or settled == "gone":
             continue
         _settled.add(1)
@@ -86,7 +84,7 @@ async def tick(ctx: Tick) -> BranchTrashTick:
     async with database.reading() as session:
         due = await hidden_branch_rows.due(session, now=now, limit=BATCH_LIMIT)
     for hidden in due:
-        purge = partial(hidden_branches.purge, store, ctx.storage_options, database, hidden=hidden, due_by=now)
+        purge = partial(hidden_branches.purge, ctx.storage_options, database, hidden=hidden, due_by=now)
         if await _attempted(hidden, purge, ctx=ctx, database=database, done=done) is True:
             _purged.add(1)
             done.purged += 1
@@ -95,14 +93,12 @@ async def tick(ctx: Tick) -> BranchTrashTick:
     return done
 
 
-def _settle_one(
-    ctx: Tick, store: ControlRoot, database: Database, *, hidden: HiddenBranch, now: datetime, telling: hidden_branches.Telling
-) -> hidden_branches.Settled:
+def _settle_one(ctx: Tick, database: Database, *, hidden: HiddenBranch, now: datetime, telling: hidden_branches.Telling) -> hidden_branches.Settled:
     """Settle ``hidden``'s row: a restore a request left unfinished is deleted for good while an erasure of the table is
     in flight, as the restore door refuses one then, and every other step is settled. BLOCKING IO."""
     if hidden.owed_step == "restore" and erasure_release.erasure_in_flight(database, hidden.table_uuid):
-        return "purged" if hidden_branches.purge(store, ctx.storage_options, database, hidden=hidden, telling=telling) else "gone"
-    return hidden_branches.settle(store, ctx.storage_options, database, hidden=hidden, now=now, telling=telling)
+        return "purged" if hidden_branches.purge(ctx.storage_options, database, hidden=hidden, telling=telling) else "gone"
+    return hidden_branches.settle(ctx.storage_options, database, hidden=hidden, now=now, telling=telling)
 
 
 async def _telling(ctx: Tick, database: Database, branch: HiddenBranch) -> hidden_branches.Telling:

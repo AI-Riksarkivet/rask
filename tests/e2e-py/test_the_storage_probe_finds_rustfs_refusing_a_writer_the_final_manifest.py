@@ -22,7 +22,7 @@ import pytest
 from pydantic import SecretStr
 from throwaway_rustfs import ThrowawayStore, admin, s3_client
 
-from catalog.core.vending import ReclaimScope, SessionTier, TableRecords, VendedSession, build_session_policy, split_s3_location
+from catalog.core.vending import ReclaimScope, SessionTier, VendedSession, build_session_policy, split_s3_location
 from catalog.services.storage_probe import run_scope_probe
 from catalog.services.vend_probe import summarize_probe
 from lakehouse.storage.credential import S3KeyPair
@@ -59,7 +59,6 @@ class _StsVendor:
         bases: Sequence[str] = (),
         data_directories: Sequence[str] = (),
         branch: str = "",
-        records: TableRecords | None = None,
     ) -> VendedSession | None:
         bucket, prefix = split_s3_location(table_location)
         policy = build_session_policy(bucket, prefix, tier)

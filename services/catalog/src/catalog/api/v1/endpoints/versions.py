@@ -56,7 +56,7 @@ from lakehouse.governed.audit import AuditAction, AuditOutcome, about_table, aud
 from lakehouse.governed.door_caller import caller_subject
 from lakehouse.lancekit import branch_layout
 from lakehouse.process.own_threads import ThreadSet
-from lakehouse.records.history_fences import HistoryWork
+from lakehouse.records.history_holds import HistoryWork
 from lakehouse.storage import stored_objects
 from lakehouse.storage.options import StorageOptions
 
