@@ -158,7 +158,7 @@ test('Members lists each principal by name with its key to copy, and adds, chang
 	await expect(page.getByTestId('members-message')).toHaveText('Changed to admin.');
 
 	await gina.getByRole('button', { name: `Remove ${GINA} as member` }).click();
-	await expect(page.getByTestId('members-message')).toHaveText('Removed the member rung.');
+	await expect(page.getByTestId('members-message')).toHaveText('Removed the member access.');
 
 	const puts = (await callsTo(page, '/management/v1/projects/acme/members')).filter(
 		(c) => c.method !== 'GET',
@@ -280,4 +280,37 @@ test('an unanswered self-view offers no write control, and says so', async ({ pa
 	await expect(page.getByTestId('member-row').filter({ hasText: 'Gina Ek' })).toBeVisible();
 	await expect(page.getByRole('button', { name: /^(Make|Remove) / })).toHaveCount(0);
 	await expect(page.getByLabel('Member to add')).toHaveCount(0);
+});
+
+test('Members, Roles and Access use the width at 1440 px, and their body text is at least 13 px', async ({
+	page,
+}) => {
+	await page.setViewportSize({ width: 1440, height: 900 });
+	for (const [path, region] of [
+		['/projects/acme/members', 'project-members'],
+		['/projects/acme/roles', 'project-roles'],
+		['/projects/acme/access', 'access-grants'],
+	] as const) {
+		await page.goto(path);
+		const content = page.getByTestId(region);
+		await expect(content).toBeVisible();
+		// The page's column spans the content area less its padding, with no narrow cap.
+		const [column, main] = await Promise.all([
+			content.boundingBox(),
+			page.locator('#main-content').boundingBox(),
+		]);
+		expect(column!.width, path).toBeGreaterThan(main!.width - 80);
+		// Body text: every paragraph and table cell that holds words. Uppercase labels and table heads
+		// are labels, not body, and keep the design system's label size.
+		const small = await content.evaluate((root) =>
+			[...root.querySelectorAll('p, td, li')]
+				.filter((el) => el.textContent?.trim())
+				.map((el) => ({
+					text: el.textContent!.trim().slice(0, 40),
+					px: parseFloat(getComputedStyle(el).fontSize),
+				}))
+				.filter((t) => t.px < 13),
+		);
+		expect(small, path).toEqual([]);
+	}
 });

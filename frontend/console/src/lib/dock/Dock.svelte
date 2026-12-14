@@ -16,6 +16,7 @@
 	import { ExternalLink, Maximize2, Minimize2, Plus, X } from '@lucide/svelte';
 	import { Button } from '@riksarkivet/ui/button';
 	import * as DropdownMenu from '@riksarkivet/ui/dropdown-menu';
+	import * as Empty from '@riksarkivet/ui/empty';
 	import EventsPanel from './panels/EventsPanel.svelte';
 	import TablesPanel from './panels/TablesPanel.svelte';
 	import {
@@ -71,10 +72,10 @@
      into it and mirrors `<html>`'s class, `data-theme` and inline custom properties, so the panel
      follows the person's theme, mode and accent there too. -->
 {#snippet tables()}
-	<div class="rask-dock-panel"><TablesPanel /></div>
+	<div class="size-full overflow-auto"><TablesPanel /></div>
 {/snippet}
 {#snippet events()}
-	<div class="rask-dock-panel"><EventsPanel /></div>
+	<div class="size-full overflow-auto"><EventsPanel /></div>
 {/snippet}
 
 {#snippet closeTab(id: Id)}
@@ -142,15 +143,17 @@
 {/snippet}
 
 {#if maximized}
-	<div class="rask-dock-maximized-bar">
-		<span class="text-sm font-medium">{titleOf(maximized)}</span>
+	<div
+		class="border-border bg-background flex items-center justify-between gap-2 border-b px-2 py-1"
+	>
+		<span class="text-sm">{titleOf(maximized)}</span>
 		<Button variant="ghost" size="xs" onclick={restore}>
 			<Minimize2 /> Restore
 		</Button>
 	</div>
 {/if}
 
-<div class="rask-dock-frame">
+<div class="relative flex min-h-0 min-w-0 flex-[1_1_0]">
 	<!-- Mounted whenever the dock is: the library owns the popout windows and closes every one of them
 	     when it unmounts, so an empty dock with panels in their own windows must keep it. -->
 	<HorizonLayout
@@ -160,52 +163,19 @@
 		onPopoutClose={returnFromPopout}
 	/>
 	{#if !layout.root && !maximized}
-		<div class="rask-dock-empty">
-			<p class="text-muted-foreground text-sm">
+		<!-- Over the empty layout, which stays mounted for its popout windows. -->
+		<Empty.Root class="absolute inset-0">
+			<Empty.Description>
 				{layout.popouts?.length ? 'Every open panel is in its own window.' : 'No panel is open.'}
-			</p>
-			<div class="flex gap-2">
+			</Empty.Description>
+			<Empty.Content>
 				{#each closed as id (id)}
 					<Button variant="outline" size="sm" onclick={() => open(id)}>
 						<Plus />
 						{titleOf(id)}
 					</Button>
 				{/each}
-			</div>
-		</div>
+			</Empty.Content>
+		</Empty.Root>
 	{/if}
 </div>
-
-<style>
-	.rask-dock-frame {
-		position: relative;
-		display: flex;
-		flex: 1 1 0;
-		min-height: 0;
-		min-width: 0;
-	}
-	.rask-dock-panel {
-		height: 100%;
-		width: 100%;
-		overflow: auto;
-	}
-	.rask-dock-maximized-bar {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 0.5rem;
-		padding: 0.25rem 0.5rem;
-		border-bottom: 1px solid var(--border);
-		background: var(--background);
-	}
-	/* Over the empty layout, which stays mounted for its popout windows. */
-	.rask-dock-empty {
-		position: absolute;
-		inset: 0;
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		justify-content: center;
-		gap: 0.75rem;
-	}
-</style>

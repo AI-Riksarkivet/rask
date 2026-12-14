@@ -6,11 +6,14 @@
 	// search over its namespaces and tables, its admins, hierarchy, labels, latest commits, policies and
 	// lifecycle), and its warehouses, namespaces and tables as tabs, each a list of the project's own
 	// with the writes it offers. The summary lists no warehouses of its own: the Warehouses tab lists
-	// them with their controls, and the hierarchy and the sidebar's tree draw them. Every rung below
+	// them with their controls, and the hierarchy and the sidebar's tree draw them. Every level below
 	// links to its page under this project.
 	//
 	// Gated by the catalog; every degrade state is named honestly rather than collapsed into "empty".
-	import { FolderKanban, RefreshCw, ShieldAlert } from '@lucide/svelte';
+	import { FolderKanban } from '@lucide/svelte';
+	import * as Alert from '@riksarkivet/ui/alert';
+	import * as Empty from '@riksarkivet/ui/empty';
+	import { Spinner } from '@riksarkivet/ui/spinner';
 	import { ProjectHierarchy, type HierarchyHref } from '#lib/flow/hierarchy/index.ts';
 	import { page } from '$app/state';
 	import ProjectCommits from '#lib/ProjectCommits.svelte';
@@ -50,10 +53,10 @@
 		void goto(url, { replace: true, reset: false });
 	}
 
-	// The graph is a map: every rung below the project links to its page under this project.
-	// `project` returns null: from `/projects/<id>`, the project rung IS this page.
-	const rungHref: HierarchyHref = (rung) =>
-		rung.level === 'project' ? null : objectHref(project, rung.level, rung.id);
+	// The graph is a map: every level below the project links to its page under this project.
+	// `project` returns null: from `/projects/<id>`, the project level IS this page.
+	const levelHref: HierarchyHref = (level) =>
+		level.level === 'project' ? null : objectHref(project, level.level, level.id);
 
 	// The project's record first; its policies and events only once there is a project to read them for,
 	// since a project the catalog does not show this caller has neither. Each read is one instance per
@@ -79,42 +82,46 @@
 
 <svelte:head><title>{project} · rask</title></svelte:head>
 
-<div class="page">
-	<header>
+<div class="min-w-0 px-6 py-6">
+	<header class="text-muted-foreground mb-4 flex items-center gap-2">
 		<FolderKanban size={15} />
-		<h1 class="mono">{project}</h1>
+		<h1 class="text-foreground font-mono text-xl">{project}</h1>
 		{#if declaredInGit(detail)}<DeclaredInGit />{/if}
 	</header>
 
 	{#if unauthorized}
-		<div class="empty">
-			<ShieldAlert size={16} />
-			<p>
-				This stack is governed — <a
-					href={resolve(`auth/login?redirect=${encodeURIComponent(page.url.pathname)}`)}>sign in</a
-				> to view this project.
-			</p>
-		</div>
+		<Alert.Root variant="warning" size="sm" class="text-sm">
+			<Alert.Title>
+				You are signed out. <a
+					class="underline"
+					href={resolve(`auth/login?redirect=${encodeURIComponent(page.url.pathname)}`)}>Sign in</a
+				> to see this project.
+			</Alert.Title>
+		</Alert.Root>
 	{:else if missing}
-		<!-- A project exists when its registry record does, not because a warehouse names it: one
-		     created through POST /management/v1/projects may have no warehouse yet. The catalog answers
-		     a reader who is neither an estate observer nor a member of the project exactly as it answers
-		     a project that does not exist (404), so this says both, and tells the two apart for no one. -->
-		<div class="empty" data-testid="project-not-visible">
-			<p>
-				No project <code class="mono">{project}</code> that you can see: it does not exist, or you hold
-				no grant on it.
-			</p>
-		</div>
+		<!-- A project exists when its own entry does, not because a warehouse names it: one created
+		     through POST /management/v1/projects may have no warehouse yet. The catalog answers a reader
+		     who is neither an estate observer nor a member of the project exactly as it answers a
+		     project that does not exist (404), so this says both, and tells the two apart for no one. A
+		     project has no ancestor to send the reader to. -->
+		<Empty.Root size="sm" align="start" data-testid="project-not-visible">
+			<Empty.Title>
+				No project <code class="font-mono">{project}</code> that you can see: it does not exist, or you
+				hold no grant on it.
+			</Empty.Title>
+		</Empty.Root>
 	{:else if offline}
-		<div class="empty">
-			<RefreshCw size={16} />
-			<!-- status 0 is an unreachable catalog (§1.0), where no server answered at all — printing
-			     "HTTP 0" would name a status nothing sent. -->
-			<p>Catalog unreachable{lastStatus === 0 ? '' : ` (HTTP ${lastStatus})`}.</p>
-		</div>
+		<!-- status 0 is an unreachable catalog (§1.0), where no server answered at all — printing
+		     "HTTP 0" would name a status nothing sent. -->
+		<Alert.Root variant="destructive" size="sm" class="text-sm">
+			<Alert.Title
+				>The catalog could not be reached{lastStatus === 0
+					? ''
+					: ` (HTTP ${lastStatus})`}.</Alert.Title
+			>
+		</Alert.Root>
 	{:else if detail === null || reads === null}
-		<div class="empty"><p>Loading…</p></div>
+		<Spinner label="Reading the project…" showLabel />
 	{:else}
 		<DetailTabs tabs={TABS} active={tab} onselect={selectTab} />
 		{#if tab === 'warehouses'}
@@ -137,15 +144,17 @@
 			{/key}
 		{:else}
 			{#key project}
-				<section><ProjectSearch {project} warehouses={warehouseIds} /></section>
+				<section class="mb-7"><ProjectSearch {project} warehouses={warehouseIds} /></section>
 			{/key}
 
-			<section>
-				<h2>Admins</h2>
+			<section class="mb-7">
+				<h2 class="mb-2 text-sm">Admins</h2>
 				{#if detail.admins.length === 0}
-					<p class="mut">(none listed — FGA off or unavailable)</p>
+					<Empty.Root size="sm" align="start">
+						<Empty.Title>No admins listed: access control is off or could not be read.</Empty.Title>
+					</Empty.Root>
 				{:else}
-					<div class="refs">
+					<div class="flex flex-wrap gap-1.5">
 						<!-- Each admin as its principal key, what a grant names and the reader pastes; a role's
 						     userset stays whole. -->
 						{#each detail.admins as a (a)}<Subject
@@ -158,16 +167,16 @@
 
 			<!-- The relationship the estate is built on — project › warehouse › namespace › table — drawn
 		     under the project's own summary, which stays on the first screen. The view
-		     (`#lib/flow/hierarchy`) takes the two rung reads as async props, so the catalog's gate is
+		     (`#lib/flow/hierarchy`) takes the two level reads as async props, so the catalog's gate is
 		     enforced against this user's bearer. -->
-			<section>
-				<h2>Hierarchy</h2>
+			<section class="mb-7">
+				<h2 class="mb-2 text-sm">Hierarchy</h2>
 				<ProjectHierarchy
 					{project}
 					warehouses={detail.warehouses}
 					fetchNamespaces={fetchWarehouseNamespaces}
 					fetchTables={namespaceTables}
-					hrefFor={rungHref}
+					hrefFor={levelHref}
 				/>
 			</section>
 
@@ -177,10 +186,10 @@
 				<ProjectLabels {project} />
 			{/key}
 
-			<section>
-				<h2>Latest commits</h2>
+			<section class="mb-7">
+				<h2 class="mb-2 text-sm">Latest commits</h2>
 				<ProjectCommits {project} warehouses={warehouseIds} limit={8} />
-				<p class="mut">
+				<p class="text-muted-foreground my-1 text-sm">
 					<Link href={projectHref(project, 'activity')}>All of this project’s activity →</Link>
 				</p>
 			</section>
@@ -198,49 +207,3 @@
 		{/if}
 	{/if}
 </div>
-
-<style>
-	.page {
-		max-width: 960px;
-		margin: 0 auto;
-		padding: 40px 20px;
-	}
-	header {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		margin-bottom: 18px;
-		color: var(--muted-foreground);
-	}
-	h1 {
-		font-size: var(--text-xl);
-		line-height: var(--text-xl--line-height);
-		letter-spacing: var(--text-xl--letter-spacing);
-		margin: 0;
-		color: var(--foreground);
-	}
-	section {
-		margin-bottom: 26px;
-	}
-	h2 {
-		font-size: 14px;
-		margin: 0 0 8px;
-	}
-	.mut {
-		color: var(--muted-foreground);
-		font-size: 12px;
-		margin: 4px 0;
-	}
-	.refs {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 6px;
-	}
-	.empty {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		color: var(--muted-foreground);
-		padding: 32px 0;
-	}
-</style>

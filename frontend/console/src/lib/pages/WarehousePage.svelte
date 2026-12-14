@@ -1,7 +1,7 @@
 <script lang="ts">
 	import Link from '#lib/Link.svelte';
 	// A warehouse's page, under its project (`/projects/<p>/warehouses/<id>`) or, for the estate's own,
-	// under `/estate/warehouses/<id>` — the warehouse rung of the hierarchy (goal cond 3): the registry record
+	// under `/estate/warehouses/<id>` — the warehouse level of the hierarchy (goal cond 3): the registry record
 	// (project, bucket, status, root) + the namespaces directly under it, from the spec's
 	// ListNamespaces on the warehouse's own name — the same listing the delete door reads for what the
 	// warehouse still holds, so an empty namespace is listed here as it is refused there (#66). The
@@ -9,7 +9,12 @@
 	//
 	// The estate's own warehouse has no registry record: its record read is a 404 while the root
 	// listing names it, and the page says what it is rather than that it is missing.
-	import { RefreshCw, ShieldAlert, Warehouse as WarehouseIcon } from '@lucide/svelte';
+	import { Warehouse as WarehouseIcon } from '@lucide/svelte';
+	import * as Alert from '@riksarkivet/ui/alert';
+	import { Badge } from '@riksarkivet/ui/badge';
+	import * as Empty from '@riksarkivet/ui/empty';
+	import { Spinner } from '@riksarkivet/ui/spinner';
+	import * as Table from '@riksarkivet/ui/table';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import type { Warehouse } from '#lib/data/catalog.ts';
@@ -27,6 +32,8 @@
 	import { GrantsPanel } from '#lib/access/grants-panel/index.ts';
 	import { namespaceHref, projectHref, type Scope } from '#lib/scope.ts';
 	import ScopeCheck from './ScopeCheck.svelte';
+	import ExistingAncestors from './ExistingAncestors.svelte';
+	import { markMissing } from './missing-object.svelte.ts';
 
 	let { scope, id }: { scope: Scope; id: string } = $props();
 
@@ -94,36 +101,60 @@
 	function statusOf(w: Warehouse): string {
 		return w.status ?? 'active';
 	}
+	// While the warehouse is missing or hidden, the shell's breadcrumb links only the ancestors that exist.
+	$effect(() => markMissing(scope, 'warehouse', id, denied || missing));
 </script>
 
+{#snippet signedOut(what: string)}
+	<Alert.Root variant="warning" size="sm" class="text-sm">
+		<Alert.Title>
+			You are signed out. <a
+				class="underline"
+				href={resolve(`auth/login?redirect=${encodeURIComponent(page.url.pathname)}`)}>Sign in</a
+			>
+			to see {what}.
+		</Alert.Title>
+	</Alert.Root>
+{/snippet}
+
 {#snippet namespaceList()}
-	<section>
-		<h2>Namespaces</h2>
-		<p class="mut">
-			Directly under this warehouse, as the catalog lists them — the same listing the delete door
-			reads. Each counts the tables you can see in it and in the namespaces beneath it.
+	<section class="mb-7">
+		<h2 class="mb-2 text-sm">Namespaces</h2>
+		<p class="text-muted-foreground my-1 max-w-[78ch] text-sm">
+			Directly under this warehouse, as the catalog lists them: what a delete of the warehouse would
+			have to drop. Each counts the tables you can see in it and in the namespaces beneath it.
 		</p>
 		{#if bound === null}
-			<p class="mut">
-				This warehouse’s namespaces could not be listed right now, so the list is not shown.
-			</p>
+			<Alert.Root variant="destructive" size="sm" class="text-sm">
+				<Alert.Title>This warehouse’s namespaces could not be listed right now.</Alert.Title>
+			</Alert.Root>
 		{:else if namespaces.length === 0}
-			<p class="mut">No namespaces in this warehouse that you can see.</p>
+			<Empty.Root size="sm" align="start">
+				<Empty.Title>No namespaces in this warehouse that you can see.</Empty.Title>
+			</Empty.Root>
 		{:else}
 			<!-- What the count holds is said once, in its column's heading, and each row prints the number. -->
-			<table class="list">
-				<thead><tr><th>namespace</th><th class="count">tables, nested included</th></tr></thead>
-				<tbody>
+			<Table.Root class="text-sm" aria-label="Namespaces in this warehouse">
+				<Table.Header>
+					<Table.Row>
+						<Table.Head>namespace</Table.Head>
+						<Table.Head class="text-right">tables, nested included</Table.Head>
+					</Table.Row>
+				</Table.Header>
+				<Table.Body>
 					{#each namespaces as { ns, count } (ns)}
-						<tr>
-							<td
-								><Link class="row mono" href={namespaceHref(scope, ns)}>{leafSegment(ns)}</Link></td
+						<Table.Row>
+							<Table.Cell
+								><Link
+									class="text-foreground font-mono no-underline hover:underline"
+									href={namespaceHref(scope, ns)}>{leafSegment(ns)}</Link
+								></Table.Cell
 							>
-							<td class="count">{count}</td>
-						</tr>
+							<Table.Cell class="text-muted-foreground text-right tabular-nums">{count}</Table.Cell>
+						</Table.Row>
 					{/each}
-				</tbody>
-			</table>
+				</Table.Body>
+			</Table.Root>
 		{/if}
 	</section>
 {/snippet}
@@ -131,56 +162,56 @@
 <svelte:head><title>{id} · warehouses · rask</title></svelte:head>
 <ScopeCheck {scope} kind="warehouse" {id} />
 
-<div class="page">
-	<header>
+<div class="min-w-0 px-6 py-6">
+	<header class="text-muted-foreground mb-4 flex items-center gap-2">
 		<WarehouseIcon size={15} />
-		<h1 class="mono">{id}</h1>
+		<h1 class="text-foreground font-mono text-xl">{id}</h1>
 		{#if wh}
-			<span class={['chip mono', { off: statusOf(wh) !== 'active' }]}>{statusOf(wh)}</span>
+			<Badge variant={statusOf(wh) === 'active' ? 'success' : 'warning'}>{statusOf(wh)}</Badge>
 			{#if declaredInGit(wh)}<DeclaredInGit />{/if}
 		{/if}
 	</header>
 
 	{#if unauthorized}
-		<div class="empty">
-			<ShieldAlert size={16} />
-			<p>
-				This stack is governed — <a
-					href={resolve(`auth/login?redirect=${encodeURIComponent(page.url.pathname)}`)}>sign in</a
-				> to view this warehouse.
-			</p>
-		</div>
+		{@render signedOut('this warehouse')}
 	{:else if denied || missing}
 		<!-- A 403 is the catalog keeping existence to itself, so a 404 reads the same: the wording never
 		     tells a missing warehouse from a hidden one. -->
-		<div class="empty" data-testid="warehouse-not-visible">
-			<p>No warehouse {id} that you can see: it does not exist, or you hold no grant on it.</p>
-		</div>
+		<Empty.Root size="sm" align="start" data-testid="warehouse-not-visible">
+			<Empty.Title
+				>No warehouse {id} that you can see: it does not exist, or you hold no grant on it.</Empty.Title
+			>
+			<Empty.Content><ExistingAncestors {scope} kind="warehouse" {id} /></Empty.Content>
+		</Empty.Root>
 	{:else if offline}
-		<div class="empty">
-			<RefreshCw size={16} />
-			<p>Catalog unreachable (HTTP {lastStatus}).</p>
-		</div>
+		<Alert.Root variant="destructive" size="sm" class="text-sm">
+			<Alert.Title>The catalog could not be reached (HTTP {lastStatus}).</Alert.Title>
+		</Alert.Root>
 	{:else if estate}
-		<section>
-			<h2>The estate’s own warehouse</h2>
-			<p class="mut" data-testid="estate-warehouse">
-				It lies on the catalog’s own root and belongs to no project. It has no registry record, so
-				it has no bucket, status or lifecycle of its own, and it cannot be deactivated or deleted.
+		<section class="mb-7">
+			<h2 class="mb-2 text-sm">The estate’s own warehouse</h2>
+			<p class="text-muted-foreground my-1 max-w-[78ch] text-sm" data-testid="estate-warehouse">
+				It lies on the catalog’s own root and belongs to no project. It has no entry of its own, so
+				it has no bucket, status or lifecycle, and it cannot be deactivated or deleted.
 			</p>
 		</section>
 		{@render namespaceList()}
 	{:else if wh === null}
-		<div class="empty"><p>Loading…</p></div>
+		<Spinner label="Reading the warehouse…" showLabel />
 	{:else}
-		<section>
-			<h2>Registry record</h2>
-			<div class="facts mono">
-				<!-- The rung ABOVE this one: a project is the top of the hierarchy and its page is
+		<section class="mb-7">
+			<h2 class="mb-2 text-sm">Details</h2>
+			<div class="text-muted-foreground flex flex-wrap gap-3.5 font-mono text-sm">
+				<!-- The level ABOVE this one: a project is the top of the hierarchy and its page is
 				     `/projects/<p>` (2026-08-03 ruling). -->
-				<span>project <Link class="plink" href={projectHref(wh.project)}>{wh.project}</Link></span>
+				<span
+					>project <Link
+						class="text-foreground no-underline hover:underline"
+						href={projectHref(wh.project)}>{wh.project}</Link
+					></span
+				>
 				<span>bucket {wh.bucket}</span>
-				<span class="loc">{wh.root_uri}</span>
+				<span>{wh.root_uri}</span>
 			</div>
 		</section>
 
@@ -189,112 +220,11 @@
 		<!-- An undrop changes what the warehouse lists, so the page reads its own listing again. -->
 		<WarehouseTrash warehouse={id} onrestored={load} />
 
-		<section>
-			<h2>Access</h2>
+		<section class="mb-7">
+			<h2 class="mb-2 text-sm">Access</h2>
 			{#key id}
 				<GrantsPanel kind="warehouse" {id} />
 			{/key}
 		</section>
 	{/if}
 </div>
-
-<style>
-	.page {
-		max-width: 860px;
-		margin: 0 auto;
-		padding: 56px 20px 40px;
-	}
-	header {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		margin-bottom: 18px;
-		color: var(--muted-foreground);
-	}
-	h1 {
-		font-size: var(--text-xl);
-		line-height: var(--text-xl--line-height);
-		letter-spacing: var(--text-xl--letter-spacing);
-		margin: 0;
-		color: var(--foreground);
-	}
-	section {
-		margin-bottom: 26px;
-	}
-	h2 {
-		font-size: 14px;
-		margin: 0 0 8px;
-	}
-	.mut {
-		color: var(--muted-foreground);
-		font-size: 12px;
-		margin: 4px 0;
-	}
-	.facts {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 14px;
-		font-size: 12px;
-		color: var(--muted-foreground);
-	}
-	.loc {
-		color: var(--muted-foreground);
-	}
-	.facts :global(.plink) {
-		color: var(--foreground);
-		text-decoration: none;
-	}
-	.facts :global(.plink:hover) {
-		text-decoration: underline;
-	}
-	.chip {
-		background: var(--muted);
-		border: 1px solid color-mix(in srgb, var(--success) 45%, var(--border));
-		border-radius: var(--radius-sm);
-		font-size: 11px;
-		padding: 0 7px;
-	}
-	.chip.off {
-		border-color: color-mix(in srgb, var(--warning, #d18b28) 55%, var(--border));
-	}
-	.list {
-		border-collapse: collapse;
-		width: 100%;
-		font-size: 13px;
-	}
-	.list th {
-		text-align: left;
-		color: var(--muted-foreground);
-		font-size: 12px;
-		font-weight: 500;
-		padding: 3px 10px;
-		border-bottom: 1px solid var(--border);
-	}
-	.list td {
-		padding: 7px 10px;
-		border-bottom: 1px solid color-mix(in srgb, var(--border) 45%, transparent);
-	}
-	.list tbody tr:hover {
-		background: var(--muted);
-	}
-	.list :global(.row) {
-		color: var(--foreground);
-		text-decoration: none;
-	}
-	.list :global(.row:hover) {
-		text-decoration: underline;
-	}
-	.list .count {
-		text-align: right;
-		color: var(--muted-foreground);
-		font-size: 12px;
-		font-variant-numeric: tabular-nums;
-	}
-	.empty {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		color: var(--muted-foreground);
-		padding: 32px 0;
-	}
-</style>

@@ -9,7 +9,10 @@
 	 * describe 400, and the block draws nothing.
 	 */
 	import { X } from '@lucide/svelte';
+	import * as Alert from '@riksarkivet/ui/alert';
 	import { Badge } from '@riksarkivet/ui/badge';
+	import * as Empty from '@riksarkivet/ui/empty';
+	import * as Field from '@riksarkivet/ui/field';
 	import { Button } from '@riksarkivet/ui/button';
 	import { Input } from '@riksarkivet/ui/input';
 	import { Select } from '@riksarkivet/ui/select';
@@ -111,23 +114,29 @@
 	<section class="mb-5" aria-labelledby="labels-heading" data-testid="object-labels">
 		<h2
 			id="labels-heading"
-			class="text-muted-foreground mb-2 text-[13px] font-semibold tracking-wider uppercase"
+			class="text-muted-foreground mb-2 text-[0.8125rem] tracking-wider uppercase"
 		>
 			Labels
 		</h2>
 		{#if carried && !carried.ok}
-			<p class="text-muted-foreground text-xs">
-				The labels could not be read (HTTP {carried.status}): {carried.detail}
-			</p>
+			<Alert.Root variant="destructive" size="sm" class="text-[0.8125rem]">
+				<Alert.Title
+					>The labels could not be read (HTTP {carried.status}): {carried.detail}</Alert.Title
+				>
+			</Alert.Root>
 		{:else if carried?.ok}
 			{@const names = Object.keys(carried.data.labels).sort()}
 			{#if names.length === 0}
-				<p class="text-muted-foreground text-xs">This {kind} carries no label.</p>
+				<Empty.Root size="sm" align="start" class="py-0">
+					<Empty.Description class="group-data-[size=sm]/empty:text-sm"
+						>This {kind} carries no label.</Empty.Description
+					>
+				</Empty.Root>
 			{:else}
 				<ul class="flex flex-wrap gap-1.5" aria-label="Labels on this {kind}">
 					{#each names as name (name)}
 						<li>
-							<Badge variant="outline" class="gap-1 pr-1 font-mono font-normal">
+							<Badge variant="outline" class="gap-1 pr-1 font-mono tracking-normal normal-case">
 								{labelChip(name, carried.data.labels[name] ?? null)}
 								<Button
 									variant="ghost"
@@ -147,7 +156,7 @@
 		{/if}
 
 		{#if carried?.ok && offered.length === 0}
-			<p class="text-muted-foreground mt-2 text-xs">
+			<p class="text-muted-foreground mt-2 text-sm">
 				Its project defines no label for a {kind}.
 			</p>
 		{:else if offered.length > 0}
@@ -174,26 +183,29 @@
 						options={(definition.allowed_values ?? []).map((v) => ({ value: v, label: v }))}
 					/>
 				{:else if definition?.kind === 'free_text'}
-					<Input
-						class="h-8 w-56 font-mono"
-						bind:value
-						maxlength={256}
-						placeholder="value"
-						aria-label="Label value"
-					/>
+					<Field.Root label="Label value" inline>
+						{#snippet children(control)}
+							<Input {...control} class="h-8 w-56 font-mono" bind:value maxlength={256} />
+						{/snippet}
+					</Field.Root>
 				{/if}
 				<Button type="submit" size="sm" disabled={busy || definition === null || valueMissing}>
 					Add label
 				</Button>
 				{#if definition?.description}
-					<p class="text-muted-foreground basis-full text-xs">{definition.description}</p>
+					<p class="text-muted-foreground basis-full text-sm">{definition.description}</p>
 				{/if}
 			</form>
 		{/if}
 		{#if message}
-			<p class={['mt-2 text-xs', message.ok ? 'text-success' : 'text-destructive']} role="status">
-				{message.text}
-			</p>
+			<Alert.Root
+				live={message.ok ? 'polite' : 'assertive'}
+				variant={message.ok ? 'success' : 'destructive'}
+				size="sm"
+				class="mt-2 text-[0.8125rem]"
+			>
+				<Alert.Title>{message.text}</Alert.Title>
+			</Alert.Root>
 		{/if}
 	</section>
 {/if}

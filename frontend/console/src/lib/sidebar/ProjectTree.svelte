@@ -6,7 +6,10 @@
 	// deep project is never walked whole. Every row is a link to its object's page; the page on screen is
 	// the selected row, and every level above it opens by itself until the reader closes it.
 	import { ChevronRight, Database, Folder, FolderOpen, Warehouse } from '@lucide/svelte';
+	import * as Alert from '@riksarkivet/ui/alert';
 	import * as Collapsible from '@riksarkivet/ui/collapsible';
+	import * as Empty from '@riksarkivet/ui/empty';
+	import { Spinner } from '@riksarkivet/ui/spinner';
 	import { FileTree, type FileTreeNode } from '@riksarkivet/ui/file-tree';
 	import * as Sidebar from '@riksarkivet/ui/sidebar';
 	import { useSidebar } from '@riksarkivet/ui/sidebar';
@@ -147,13 +150,15 @@
 		<Collapsible.Content>
 			<div class="py-0.5 ps-2 pe-1" data-testid="project-tree">
 				{#if answer === undefined}
-					<p class="text-sidebar-foreground/70 px-2 py-1 text-xs">Loading…</p>
+					<Spinner class="px-2 py-1" size="sm" label="Loading warehouses…" showLabel />
 				{:else if !answer.ok}
-					<p class="text-sidebar-foreground/70 px-2 py-1 text-xs">
-						The warehouses could not be listed: {failedRead(answer)}.
-					</p>
+					<Alert.Root variant="destructive" size="sm" class="text-[0.8125rem]">
+						<Alert.Title>The warehouses could not be listed: {failedRead(answer)}.</Alert.Title>
+					</Alert.Root>
 				{:else if tree.length === 0}
-					<p class="text-sidebar-foreground/70 px-2 py-1 text-xs">No warehouse yet.</p>
+					<Empty.Root size="sm" align="start" class="px-2 py-1">
+						<Empty.Title>No warehouse yet.</Empty.Title>
+					</Empty.Root>
 				{:else}
 					<FileTree
 						{tree}

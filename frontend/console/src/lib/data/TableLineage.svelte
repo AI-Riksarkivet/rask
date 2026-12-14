@@ -11,15 +11,18 @@
 <script lang="ts">
 	/**
 	 * A table's Lineage tab (ADR 0231): what it was written from and what was written from it, drawn
-	 * from the catalog's `upstream` and `downstream` doors at the depth the reader picks. Each door
-	 * answers only the tables the reader may see; the tab draws exactly that, says when the door
-	 * called its answer incomplete, and states a door's failure in one line as the page's other reads
-	 * do, beside whatever the other door answered.
+	 * from the catalog's `upstream` and `downstream` routes at the depth the reader picks. Each route
+	 * answers only the tables the reader may see; the tab draws exactly that, says when the catalog
+	 * called its answer incomplete, and states a read's failure in one line as the page's other reads
+	 * do, beside whatever the other route answered.
 	 */
 	import { MarkerType, type Edge } from '@xyflow/svelte';
 	import { page } from '$app/state';
 	import { scopeOf, tableHref } from '#lib/scope.ts';
+	import * as Alert from '@riksarkivet/ui/alert';
 	import { Button } from '@riksarkivet/ui/button';
+	import * as Empty from '@riksarkivet/ui/empty';
+	import { Spinner } from '@riksarkivet/ui/spinner';
 	import { Select } from '@riksarkivet/ui/select';
 	import { GraphCanvas } from '#lib/flow/index.ts';
 	import type { ApiResult } from '#lib/api/client.ts';
@@ -94,28 +97,33 @@
 	<div class="mb-2 flex flex-wrap items-center justify-between gap-3">
 		<h2
 			id="lineage-heading"
-			class="text-muted-foreground m-0 text-[13px] font-semibold tracking-wider uppercase"
+			class="text-muted-foreground m-0 text-[0.8125rem] tracking-wider uppercase"
 		>
 			Lineage
 		</h2>
 		<div class="text-muted-foreground flex items-center gap-2 text-xs">
-			<span aria-hidden="true">Links to follow</span>
-			<Select bind:value={depthChoice} ariaLabel="Links to follow" options={DEPTHS} />
+			<!-- The select names itself (ariaLabel); this is its visible label. -->
+			<span aria-hidden="true">Steps away</span>
+			<Select bind:value={depthChoice} ariaLabel="Steps away" options={DEPTHS} />
 		</div>
 	</div>
 
-	<dl class="mb-2 grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1 text-xs">
+	<dl class="mb-2 grid grid-cols-[max-content_1fr] items-center gap-x-3 gap-y-1 text-[0.8125rem]">
 		{#each SIDES as side (side.direction)}
 			{@const result = answerOf(side.direction)}
 			<dt class="text-muted-foreground">{side.title}</dt>
 			<dd class="m-0" data-testid="lineage-{side.direction}">
 				{#if result === undefined}
-					Loading…
+					<Spinner size="sm" class="text-[0.8125rem]" label="Loading…" showLabel />
 				{:else if !result.ok}
-					<span class="text-destructive">{failure(result)}</span>
-					<Button variant="ghost" size="xs" onclick={() => readAgain(side.direction)}
-						>Read again</Button
-					>
+					<Alert.Root variant="destructive" size="sm" class="text-[0.8125rem]">
+						<Alert.Title class="flex flex-wrap items-center gap-2"
+							>{failure(result)}
+							<Button variant="ghost" size="xs" onclick={() => readAgain(side.direction)}
+								>Read again</Button
+							></Alert.Title
+						>
+					</Alert.Root>
 				{:else if result.data.tables.length === 0}
 					no table that you can see
 				{:else}
@@ -127,10 +135,18 @@
 	</dl>
 
 	{#if incomplete}
-		<p class="text-xs" role="note" data-testid="lineage-incomplete">
-			This picture is incomplete: the catalog left out tables you cannot see, or stopped at {depth}
-			{depth === 1 ? 'link' : 'links'} or at 500 tables with more beyond.
-		</p>
+		<Alert.Root
+			variant="info"
+			size="sm"
+			role="note"
+			class="text-[0.8125rem]"
+			data-testid="lineage-incomplete"
+		>
+			<Alert.Title>
+				This picture is incomplete: the catalog left out tables you cannot see, or stopped at {depth}
+				{depth === 1 ? 'step' : 'steps'} or at 500 tables with more beyond.
+			</Alert.Title>
+		</Alert.Root>
 	{/if}
 
 	{#if drawn}
@@ -145,14 +161,16 @@
 				nodesConnectable={false}
 			/>
 		</div>
-		<p class="text-muted-foreground mt-1.5 text-xs">
+		<p class="text-muted-foreground mt-1.5 max-w-[78ch] text-sm">
 			Data flows left to right: the tables this one was written from on the left, those written from
 			it on the right. Each step names the newest commit that declared it, and opens that commit's
 			run. A dashed edge passes through a table you cannot see.
 		</p>
 	{:else if bothAnswered && !incomplete}
-		<p class="text-muted-foreground text-xs" data-testid="lineage-empty">
-			The catalog records no table this one was written from and none written from it.
-		</p>
+		<Empty.Root size="sm" align="start" data-testid="lineage-empty">
+			<Empty.Description class="group-data-[size=sm]/empty:text-sm"
+				>The catalog records no table this one was written from and none written from it.</Empty.Description
+			>
+		</Empty.Root>
 	{/if}
 </section>

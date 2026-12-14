@@ -8,6 +8,9 @@
 	import { Button } from '@riksarkivet/ui/button';
 	import { Select } from '@riksarkivet/ui/select';
 	import * as Table from '@riksarkivet/ui/table';
+	import * as Alert from '@riksarkivet/ui/alert';
+	import * as Empty from '@riksarkivet/ui/empty';
+	import { Spinner } from '@riksarkivet/ui/spinner';
 	import { Subject } from '#lib/access/identity/index.ts';
 	import { refusalReason } from '#lib/access/levels.ts';
 	import { principalKey } from '#lib/access/principal.ts';
@@ -108,7 +111,7 @@
 			if (!granted.ok) return failed(granted.status, granted.detail, `making it ${to}`);
 			const revoked = await revokeMember({ project, user: m.user, relation: m.relation });
 			if (!revoked.ok)
-				return failed(revoked.status, revoked.detail, `removing the ${m.relation} rung`);
+				return failed(revoked.status, revoked.detail, `removing the ${m.relation} access`);
 			message = { ok: true, text: `Changed to ${to}.` };
 		} finally {
 			busy = false;
@@ -121,8 +124,8 @@
 		message = null;
 		try {
 			const res = await revokeMember({ project, user: m.user, relation: m.relation });
-			if (res.ok) message = { ok: true, text: `Removed the ${m.relation} rung.` };
-			else failed(res.status, res.detail, `removing the ${m.relation} rung`);
+			if (res.ok) message = { ok: true, text: `Removed the ${m.relation} access.` };
+			else failed(res.status, res.detail, `removing the ${m.relation} access`);
 		} finally {
 			busy = false;
 		}
@@ -131,28 +134,32 @@
 
 {#snippet who(user: string)}
 	{@const role = roleIdOf(user)}
-	{#if role !== null}<span class="mr-1 text-xs">role {roleNames.get(role) ?? role}</span>{/if}
+	{#if role !== null}<span class="mr-1">role {roleNames.get(role) ?? role}</span>{/if}
 	<Subject value={user} />
 {/snippet}
 
-<section class="flex flex-col gap-3" data-testid="project-members">
+<section class="flex flex-col gap-3 text-[0.8125rem]" data-testid="project-members">
 	{#if answer === undefined}
-		<p class="text-muted-foreground text-xs">Reading the members…</p>
+		<Spinner label="Reading the members…" showLabel />
 	{:else if !answer.ok}
-		<p class="text-muted-foreground text-xs" data-testid="members-unread">
-			The members of project <span class="font-mono">{project}</span> could not be listed: {refusalReason(
-				answer.status,
-				answer.detail,
-			)}. Listing them is a security admin's.
-		</p>
+		<Alert.Root variant="warning" size="sm" data-testid="members-unread">
+			<Alert.Title>
+				The members of project <span class="font-mono">{project}</span> could not be listed: {refusalReason(
+					answer.status,
+					answer.detail,
+				)}. Listing them is a security admin's.
+			</Alert.Title>
+		</Alert.Root>
 	{:else if members.length === 0}
-		<p class="text-muted-foreground text-xs">No one holds a rung directly on this project.</p>
+		<Empty.Root size="sm" align="start">
+			<Empty.Description>No one holds access directly on this project.</Empty.Description>
+		</Empty.Root>
 	{:else}
-		<Table.Root class="text-xs">
+		<Table.Root class="text-[0.8125rem]">
 			<Table.Header>
 				<Table.Row>
 					<Table.Head>who</Table.Head>
-					<Table.Head>rung</Table.Head>
+					<Table.Head>access level</Table.Head>
 					<Table.Head><span class="sr-only">managed by</span></Table.Head>
 					<Table.Head><span class="sr-only">actions</span></Table.Head>
 				</Table.Row>
@@ -212,7 +219,7 @@
 			<PrincipalField bind:value={adding} label="Member to add" searchable />
 			<Select
 				bind:value={addRung}
-				ariaLabel="Rung"
+				ariaLabel="Access level"
 				options={grantable.map((r) => ({ value: r, label: r }))}
 			/>
 			<Button size="sm" type="submit" disabled={busy || !adding.trim()}>Add member</Button>
@@ -220,12 +227,13 @@
 	{/if}
 
 	{#if message}
-		<p
-			class={['text-xs', message.ok ? 'text-success' : 'text-destructive']}
-			role="status"
+		<Alert.Root
+			live={message.ok ? 'polite' : 'assertive'}
+			variant={message.ok ? 'success' : 'destructive'}
+			size="sm"
 			data-testid="members-message"
 		>
-			{message.text}
-		</p>
+			<Alert.Title>{message.text}</Alert.Title>
+		</Alert.Root>
 	{/if}
 </section>

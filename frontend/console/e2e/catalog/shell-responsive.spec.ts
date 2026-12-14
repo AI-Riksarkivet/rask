@@ -69,6 +69,9 @@ test.beforeEach(async ({ page }) => {
 			routes: {
 				'GET /v1/table': { tables: TABLES },
 				'GET /management/v1/warehouses': { warehouses: WAREHOUSES },
+				// Each warehouse's own record: a table page the catalog does not describe links in its breadcrumb only
+				// the ancestors it confirms (#901), and these are.
+				...Object.fromEntries(WAREHOUSES.map((w) => [`GET /management/v1/warehouses/${w.id}`, w])),
 				'GET /management/v1/projects/acme': {
 					project: 'acme',
 					warehouses: WAREHOUSES.map(({ id, bucket, status }) => ({ id, bucket, status })),
@@ -201,7 +204,9 @@ test('the breadcrumb truncates MIDDLE segments and always shows the current page
 
 test('the breadcrumb is the path alone, and writes identifiers as they are', async ({ page }) => {
 	await page.setViewportSize({ width: 1440, height: 900 });
-	const crumbs = page.getByRole('navigation', { name: 'Breadcrumb' }).locator('li');
+	const trail = page.getByRole('navigation', { name: 'Breadcrumb' });
+	// The crumbs are the list's items; a separator is drawn but is no item of the list.
+	const crumbs = trail.getByRole('listitem');
 	// innerText, not textContent: it is what the reader sees, CSS text-transform included, and an
 	// identifier re-cased by a stylesheet misreports the data the page is about.
 	const seen = { useInnerText: true } as const;
@@ -211,9 +216,10 @@ test('the breadcrumb is the path alone, and writes identifiers as they are', asy
 	await page.goto(`/projects/acme/tables/${encodeURIComponent(TABLES[2])}`);
 	await expect(page.getByRole('button', { name: 'Account' })).toBeVisible();
 	await expect(crumbs).toHaveText(['acme', ...TABLES[2].split('$')], seen);
-	// Separators go between crumbs: the trail starts with a name.
-	await expect(crumbs.first().locator('svg')).toHaveCount(0);
-	await expect(crumbs.nth(1).locator('svg')).toHaveCount(1);
+	// Separators go between crumbs: the trail starts with a name, and n crumbs have n - 1 separators.
+	const separators = trail.locator('li[aria-hidden="true"]');
+	await expect(trail.locator('li').first()).not.toHaveAttribute('aria-hidden', 'true');
+	await expect(separators).toHaveCount(TABLES[2].split('$').length);
 
 	// Users & roles is of the Estate group, so its first crumb is the group's plain text, as the
 	// sidebar groups it; `/settings` is no page of its own.
@@ -310,4 +316,21 @@ test('a table wider than the viewport scrolls INSIDE its card (#105)', async ({ 
 	// …and the document is never pushed sideways instead.
 	const doc = await page.evaluate(() => document.documentElement.scrollWidth);
 	expect(doc).toBeLessThanOrEqual(600);
+});
+
+test('at 1440 px a page uses the width the shell gives it (#901)', async ({ page }) => {
+	await page.setViewportSize({ width: 1440, height: 900 });
+	for (const path of ['/projects', '/admin/events', '/projects/acme/activity']) {
+		await openShell(page, path);
+		const heading = page.getByRole('heading', { level: 1 });
+		await expect(heading, path).toBeVisible();
+		const measured = await heading.evaluate((h1) => {
+			const main = h1.closest('main')!.getBoundingClientRect().width;
+			// The page's column is the h1's block: a capped column is narrower than the inset by far
+			// more than its padding.
+			const column = h1.closest('section, header')!.getBoundingClientRect().width;
+			return { main, column };
+		});
+		expect(measured.column, path).toBeGreaterThanOrEqual(measured.main - 64);
+	}
 });

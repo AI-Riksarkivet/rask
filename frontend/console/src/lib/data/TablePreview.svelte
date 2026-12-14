@@ -3,7 +3,7 @@
 	// The table-detail PREVIEW tab (goal cond 5): the first N rows through the explicit POST catalog door
 	// route onto the catalog's /query (Arrow-IPC file), parsed browser-side with apache-arrow and
 	// rendered as a typed grid on the design system's DataTable. Blob cells render an honest
-	// "<blob NNkB>" chip (never megabytes of base64 soup); vector/list cells truncate with their
+	// "<blob 2 KiB>" badge (never megabytes of base64 soup); vector/list cells truncate with their
 	// length stated. Empty, denied, signed-out, offline and parse-drift states are all explicit.
 	import {
 		createSvelteTable,
@@ -16,7 +16,12 @@
 	} from '@riksarkivet/ui/data-table';
 	import { RefreshCw, ShieldAlert } from '@lucide/svelte';
 	import { Button } from '@riksarkivet/ui/button';
+	import * as Alert from '@riksarkivet/ui/alert';
+	import { Badge } from '@riksarkivet/ui/badge';
+	import * as Empty from '@riksarkivet/ui/empty';
+	import * as Field from '@riksarkivet/ui/field';
 	import { Input } from '@riksarkivet/ui/input';
+	import { formatBytes } from '@riksarkivet/ui/utils';
 	import { page } from '$app/state';
 	import { tableFromIPC } from 'apache-arrow';
 	import { commitTick, liveRead } from '#lib/live/tick.svelte.ts';
@@ -27,11 +32,11 @@
 	const DEFAULT_LIMIT = 50;
 	const MAX_LIMIT = 500;
 
-	type Field = { name: string; type: string };
+	type Column = { name: string; type: string };
 	type Row = Record<string, unknown>;
 
 	let limit = $state<number | null>(DEFAULT_LIMIT);
-	let fields = $state<Field[]>([]);
+	let fields = $state<Column[]>([]);
 	let rows = $state<Row[] | null>(null); // null = not loaded yet (loading or failed)
 	let lastStatus = $state(0);
 	let parseError = $state<string | null>(null);
@@ -54,7 +59,7 @@
 		if (res.ok) {
 			try {
 				const arrow = tableFromIPC(new Uint8Array(res.data));
-				fields = arrow.schema.fields.map((f): Field => ({ name: f.name, type: String(f.type) }));
+				fields = arrow.schema.fields.map((f): Column => ({ name: f.name, type: String(f.type) }));
 				const children = arrow.schema.fields.map((f) => arrow.getChild(f.name));
 				rows = Array.from({ length: arrow.numRows }, (_, i): Row =>
 					Object.fromEntries(arrow.schema.fields.map((f, j) => [f.name, children[j]?.get(i)])),
@@ -132,11 +137,6 @@
 		return null;
 	}
 
-	function fmtKb(bytes: number): string {
-		const kb = bytes / 1024;
-		return `${kb >= 10 ? Math.round(kb) : Number(kb.toFixed(1))}kB`;
-	}
-
 	let pagination = $state<PaginationState>({ pageIndex: 0, pageSize: 10 });
 
 	const columns = $derived(
@@ -166,57 +166,80 @@
 	});
 </script>
 
-{#snippet headerCell(f: Field)}
-	<span class="head mono">{f.name} <span class="type">{f.type}</span></span>
+{#snippet headerCell(f: Column)}
+	<span class="font-mono text-xs">{f.name} <span class="text-muted-foreground">{f.type}</span></span
+	>
 {/snippet}
 {#snippet valueCell(value: unknown)}
 	{#if value instanceof Uint8Array}
-		<!-- an honest size chip — the bytes are opaque; the Blob-preview section renders images -->
-		<span class="blobchip mono">&lt;blob {fmtKb(value.byteLength)}&gt;</span>
+		<!-- an honest size badge — the bytes are opaque; the Blob-preview section renders images -->
+		<Badge variant="secondary" class="font-mono normal-case tracking-normal"
+			>&lt;blob {formatBytes(value.byteLength)}&gt;</Badge
+		>
 	{:else}
-		<span class="cell mono">{display(value)}</span>
+		<span class="inline-block max-w-[260px] truncate align-bottom font-mono text-[0.8125rem]"
+			>{display(value)}</span
+		>
 	{/if}
 {/snippet}
 
-<section>
-	<h2>Preview</h2>
+<section aria-labelledby="preview-heading">
+	<h2
+		id="preview-heading"
+		class="text-muted-foreground mb-2 text-[0.8125rem] tracking-wider uppercase"
+	>
+		Preview
+	</h2>
 	{#if unauthorized}
-		<div class="empty">
-			<ShieldAlert size={16} />
-			<p>
-				This stack is governed — <a
-					href={resolve(`auth/login?redirect=${encodeURIComponent(page.url.pathname)}`)}>sign in</a
-				> to preview rows.
-			</p>
-		</div>
+		<Empty.Root size="sm" align="start" layout="horizontal">
+			<Empty.Header>
+				<Empty.Media variant="icon"><ShieldAlert /></Empty.Media>
+				<Empty.Description class="group-data-[size=sm]/empty:text-sm">
+					You are signed out. <a
+						href={resolve(`auth/login?redirect=${encodeURIComponent(page.url.pathname)}`)}
+						>Sign in</a
+					> to preview rows.
+				</Empty.Description>
+			</Empty.Header>
+		</Empty.Root>
 	{:else if denied}
-		<div class="empty">
-			<ShieldAlert size={16} />
-			<p>You don't have read access to this table's data (can_read_data).</p>
-		</div>
+		<Empty.Root size="sm" align="start" layout="horizontal">
+			<Empty.Header>
+				<Empty.Media variant="icon"><ShieldAlert /></Empty.Media>
+				<Empty.Description class="group-data-[size=sm]/empty:text-sm"
+					>You don't have read access to this table's data (can_read_data).</Empty.Description
+				>
+			</Empty.Header>
+		</Empty.Root>
 	{:else if offline}
-		<div class="empty">
-			<RefreshCw size={16} />
-			<p>Catalog unreachable (HTTP {lastStatus}).</p>
-			<Button variant="outline" size="sm" disabled={loading} onclick={load}>Retry</Button>
-		</div>
+		<Alert.Root variant="destructive">
+			<RefreshCw />
+			<Alert.Title>The catalog did not answer (HTTP {lastStatus}).</Alert.Title>
+			<Alert.Description>
+				<Button variant="outline" size="sm" disabled={loading} onclick={load}>Retry</Button>
+			</Alert.Description>
+		</Alert.Root>
 	{:else if parseError}
-		<div class="empty">
-			<p class="error">{parseError}</p>
-			<Button variant="outline" size="sm" disabled={loading} onclick={load}>Retry</Button>
-		</div>
+		<Alert.Root variant="destructive">
+			<Alert.Title>{parseError}</Alert.Title>
+			<Alert.Description>
+				<Button variant="outline" size="sm" disabled={loading} onclick={load}>Retry</Button>
+			</Alert.Description>
+		</Alert.Root>
 	{:else}
-		<div class="toolbar">
-			<label class="mut"
-				>rows <Input
-					class="h-7 w-20 font-mono text-xs"
-					type="number"
-					min="1"
-					max={MAX_LIMIT}
-					bind:value={limit}
-					aria-label="Preview row limit"
-				/></label
-			>
+		<div class="mb-2.5 flex items-end gap-2">
+			<Field.Root label="Preview row limit" inline>
+				{#snippet children(control)}
+					<Input
+						{...control}
+						class="h-7 w-20 font-mono text-[0.8125rem]"
+						type="number"
+						min="1"
+						max={MAX_LIMIT}
+						bind:value={limit}
+					/>
+				{/snippet}
+			</Field.Root>
 			<Button variant="outline" size="sm" disabled={loading} onclick={load}
 				>{loading ? '…' : 'Load'}</Button
 			>
@@ -228,64 +251,3 @@
 		/>
 	{/if}
 </section>
-
-<style>
-	h2 {
-		font-size: 13px;
-		text-transform: uppercase;
-		letter-spacing: 0.06em;
-		color: var(--muted-foreground);
-		margin: 0 0 8px;
-	}
-	.toolbar {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		margin-bottom: 10px;
-		font-size: 12px;
-	}
-	.toolbar label {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-	}
-	.head {
-		font-size: 12px;
-	}
-	.head .type {
-		color: var(--muted-foreground);
-		font-weight: 400;
-	}
-	.cell {
-		font-size: 12px;
-		display: inline-block;
-		max-width: 260px;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		vertical-align: bottom;
-	}
-	.blobchip {
-		background: var(--muted);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		padding: 0 7px;
-		font-size: 12px;
-		color: var(--muted-foreground);
-	}
-	.mut {
-		color: var(--muted-foreground);
-		font-size: 12px;
-	}
-	.error {
-		color: var(--destructive);
-		font-size: 12px;
-	}
-	.empty {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		color: var(--muted-foreground);
-		padding: 24px 0;
-	}
-</style>

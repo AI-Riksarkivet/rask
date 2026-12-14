@@ -10,9 +10,9 @@
 </script>
 
 <span class="flex min-w-0 flex-col gap-0.5" data-slot="catalog-name">
-	<h1 class="text-lg font-semibold break-words">{catalogPath(id)}</h1>
+	<h1 class="text-lg break-words">{catalogPath(id)}</h1>
 	{#if id.includes(DELIMITER)}
-		<span class="text-muted-foreground inline-flex items-center gap-1 font-mono text-xs">
+		<span class="text-muted-foreground inline-flex items-center gap-1 font-mono text-[0.8125rem]">
 			<span class="select-all break-all" data-testid="catalog-id">{id}</span>
 			<CopyButton value={id} label="{kind} id" />
 		</span>

@@ -153,7 +153,7 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 async function openLog(page: Page): Promise<void> {
 	await page.goto('/projects/acme/tables/db1%24t');
 	await page.getByRole('tab', { name: 'versions' }).click();
-	await expect(page.locator('section.hist')).toBeVisible();
+	await expect(page.getByRole('region', { name: 'Commit log' })).toBeVisible();
 }
 
 const rowFor = (page: Page, version: number) =>
@@ -189,28 +189,37 @@ test('an Update that reports fields_modified: 0 never claims 0 fields (#113)', a
 	await expect(row).not.toContainText('-0 fragment');
 });
 
-test('the when column reads an aware time in UTC and never reinterprets one without an offset (#113)', async ({
+test('the when column reads an aware time with its offset, as every page does, and never reinterprets one without (#113)', async ({
 	page,
 }) => {
 	await openLog(page);
-	await expect(rowFor(page, 5)).toContainText('2023-11-14 22:20Z');
+	await expect(rowFor(page, 5)).toContainText(
+		/2023-11-1[45] \d{2}:\d{2}:\d{2} UTC([+-]\d{2}:\d{2})?/,
+	);
 	// v1's time carries no offset: parsing it with new Date() would read it in the browser's zone, so it
 	// is shown as the wire sent it, and said to be so on the commit panel.
 	await expect(rowFor(page, 1)).toContainText('2026-07-26T16:18:04.026416');
-	await page.getByRole('button', { name: 'details for v1', exact: true }).click();
-	await expect(page.getByTestId('commit-panel')).toContainText('no offset');
+	await page.getByRole('button', { name: 'Details of v1', exact: true }).click();
+	await expect(page.getByTestId('commit-panel')).toContainText('with no offset');
 });
 
 test('the operation filter and the schema-only toggle narrow the log (#113)', async ({ page }) => {
 	await openLog(page);
 	await expect(page.getByTestId('commit-log').locator('tbody tr')).toHaveCount(5);
-	await page.getByRole('button', { name: 'Delete 1' }).click();
+	const filters = page.getByRole('group', { name: 'Filter by operation' });
+	await filters.getByRole('button', { name: /Delete/ }).click();
+	await expect(filters.getByRole('button', { name: /Delete/ })).toHaveAttribute(
+		'aria-pressed',
+		'true',
+	);
 	await expect(page.getByTestId('commit-log').locator('tbody tr')).toHaveCount(1);
 	await expect(page.getByTestId('commit-log').locator('tbody tr').first()).toContainText(
 		'where id = 2',
 	);
-	await page.getByRole('button', { name: 'all 5' }).click();
-	await page.getByLabel('schema changes only').check();
+	// Pressed again, the filter lets every commit through.
+	await filters.getByRole('button', { name: /Delete/ }).click();
+	await expect(page.getByTestId('commit-log').locator('tbody tr')).toHaveCount(5);
+	await page.getByLabel('Schema changes only').check();
 	// Only v1 set the schema (the create) — Lance reports schema_set on that commit alone here.
 	await expect(page.getByTestId('commit-log').locator('tbody tr')).toHaveCount(1);
 	await expect(page.getByTestId('commit-log').locator('tbody tr').first()).toContainText('v1');
@@ -218,7 +227,7 @@ test('the operation filter and the schema-only toggle narrow the log (#113)', as
 
 test('the raw transaction fields are shown uninterpreted (#113)', async ({ page }) => {
 	await openLog(page);
-	await page.getByRole('button', { name: 'details for v4', exact: true }).click();
+	await page.getByRole('button', { name: 'Details of v4', exact: true }).click();
 	const panel = page.getByTestId('commit-panel');
 	// Every key the wire carried, including the ones the summary deliberately refuses to render.
 	await expect(panel).toContainText('fields_modified');
@@ -226,55 +235,58 @@ test('the raw transaction fields are shown uninterpreted (#113)', async ({ page 
 	await expect(panel).toContainText('rewrite_rows');
 });
 
-test('a log the catalog does not find lists no version, and says where it asked (#113)', async ({
-	page,
-}) => {
+test('a log the catalog does not find lists no version, and says so (#113)', async ({ page }) => {
 	historyStatus = 404;
 	await openLog(page);
-	const section = page.locator('section.hist');
-	await expect(section).toContainText('was not found (404)');
-	await expect(section).toContainText('/management/v1/table/db1$t/history');
+	const section = page.getByRole('region', { name: 'Commit log' });
+	await expect(section.getByRole('status')).toContainText('was not found');
 	await expect(section).toContainText('No versions');
 });
 
 test('history 403 is a different message from 404 (#113)', async ({ page }) => {
 	historyStatus = 403;
 	await openLog(page);
-	await expect(page.locator('section.hist')).toContainText('can_get_metadata');
-	await expect(page.locator('section.hist')).not.toContainText('was not found');
+	await expect(page.getByRole('region', { name: 'Commit log' }).getByRole('status')).toContainText(
+		'You may not read this table’s commit log',
+	);
+	await expect(page.getByRole('region', { name: 'Commit log' })).not.toContainText('was not found');
 });
 
 test('a drifted history payload is reported, not rendered from (#113)', async ({ page }) => {
 	// `version` is required and numeric on the wire; a string is a contract drift.
 	historyBody = { table: 'db1$t', versions: [{ version: 'five', operation: 'Append' }] };
 	await openLog(page);
-	await expect(page.locator('section.hist')).toContainText('drifted from the contract');
+	await expect(page.getByRole('region', { name: 'Commit log' }).getByRole('status')).toContainText(
+		'drifted from the contract',
+	);
 });
 
 test('restore refuses when the tip moved under the page (#113)', async ({ page }) => {
 	await openLog(page);
-	await page.getByRole('button', { name: 'details for v2', exact: true }).click();
-	const panel = page.getByTestId('commit-panel');
-	await panel.getByRole('button', { name: 'Restore v2 (creates a new version)' }).click();
+	await page.getByRole('button', { name: 'Details of v2', exact: true }).click();
+	await page.getByTestId('commit-panel').getByRole('button', { name: 'Restore v2' }).click();
+	const dialog = page.getByRole('alertdialog', { name: 'Restore version 2' });
 	// Someone else commits v6 while the page sits open: the pre-flight tip read now disagrees with the
 	// version the page believes is current.
 	historyBody = { table: 'db1$t', versions: [{ version: 6, operation: 'Append' }] };
-	await panel.getByLabel('Type the version to confirm the restore').fill('v2');
-	await panel.getByRole('button', { name: 'Confirm restore' }).click();
-	await expect(panel).toContainText('moved to v6');
+	await dialog.getByLabel('Type v2 to confirm').fill('v2');
+	await dialog.getByRole('button', { name: 'Restore' }).click();
+	await expect(dialog.getByRole('alert')).toContainText('moved to v6');
 	expect(await restoreCall(page)).toBeUndefined();
 });
 
 test('restore says so when the staleness check could not run (#113)', async ({ page }) => {
 	tipStatus = 404;
 	await openLog(page);
-	await page.getByRole('button', { name: 'details for v2', exact: true }).click();
-	const panel = page.getByTestId('commit-panel');
-	await panel.getByRole('button', { name: 'Restore v2 (creates a new version)' }).click();
-	await panel.getByLabel('Type the version to confirm the restore').fill('2');
-	await panel.getByRole('button', { name: 'Confirm restore' }).click();
+	await page.getByRole('button', { name: 'Details of v2', exact: true }).click();
+	await page.getByTestId('commit-panel').getByRole('button', { name: 'Restore v2' }).click();
+	const dialog = page.getByRole('alertdialog', { name: 'Restore version 2' });
+	await dialog.getByLabel('Type v2 to confirm').fill('v2');
+	await dialog.getByRole('button', { name: 'Restore' }).click();
 	await expect.poll(async () => (await restoreCall(page))?.body).toEqual({ version: 2 });
-	await expect(page.locator('section.hist')).toContainText('concurrent-write check could not run');
+	await expect(page.getByRole('region', { name: 'Commit log' })).toContainText(
+		'concurrent-write check could not run',
+	);
 });
 
 test('older commits load on asking, from the page token the log answered (#113)', async ({
@@ -306,7 +318,7 @@ test('the history tab is deep-linkable (#113)', async ({ page }) => {
 			timeout: 20_000,
 		},
 	);
-	await expect(page.locator('section.hist')).toBeVisible({ timeout: 20_000 });
+	await expect(page.getByRole('region', { name: 'Commit log' })).toBeVisible({ timeout: 20_000 });
 });
 
 /** The run behind v4, as the catalog's `provenance` door answers it: an input the reader sees at the
@@ -355,7 +367,7 @@ test('a version’s run names its author, job, run and the inputs it read; a ver
 	// …and no row asked the provenance door: only the selected commit's panel does.
 	expect(provenance).toEqual([]);
 
-	await page.getByRole('button', { name: 'details for v4', exact: true }).click();
+	await page.getByRole('button', { name: 'Details of v4', exact: true }).click();
 	await expect(page).toHaveURL(/[?&]version=4/);
 	const run = page.getByTestId('commit-panel').getByTestId('version-run');
 	await expect(run).toContainText('pipelines / clean-orders');
@@ -375,7 +387,7 @@ test('a version’s run names its author, job, run and the inputs it read; a ver
 	await expect(run).toContainText('v2 @ exp');
 	await expect(run.getByTestId('run-incomplete')).toContainText('tables you cannot see');
 
-	await page.getByRole('button', { name: 'details for v5', exact: true }).click();
+	await page.getByRole('button', { name: 'Details of v5', exact: true }).click();
 	await expect(page.getByTestId('commit-panel').getByTestId('version-run')).toContainText(
 		'The catalog recorded no run for this version',
 	);

@@ -120,16 +120,16 @@ test('a warehouse grant manager reviews, grants and revokes access on the wareho
 	);
 
 	await pasteSubject(page, access, 'Grant to', 'dex~svc');
-	await access.getByLabel('Grant rung').click();
+	await access.getByLabel('Access level to grant').click();
 	await page.getByRole('option', { name: /^decider/ }).click();
 	await access.getByRole('button', { name: 'Grant', exact: true }).click();
-	await expect(access.locator('.verdict.ok')).toHaveText('decider granted to dex~svc.');
+	await expect(access.getByTestId('grant-result')).toHaveText('decider granted to dex~svc.');
 	expect(await postsTo(page, '/management/v1/warehouse/acme-wh/access/grant')).toEqual([
 		{ user: 'dex~svc', relation: 'decider' },
 	]);
 
 	await access.getByRole('button', { name: 'Revoke', exact: true }).click();
-	await expect(access.locator('.verdict.ok')).toHaveText('decider revoked from dex~svc.');
+	await expect(access.getByTestId('grant-result')).toHaveText('decider revoked from dex~svc.');
 	expect(await postsTo(page, '/management/v1/warehouse/acme-wh/access/revoke')).toEqual([
 		{ user: 'dex~svc', relation: 'decider' },
 	]);
@@ -190,7 +190,9 @@ test.describe('the warehouse trash', () => {
 		const tableRow = trash.getByRole('row').filter({ hasText: 'acme-wh › silver › old' });
 		await expect(tableRow).toContainText('table');
 		await expect(tableRow).toContainText('2026-11-28 09:30:00 UTC');
-		await expect(page.locator('a.row', { hasText: /^staging/ })).toHaveCount(0);
+		await expect(
+			page.getByRole('cell').getByRole('link', { name: 'staging', exact: true }),
+		).toHaveCount(0);
 
 		// What the catalog answers once the namespace is back: out of the trash, in the listing.
 		await seed(page, {
@@ -201,7 +203,9 @@ test.describe('the warehouse trash', () => {
 
 		await expect(namespaceRow).toHaveCount(0);
 		await expect(tableRow).toBeVisible();
-		await expect(page.locator('a.row', { hasText: /^staging/ })).toBeVisible();
+		await expect(
+			page.getByRole('cell').getByRole('link', { name: 'staging', exact: true }),
+		).toBeVisible();
 		expect(await undrops(page)).toEqual([
 			`/management/v1/namespace/acme-wh%24staging/undrop?uuid=${DROPPED_NAMESPACE.uuid}`,
 		]);
@@ -257,16 +261,20 @@ test('drills warehouse → namespace → table, and the breadcrumb leads back up
 	// The way back UP: the project's own page.
 	const up = page.locator('#main-content').getByRole('link', { name: 'acme', exact: true });
 	await expect(up).toHaveAttribute('href', '/projects/acme');
-	const silverRow = page.locator('a.row', { hasText: /^silver/ });
+	const silverRow = page.getByRole('cell').getByRole('link', { name: 'silver', exact: true });
 	await expect(silverRow).toBeVisible();
-	await expect(page.locator('a.row', { hasText: /^gold/ })).toBeVisible();
+	await expect(
+		page.getByRole('cell').getByRole('link', { name: 'gold', exact: true }),
+	).toBeVisible();
 	// A namespace's count holds the tables beneath it too: its column's heading says so once, and each
 	// row prints the number alone.
 	await expect(await cellUnder(page, 'silver', 'tables, nested included')).toHaveText('2');
 	await expect(page.getByText('nested namespaces included')).toHaveCount(0);
 	// An empty namespace is listed with no tables, not left out.
 	await expect(await cellUnder(page, 'raw', 'tables, nested included')).toHaveText('0');
-	await expect(page.locator('a.row', { hasText: 'bronze' })).toHaveCount(0);
+	await expect(
+		page.getByRole('cell').getByRole('link', { name: 'bronze', exact: true }),
+	).toHaveCount(0);
 	await silverRow.click();
 
 	// The namespace rung: its child namespace and its member table, each by its own name.

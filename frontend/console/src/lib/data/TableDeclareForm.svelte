@@ -7,11 +7,14 @@
 	// surface where that can live: a declared-only table has no dataset to describe, so its detail page
 	// is not reachable.
 	//
-	// Mounted with the registry and shown behind its header's toggle, so the draft and the last outcome
-	// survive closing the form.
+	// Mounted with the registry and opened as a dialog from its header's button, so the draft and the
+	// last outcome survive closing it.
 	import { Button } from '@riksarkivet/ui/button';
 	import { Input } from '@riksarkivet/ui/input';
 	import { Textarea } from '@riksarkivet/ui/textarea';
+	import { Dialog } from '@riksarkivet/ui/dialog';
+	import * as Alert from '@riksarkivet/ui/alert';
+	import * as Field from '@riksarkivet/ui/field';
 	import { missingFieldsHint } from '#lib/form-hint.ts';
 	import { createTableWithRows } from './catalog';
 	import { parseJsonRows, rowsToArrow } from './json-rows';
@@ -24,7 +27,7 @@
 		onchanged,
 	}: {
 		open: boolean;
-		/** Escape in any of the form's controls closes it, as it closes every other panel. */
+		/** The dialog closes: Escape, a click outside it, Cancel, or a write that succeeded. */
 		onclose: () => void;
 		/** Read the registry again: the write added a table. */
 		onchanged: () => Promise<void>;
@@ -43,6 +46,9 @@
 	const createKey = new WriteKey();
 	let busy = $state(false);
 	let message = $state<{ ok: boolean; text: string } | null>(null);
+	/** Why the rows typed cannot be sent, shown on their field for as long as they are the rows typed. */
+	let rowsProblem = $state<{ rows: string; text: string } | null>(null);
+	const rowsError = $derived(rowsProblem?.rows === declRows ? rowsProblem.text : '');
 	const hasRows = $derived(declRows.trim().length > 0);
 	const hint = $derived(
 		missingFieldsHint(hasRows ? 'Creating' : 'Declaring', [
@@ -65,7 +71,10 @@
 				text: `Not confirmed: the catalog did not answer, so the table may have been created. Creating again sends the same request, which the catalog applies once. (${detail})`,
 			};
 		else if (status === 0)
-			message = { ok: false, text: `Catalog unreachable — the ${verb} was not applied.` };
+			message = {
+				ok: false,
+				text: `The catalog could not be reached, so the ${verb} was not made.`,
+			};
 		else message = { ok: false, text: detail };
 	}
 
@@ -96,6 +105,7 @@
 					text: `declared ${ns}$${name}${res.data.location ? ` @ ${res.data.location}` : ''} — no data yet. ${DECLARE_ONLY_NOTE}`,
 				};
 				clear();
+				onclose();
 				await onchanged(); // pull the declared table into the registry
 			} else fail('declare', ns, res.status, res.detail);
 		} catch (err) {
@@ -115,9 +125,10 @@
 		if (busy || !ns || !name) return;
 		const parsed = parseJsonRows(declRows);
 		if (!parsed.ok) {
-			message = { ok: false, text: `Invalid rows: ${parsed.reason}` };
+			rowsProblem = { rows: declRows, text: `These rows cannot be read: ${parsed.reason}` };
 			return;
 		}
+		rowsProblem = null;
 		const rows = parsed.rows;
 		busy = true;
 		message = null;
@@ -137,6 +148,7 @@
 					text: `Created ${ns}$${name} with ${rows.length} row${rows.length === 1 ? '' : 's'}.`,
 				};
 				clear();
+				onclose();
 				// EXPLICIT refresh, unlike the declare path. `declareTable` is a command that single-flights
 				// `fetchTables().refresh()`; this write is a keep-bytes catalog door route, so nothing
 				// invalidates the read for it, and a re-read alone would answer from the cached list until
@@ -152,109 +164,103 @@
 		}
 	}
 
-	/** The form opens on a click that asked for it, so its first field takes the focus. */
-	function focusOnOpen(input: HTMLInputElement): void {
-		input.focus();
-	}
-
-	function closeOnEscape(e: KeyboardEvent): void {
-		if (e.key !== 'Escape') return;
-		e.preventDefault();
-		onclose();
-	}
-
 	function submit(): void {
 		if (hasRows) void runCreateWithRows();
 		else void runDeclare();
 	}
 
-	const FIELD = 'h-7 font-mono text-xs';
+	/** Closing the dialog (Escape, outside click, Cancel) keeps the draft; the outcome stays on the page. */
+	function onOpenChange(next: boolean): void {
+		if (!next) onclose();
+	}
+
+	const FIELD = 'font-mono text-sm';
 </script>
 
-{#if open}
-	<!-- #85 the browser-shaped create. Empty rows → declare (JSON, no Arrow): the id is reserved and
-	     nothing is written. Rows → create: the browser encodes them to Arrow IPC and the catalog lands
-	     the table's first data version, whether or not the id was declared earlier. -->
-	<form
-		class="mb-3 flex flex-col gap-2"
-		aria-label="Declare table"
-		onsubmit={(e) => {
-			e.preventDefault();
-			submit();
-		}}
-	>
-		<div class="flex flex-wrap gap-2">
-			<Input
-				class="{FIELD} w-56"
-				bind:value={declNs}
-				placeholder="namespace — warehouse$name"
-				aria-label="Namespace"
-				onkeydown={closeOnEscape}
-				{@attach focusOnOpen}
-			/>
-			<Input
-				class="{FIELD} w-44"
-				bind:value={declName}
-				placeholder="table name"
-				aria-label="Table name"
-				onkeydown={closeOnEscape}
-			/>
-			<Input
-				class="{FIELD} min-w-56 flex-1"
-				bind:value={declLocation}
-				placeholder="location (optional — catalog picks)"
-				aria-label="Location"
-				onkeydown={closeOnEscape}
-				disabled={hasRows}
-				title={hasRows
-					? 'Ignored when rows are given: the create lands into the location the id already holds.'
-					: undefined}
-			/>
-		</div>
-		<Textarea
-			class="min-h-14 resize-y font-mono text-xs"
-			bind:value={declRows}
-			placeholder={'rows (optional) — [{ "id": 1, "name": "a" }]'}
-			aria-label="Initial rows"
-			onkeydown={closeOnEscape}
-		/>
-		<p class="text-muted-foreground m-0 text-xs">
+<!-- #85 the browser-shaped create, in a dialog: it handles Escape once and hands the focus back to the
+     toggle that opened it. Empty rows → declare (JSON, no Arrow): the name is reserved and nothing is
+     written. Rows → create: the browser encodes them to Arrow IPC and the catalog lands the table's
+     first data version, whether or not the name was declared earlier. -->
+<Dialog.Root {open} {onOpenChange}>
+	<Dialog.Content class="max-w-2xl">
+		<Dialog.Title>Declare table</Dialog.Title>
+		<Dialog.Description>
 			{hasRows
 				? 'The rows are encoded to Arrow and become the schema and first version of this table.'
 				: DECLARE_ONLY_NOTE}
-		</p>
-		<div class="flex flex-wrap items-center gap-2">
-			<Button
-				size="sm"
-				type="submit"
-				disabled={busy || hint !== null}
-				aria-describedby={hint ? 'declare-hint' : undefined}
-				onkeydown={closeOnEscape}
+		</Dialog.Description>
+		<form
+			class="flex flex-col gap-4"
+			aria-label="Declare table"
+			onsubmit={(e) => {
+				e.preventDefault();
+				submit();
+			}}
+		>
+			<Field.Group>
+				<Field.Root label="Namespace" description="The warehouse, then the namespace: acme$raw.">
+					{#snippet children(control)}
+						<Input {...control} class={FIELD} bind:value={declNs} placeholder="acme$raw" />
+					{/snippet}
+				</Field.Root>
+				<Field.Root label="Table name">
+					{#snippet children(control)}
+						<Input {...control} class={FIELD} bind:value={declName} placeholder="pages" />
+					{/snippet}
+				</Field.Root>
+			</Field.Group>
+			<Field.Root
+				label="Location"
+				description={hasRows
+					? 'Not used when rows are given: the table is created where its name already points.'
+					: 'Optional. Left empty, the catalog picks it.'}
 			>
-				{busy ? '…' : hasRows ? 'Create with rows' : 'Declare'}
-			</Button>
-			{#if hint}<span class="text-muted-foreground text-xs" id="declare-hint">{hint}</span>{/if}
-		</div>
-	</form>
+				{#snippet children(control)}
+					<Input
+						{...control}
+						class={FIELD}
+						bind:value={declLocation}
+						placeholder="s3://bucket/path"
+						disabled={hasRows}
+					/>
+				{/snippet}
+			</Field.Root>
+			<Field.Root
+				label="Initial rows"
+				description="Optional. A JSON list of rows; given, the table is created with them."
+				error={rowsError}
+			>
+				{#snippet children(control)}
+					<Textarea
+						{...control}
+						class="min-h-20 resize-y font-mono text-sm"
+						bind:value={declRows}
+						placeholder={'[{ "id": 1, "name": "a" }]'}
+					/>
+				{/snippet}
+			</Field.Root>
+			{#if message && !message.ok}
+				<Alert.Root live="assertive" variant="destructive" size="sm" class="text-sm"
+					><Alert.Title>{message.text}</Alert.Title></Alert.Root
+				>
+			{/if}
+			<div class="flex flex-wrap items-center justify-end gap-2">
+				{#if hint}<span class="text-muted-foreground mr-auto text-sm" id="declare-hint">{hint}</span
+					>{/if}
+				<Button variant="ghost" type="button" onclick={onclose}>Cancel</Button>
+				<Button
+					type="submit"
+					disabled={busy || hint !== null}
+					aria-describedby={hint ? 'declare-hint' : undefined}
+				>
+					{busy ? 'Working…' : hasRows ? 'Create with rows' : 'Declare'}
+				</Button>
+			</div>
+		</form>
+	</Dialog.Content>
+</Dialog.Root>
+{#if message?.ok}
+	<Alert.Root variant="success" size="sm" class="mb-3 text-sm"
+		><Alert.Title>{message.text}</Alert.Title></Alert.Root
+	>
 {/if}
-{#if message}
-	<div class={['banner', { ok: message.ok, fail: !message.ok }]}>{message.text}</div>
-{/if}
-
-<style>
-	.banner {
-		padding: 8px 12px;
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--border);
-		margin-bottom: 12px;
-		font-size: 13px;
-	}
-	.banner.ok {
-		border-color: color-mix(in srgb, var(--success) 45%, var(--border));
-		color: var(--success);
-	}
-	.banner.fail {
-		border-color: color-mix(in srgb, var(--destructive) 45%, var(--border));
-		color: var(--destructive);
-	}
-</style>

@@ -46,6 +46,7 @@
 	import { Bell, CircleCheck, CircleX } from '@lucide/svelte';
 	import { Button } from '@riksarkivet/ui/button';
 	import * as Popover from '@riksarkivet/ui/popover';
+	import * as Empty from '@riksarkivet/ui/empty';
 	import { cn, formatZoned } from '@riksarkivet/ui/utils';
 
 	// The bell: the reader's OWN activity, the outcome of every write the console sent for them, kept
@@ -103,7 +104,7 @@
 				{#if unread > 0}
 					<span
 						data-slot="activity-count"
-						class="bg-destructive absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[0.625rem] leading-none font-semibold text-white tabular-nums"
+						class="bg-destructive absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[0.625rem] leading-none text-destructive-foreground tabular-nums"
 					>
 						{badge}
 					</span>
@@ -135,9 +136,9 @@
 		</div>
 		<div class="max-h-[60svh] overflow-y-auto" data-slot="activity-list">
 			{#if entries.length === 0}
-				<p class="text-muted-foreground px-3 py-6 text-center text-sm">
-					Nothing yet. What you change here is listed with its outcome.
-				</p>
+				<Empty.Root size="sm" class="px-3">
+					<Empty.Title> Nothing yet. What you change here is listed with its outcome. </Empty.Title>
+				</Empty.Root>
 			{:else}
 				{#each groups as group (group.key)}
 					<section aria-label={group.heading}>
@@ -174,7 +175,7 @@
 										{#if entry.ok}
 											<p class="text-success text-xs">Succeeded</p>
 										{:else}
-											<p class="text-destructive text-xs">{failureLabel(entry.status)}</p>
+											<p class="text-destructive-ink text-xs">{failureLabel(entry.status)}</p>
 											{#if entry.detail}
 												<p class="text-muted-foreground mt-0.5 text-xs break-words">
 													{entry.detail}

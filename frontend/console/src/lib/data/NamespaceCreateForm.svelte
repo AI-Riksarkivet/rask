@@ -6,23 +6,29 @@
 <script lang="ts">
 	// The namespaces page's create: a namespace directly under a warehouse, named `<warehouse>$<name>`,
 	// through the spec's CreateNamespace (`createWarehouseNamespace`). Mounted with the page and shown
-	// behind its header's toggle, so the draft survives closing the form; the outcome goes up to the
-	// page's banner, which the drop shares.
+	// as a dialog from its header's button, so the draft survives closing it; a create that succeeded
+	// goes up to the page's notice, which the drop shares, and one that failed is said in the dialog.
 	import { Button } from '@riksarkivet/ui/button';
 	import { Input } from '@riksarkivet/ui/input';
 	import { Select } from '@riksarkivet/ui/select';
+	import { Dialog } from '@riksarkivet/ui/dialog';
+	import * as Alert from '@riksarkivet/ui/alert';
+	import * as Field from '@riksarkivet/ui/field';
 	import { DELIMITER } from '#lib/api/identifiers.ts';
 	import { missingFieldsHint } from '#lib/form-hint.ts';
 	import { createWarehouseNamespace } from './remote/warehouses.api';
 
 	let {
 		open,
+		onclose,
 		warehouses,
 		busy = $bindable(),
 		onresult,
 		onchanged,
 	}: {
 		open: boolean;
+		/** The dialog closes: Escape, a click outside it, Cancel, or a create that succeeded. */
+		onclose: () => void;
 		/** The warehouses the root listing answered, to create in. */
 		warehouses: readonly string[];
 		/** One write at a time on the page: the drop and the create share it. */
@@ -33,13 +39,20 @@
 	} = $props();
 
 	let draft = $state({ warehouse: '', name: '' });
-	const hint = $derived(
+	/** Why the create failed, said in the dialog; cleared by the next try. */
+	let failure = $state<string | null>(null);
+	/** A name holding the delimiter is no name of its own: said on the name's field. */
+	const nameError = $derived(
 		draft.name.includes(DELIMITER)
 			? `A name holds no ${DELIMITER}: this creates a namespace directly under the warehouse.`
-			: missingFieldsHint('Creating', [
-					['a warehouse', draft.warehouse],
-					['a name', draft.name.trim()],
-				]),
+			: '',
+	);
+	const hint = $derived(
+		nameError ||
+			missingFieldsHint('Creating', [
+				['a warehouse', draft.warehouse],
+				['a name', draft.name.trim()],
+			]),
 	);
 
 	async function create(): Promise<void> {
@@ -48,63 +61,80 @@
 		if (busy || hint !== null) return;
 		busy = true;
 		onresult(null);
+		failure = null;
 		try {
 			const res = await createWarehouseNamespace({ warehouse, name });
 			if (res.ok) {
 				onresult({ tone: 'ok', text: `namespace ${warehouse}${DELIMITER}${name} created` });
 				draft = { warehouse, name: '' };
+				onclose();
 				await onchanged();
-			} else if (res.status === 401)
-				onresult({ tone: 'fail', text: 'Sign in — creating a namespace is a per-user action.' });
+			} else if (res.status === 401) failure = 'Sign in to create a namespace.';
 			else if (res.status === 403)
-				onresult({
-					tone: 'fail',
-					text: `Denied: creating a namespace in ${warehouse} needs write access there (can_create_namespace). ${res.detail}`,
-				});
+				failure = `Denied: creating a namespace in ${warehouse} needs write access there (can_create_namespace). ${res.detail}`;
 			else if (res.status === 0)
-				onresult({
-					tone: 'fail',
-					text: 'Not confirmed: the catalog did not answer, so the namespace may have been created.',
-				});
-			else onresult({ tone: 'fail', text: res.detail });
+				failure =
+					'Not confirmed: the catalog did not answer, so the namespace may have been created.';
+			else failure = res.detail;
 		} finally {
 			busy = false;
 		}
 	}
 </script>
 
-{#if open}
-	<form
-		id="create-namespace"
-		class="mb-3 flex flex-wrap items-end gap-2"
-		aria-label="Create namespace"
-		onsubmit={(e) => {
-			e.preventDefault();
-			void create();
-		}}
-	>
-		<label class="text-muted-foreground flex flex-col gap-1 text-xs">
-			Warehouse
-			<Select
-				bind:value={draft.warehouse}
-				ariaLabel="Warehouse"
-				placeholder="warehouse…"
-				options={warehouses.map((w) => ({ value: w, label: w }))}
-			/>
-		</label>
-		<label class="text-muted-foreground flex flex-col gap-1 text-xs">
-			Name
-			<Input class="w-48 font-mono" bind:value={draft.name} placeholder="bronze" />
-		</label>
-		<Button
-			type="submit"
-			disabled={busy || hint !== null}
-			aria-describedby={hint ? 'create-hint' : undefined}
+<!-- A dialog, so Escape is handled once and the focus goes back to the button that opened it. -->
+<Dialog.Root {open} onOpenChange={(next) => !next && onclose()}>
+	<Dialog.Content>
+		<Dialog.Title>New namespace</Dialog.Title>
+		<Dialog.Description
+			>A namespace directly under one of this project’s warehouses.</Dialog.Description
 		>
-			Create
-		</Button>
-		{#if hint}<p class="text-muted-foreground m-0 basis-full text-xs" id="create-hint">
-				{hint}
-			</p>{/if}
-	</form>
-{/if}
+		<form
+			id="create-namespace"
+			class="flex flex-col gap-4"
+			aria-label="Create namespace"
+			onsubmit={(e) => {
+				e.preventDefault();
+				void create();
+			}}
+		>
+			<!-- The design system's Select takes no id for a Field's label to name, so it carries its own
+			     name and the word above it is shown, not wired. -->
+			<div class="flex flex-col gap-1.5">
+				<span class="text-foreground text-xs" aria-hidden="true">Warehouse</span>
+				<Select
+					bind:value={draft.warehouse}
+					ariaLabel="Warehouse"
+					placeholder="Choose a warehouse"
+					options={warehouses.map((w) => ({ value: w, label: w }))}
+				/>
+			</div>
+			<Field.Root label="Name" error={nameError}>
+				{#snippet children(control)}
+					<Input {...control} class="font-mono" bind:value={draft.name} placeholder="bronze" />
+				{/snippet}
+			</Field.Root>
+			{#if failure}
+				<Alert.Root live="assertive" variant="destructive" size="sm" class="text-sm"
+					><Alert.Title>{failure}</Alert.Title></Alert.Root
+				>
+			{/if}
+			<div class="flex flex-wrap items-center justify-end gap-2">
+				{#if hint && !nameError}<p
+						class="text-muted-foreground m-0 mr-auto text-sm"
+						id="create-hint"
+					>
+						{hint}
+					</p>{/if}
+				<Button variant="ghost" type="button" onclick={onclose}>Cancel</Button>
+				<Button
+					type="submit"
+					disabled={busy || hint !== null}
+					aria-describedby={hint && !nameError ? 'create-hint' : undefined}
+				>
+					Create
+				</Button>
+			</div>
+		</form>
+	</Dialog.Content>
+</Dialog.Root>

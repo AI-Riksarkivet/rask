@@ -4,6 +4,7 @@
 	// it, and the only honest confirm names that number first.
 	import { AlertDialog } from '@riksarkivet/ui/alert-dialog';
 	import { TriangleAlert } from '@lucide/svelte';
+	import * as Alert from '@riksarkivet/ui/alert';
 	import type { Tuple } from '../access';
 	import { deleteTuple, listUsers } from '../remote/access.api';
 
@@ -65,31 +66,29 @@
 			{/if}
 		</AlertDialog.Description>
 
-		<div class="flex items-start gap-2 rounded border border-warning/50 bg-warning/10 p-2 text-xs">
-			<TriangleAlert size={14} class="mt-0.5 shrink-0 text-warning" />
-			{#if measuring}
-				<span>Measuring blast radius…</span>
-			{:else if blast}
-				<span>
-					<strong class="tabular-nums">{blast.count}</strong>
+		<Alert.Root variant="warning" size="sm">
+			<TriangleAlert aria-hidden="true" />
+			<Alert.Title>
+				{#if measuring}
+					Counting who holds it here…
+				{:else if blast}
+					<span class="tabular-nums">{blast.count}</span>
 					principal{blast.count === 1 ? '' : 's'} currently hold
 					<span class="font-mono">{target?.relation}</span> here.
 					{#if blast.truncated}
 						At least — the store truncated the list, so the real number is higher.
 					{/if}
-				</span>
-			{:else}
-				<span>
-					Could not measure the blast radius. Revoking anyway may remove access for principals this
+				{:else}
+					Could not count who holds it here. Revoking anyway may remove access for principals this
 					dialog cannot name.
-				</span>
-			{/if}
-		</div>
+				{/if}
+			</Alert.Title>
+		</Alert.Root>
 
 		<div class="mt-2 flex justify-end gap-2">
 			<AlertDialog.Cancel disabled={busy}>Cancel</AlertDialog.Cancel>
 			<AlertDialog.Action
-				class="border-destructive/40 bg-destructive/15 text-destructive hover:bg-destructive/25"
+				class="border-destructive/40 bg-destructive/15 text-destructive-ink hover:bg-destructive/25"
 				disabled={busy}
 				onclick={revoke}
 			>

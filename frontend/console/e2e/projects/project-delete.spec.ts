@@ -109,7 +109,7 @@ test('a 409 names the blocking warehouses and renders each as a link to its cata
 	expect(await deletePaths(page)).toEqual(['/management/v1/projects/acme']);
 });
 
-test('a successful delete toasts the response’s tuple count and lands back on the gallery', async ({
+test('a successful delete toasts the response’s grant count and lands back on the gallery', async ({
 	page,
 }) => {
 	await seed(page, {
@@ -123,7 +123,7 @@ test('a successful delete toasts the response’s tuple count and lands back on 
 
 	// The count comes from the RESPONSE, not from anything the browser knew before it — `tuples_revoked`
 	// is the one fact only the catalog holds, and it is the evidence the authz side really happened.
-	await expect(page.getByText('Project acme retired — 4 tuples revoked.')).toBeVisible();
+	await expect(page.getByText('Project acme retired — 4 grants revoked.')).toBeVisible();
 	// …and the retired project's own page is not somewhere to stay: the next read of it would 404.
 	await expect(page).toHaveURL(/\/projects$/);
 	await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
@@ -154,7 +154,7 @@ test('force is offered ONLY for a protected project, and rides the wire as ?forc
 	await override.check();
 
 	await dialog.getByRole('button', { name: 'Force delete acme' }).click();
-	await expect(page.getByText('Project acme retired — 1 tuple revoked.')).toBeVisible();
+	await expect(page.getByText('Project acme retired — 1 grant revoked.')).toBeVisible();
 	// The wire is the assertion: an unchecked box sends no `force` at all (never `force=false`), and the
 	// checked one sends it as a query param on the same path.
 	expect(await deletePaths(page)).toEqual([
@@ -249,7 +249,7 @@ test('a project git declares says so, and its delete is disabled with the reason
 	// the control on screen, disabled, described by the reason, so nothing it offers is refused.
 	await seed(page, { 'GET /management/v1/projects/acme': { ...EMPTY_PROJECT, managed_by: 'git' } });
 	await page.goto('/projects/acme');
-	await expect(page.locator('[data-slot="badge"]', { hasText: 'Declared in git' })).toBeVisible();
+	await expect(page.getByRole('main').getByText(/^Declared in git/)).toBeVisible();
 	const del = page.getByRole('button', { name: 'Delete project' });
 	await expect(del).toBeDisabled();
 	await expect(del).toHaveAccessibleDescription(/changed in git, by its lakehouse resource/i);

@@ -7,6 +7,7 @@
 	// exist on the chosen type cannot be typed by accident. The old workbench took free text and
 	// learned about a phantom relation only from the catalog's 400, one round trip later.
 	import { Button } from '@riksarkivet/ui/button';
+	import * as Field from '@riksarkivet/ui/field';
 	import { Input } from '@riksarkivet/ui/input';
 	import { Search } from '@lucide/svelte';
 	import type { QueryKind } from './graph';
@@ -51,7 +52,7 @@
 
 	const SHAPES: { kind: QueryKind; label: string; hint: string }[] = [
 		{ kind: 'what', label: 'What can…', hint: 'every object a subject reaches (ListObjects)' },
-		{ kind: 'who', label: 'Who can…', hint: 'every subject holding a relation (ListUsers)' },
+		{ kind: 'who', label: 'Who can…', hint: 'every subject holding a permission (ListUsers)' },
 		{ kind: 'why', label: 'Why…', hint: 'the derivation, hop by hop (Check + Expand)' },
 	];
 
@@ -82,58 +83,76 @@
 				{shape.label}
 			</Button>
 		{/each}
-		<span class="ml-1 text-xs text-muted-foreground">{hint}</span>
+		<span class="text-muted-foreground ml-1 text-[0.8125rem]">{hint}</span>
 	</div>
 
-	<div class="flex flex-wrap items-center gap-2">
+	<!-- Each field is labelled on screen; its placeholder is only an example value. -->
+	<div class="flex flex-wrap items-end gap-2">
 		{#if kind === 'what' || kind === 'why'}
-			<Input
-				bind:value={user}
-				list="access-subjects"
-				class="w-56 font-mono text-xs"
-				placeholder="subject — user:alice, role:<id>#assignee"
-				aria-label="Subject"
-			/>
+			<Field.Root label="Subject" class="w-56">
+				{#snippet children(control)}
+					<Input
+						{...control}
+						bind:value={user}
+						list="access-subjects"
+						class="font-mono text-[0.8125rem]"
+						placeholder="user:alice, role:<id>#assignee"
+					/>
+				{/snippet}
+			</Field.Root>
 		{/if}
 
-		<Input
-			bind:value={relation}
-			list="access-relations"
-			class="w-44 font-mono text-xs"
-			placeholder="relation — can_read_data"
-			aria-label="Relation"
-		/>
+		<Field.Root label="Permission" class="w-44">
+			{#snippet children(control)}
+				<Input
+					{...control}
+					bind:value={relation}
+					list="access-relations"
+					class="font-mono text-[0.8125rem]"
+					placeholder="can_read_data"
+				/>
+			{/snippet}
+		</Field.Root>
 
 		{#if kind === 'what'}
-			<Input
-				bind:value={objectType}
-				list="access-types"
-				class="w-40 font-mono text-xs"
-				placeholder="object type — table"
-				aria-label="Object type"
-			/>
+			<Field.Root label="Object type" class="w-40">
+				{#snippet children(control)}
+					<Input
+						{...control}
+						bind:value={objectType}
+						list="access-types"
+						class="font-mono text-[0.8125rem]"
+						placeholder="table"
+					/>
+				{/snippet}
+			</Field.Root>
 		{:else}
-			<Input
-				bind:value={object}
-				list="access-objects"
-				class="w-64 font-mono text-xs"
-				placeholder="object — table:bronze$pages"
-				aria-label="Object"
-			/>
+			<Field.Root label="Object" class="w-64">
+				{#snippet children(control)}
+					<Input
+						{...control}
+						bind:value={object}
+						list="access-objects"
+						class="font-mono text-[0.8125rem]"
+						placeholder="table:bronze$pages"
+					/>
+				{/snippet}
+			</Field.Root>
 		{/if}
 
 		{#if kind === 'why'}
-			<label class="flex items-center gap-1.5 text-xs text-muted-foreground">
-				depth
-				<Input
-					type="number"
-					min="1"
-					max="6"
-					bind:value={depth}
-					class="w-16 font-mono text-xs"
-					aria-label="Derivation depth"
-				/>
-			</label>
+			<Field.Root label="Derivation depth" class="w-28">
+				{#snippet children(control)}
+					<Input
+						{...control}
+						type="number"
+						min="1"
+						max="6"
+						bind:value={depth}
+						class="font-mono text-[0.8125rem]"
+					/>
+				{/snippet}
+			</Field.Root>
 		{/if}
 
 		<Button type="submit" size="sm" disabled={!ready || busy}>

@@ -1,21 +1,22 @@
 <script lang="ts">
-	// A table's refs as Lance has them, under its commit log (#113): its branches (create from a version,
-	// delete) and its tags (move to another version, delete). Both deletes ask first. Under the branches
-	// it lists the deleted ones the catalog still keeps (ADR 0229), each with a restore.
-	// Its drafts, armed confirms and the one write in flight are its own; a landed write asks the page to
-	// read its aggregate again, which is where the tags and branches come from.
+	// A table's refs as Lance has them, under its commit log (#113): its branches and its tags, read first. Creating
+	// a branch or a tag, and moving a tag, are actions that open one dialog (`RefDialog`); deleting either asks for
+	// its name, typed. Under the branches it lists the deleted ones the catalog still keeps (ADR 0229), each with a
+	// restore. A landed write asks the page to read its aggregate again, which is where the tags and branches come
+	// from.
+	import * as Alert from '@riksarkivet/ui/alert';
+	import { Badge } from '@riksarkivet/ui/badge';
 	import { Button } from '@riksarkivet/ui/button';
-	import { Input } from '@riksarkivet/ui/input';
-	import { Select } from '@riksarkivet/ui/select';
+	import { ConfirmByName } from '@riksarkivet/ui/confirm-by-name';
+	import * as Empty from '@riksarkivet/ui/empty';
+	import { formatBytes, formatZoned } from '@riksarkivet/ui/utils';
+	import { GitBranchPlus, Tag, Trash2, Undo2, MoveRight } from '@lucide/svelte';
 	import type { CatalogResult } from './catalog';
-	import { formatZoned } from '@riksarkivet/ui/utils';
-	import { fmtBytes } from './history';
+	import RefDialog, { type RefDialogMode } from './RefDialog.svelte';
 	import {
-		createTableBranch,
 		deleteTableBranch,
 		deleteTableTag,
 		fetchDeletedBranches,
-		moveTableTag,
 		restoreTableBranch,
 	} from './remote/catalog.api';
 
@@ -29,22 +30,61 @@
 		table: string;
 		tags: [string, { version?: number; branch?: string | null }][];
 		branches: [string, { createAt?: number; manifestSize?: number | null }][];
-		/** The versions a branch may start from or a tag may move to, as select options. */
+		/** The versions a branch may start from or a tag may name, as select options. */
 		versionOptions: { value: string; label: string }[];
 		onchange: () => void;
 	} = $props();
 
 	let refBusy = $state(false);
 	let refError = $state<string | null>(null);
-	let refConfirm = $state<{ kind: 'tag' | 'branch'; name: string } | null>(null);
-	let movingTag = $state<string | null>(null);
-	let moveTo = $state('');
-	let newBranch = $state('');
-	let newBranchFrom = $state('');
+	let deleting = $state<{ kind: 'tag' | 'branch'; name: string } | null>(null);
+	let deleteOpen = $state(false);
+	let deleteError = $state<string | null>(null);
+	let dialogOpen = $state(false);
+	let dialogMode = $state<RefDialogMode>({ kind: 'branch' });
 
 	// A read that fails shows no list: the branches above are the page's, and this one is extra.
 	const deletedRead = $derived(fetchDeletedBranches(table));
 	const deleted = $derived(deletedRead.current?.ok ? deletedRead.current.data : []);
+
+	function openDialog(mode: RefDialogMode): void {
+		dialogMode = mode;
+		dialogOpen = true;
+	}
+
+	function askDelete(kind: 'tag' | 'branch', name: string): void {
+		deleting = { kind, name };
+		deleteError = null;
+		deleteOpen = true;
+	}
+
+	function refusal(status: number, detail: string): string {
+		if (status === 401) return 'Sign in to change the table’s branches and tags.';
+		if (status === 403) return 'You may not change this table’s branches and tags.';
+		return detail;
+	}
+
+	async function runDelete(): Promise<void> {
+		const target = deleting;
+		if (refBusy || target === null) return;
+		refBusy = true;
+		deleteError = null;
+		const kept = deletedRead;
+		try {
+			const res =
+				target.kind === 'branch'
+					? await deleteTableBranch({ table, name: target.name })
+					: await deleteTableTag({ table, tag: target.name });
+			if (res.ok) {
+				deleteOpen = false;
+				deleting = null;
+				onchange();
+				void kept.refresh();
+			} else deleteError = refusal(res.status, res.detail);
+		} finally {
+			refBusy = false;
+		}
+	}
 
 	async function refDo(fn: () => Promise<CatalogResult<unknown>>): Promise<void> {
 		if (refBusy) return;
@@ -55,238 +95,141 @@
 		try {
 			const res = await fn();
 			if (res.ok) onchange();
-			else if (res.status === 401) refError = 'Sign in to manage tags & branches.';
-			else if (res.status === 403) refError = 'Denied: managing refs needs writer/owner access.';
-			else refError = res.detail;
+			else refError = refusal(res.status, res.detail);
 			// A refused restore (already restored, or past its deadline) changes what is kept too.
 			if (res.ok || res.status === 404 || res.status === 409) void kept.refresh();
 		} finally {
 			refBusy = false;
-			refConfirm = null;
 		}
-	}
-
-	async function runMoveTag(): Promise<void> {
-		if (!movingTag || !moveTo) return;
-		const name = movingTag;
-		await refDo(() => moveTableTag({ table, tag: name, version: Number(moveTo) }));
-		movingTag = null;
-		moveTo = '';
-	}
-
-	async function runCreateBranch(): Promise<void> {
-		const name = newBranch.trim();
-		if (!name) return;
-		await refDo(() =>
-			createTableBranch({ table, name, fromVersion: newBranchFrom ? Number(newBranchFrom) : null }),
-		);
-		newBranch = '';
-		newBranchFrom = '';
 	}
 </script>
 
-<h3>Branches</h3>
-<div class="refs">
-	<span class="chip mono">main</span>
-	{#each branches as [name, b] (name)}
-		<span class="chip branch mono"
-			>{name}<span class="mut"> · {fmtBytes(b.manifestSize)}</span>
-			{#if refConfirm?.kind === 'branch' && refConfirm.name === name}
-				<Button
-					variant="destructive"
-					size="xs"
-					aria-label="confirm delete branch {name}"
-					disabled={refBusy}
-					onclick={() => refDo(() => deleteTableBranch({ table, name }))}>delete?</Button
-				>
-				<Button
-					variant="ghost"
-					size="icon-xs"
-					aria-label="cancel"
-					onclick={() => (refConfirm = null)}>×</Button
-				>
-			{:else}
-				<Button
-					variant="ghost"
-					size="icon-xs"
-					title="delete branch"
-					aria-label="delete branch {name}"
-					disabled={refBusy}
-					onclick={() => (refConfirm = { kind: 'branch', name })}>×</Button
-				>
-			{/if}
-		</span>
-	{/each}
-</div>
-{#if deleted.length > 0}
-	<ul class="deleted" aria-label="Deleted branches">
-		{#each deleted as kept (kept.name)}
-			<li>
-				<span class="mono">{kept.name}</span>
-				<span class="mut">deleted, kept until {formatZoned(kept.expires_at)}</span>
-				<Button
-					variant="ghost"
-					size="xs"
-					aria-label="restore branch {kept.name}"
-					disabled={refBusy}
-					onclick={() => refDo(() => restoreTableBranch({ table, name: kept.name }))}
-					>restore</Button
-				>
-			</li>
-		{/each}
-	</ul>
-{/if}
-<form
-	class="row"
-	onsubmit={(e) => {
-		e.preventDefault();
-		runCreateBranch();
-	}}
->
-	<Input
-		class="h-7 w-44 font-mono text-xs"
-		bind:value={newBranch}
-		placeholder="new branch"
-		aria-label="New branch name"
-	/>
-	<Select
-		bind:value={newBranchFrom}
-		ariaLabel="Branch from version"
-		placeholder="from version (latest)"
-		options={versionOptions}
-	/>
-	<Button size="sm" type="submit" disabled={refBusy || !newBranch.trim()}>Create branch</Button>
-</form>
-
-<h3>Tags</h3>
-<div class="refs">
-	{#if tags.length === 0}
-		<span class="mut">No tags: a tag pins one version of the table by a name you choose.</span>
-	{:else}
-		{#each tags as [name, t] (name)}
-			{#if movingTag === name}
-				<span class="chip tag mono">
-					{name} →
-					<span class="movesel">
-						<Select
-							bind:value={moveTo}
-							ariaLabel="move {name} to version"
-							placeholder="version"
-							options={versionOptions}
-						/>
-					</span>
-					<Button variant="ghost" size="xs" disabled={refBusy || !moveTo} onclick={runMoveTag}
-						>save</Button
-					>
+<div class="mt-6 flex flex-col gap-6">
+	<section aria-labelledby="branches-heading" class="flex flex-col gap-2">
+		<div class="flex items-center justify-between gap-2">
+			<h3
+				id="branches-heading"
+				class="text-muted-foreground text-[0.6875rem] tracking-[0.07em] uppercase"
+			>
+				Branches
+			</h3>
+			<Button variant="outline" size="sm" onclick={() => openDialog({ kind: 'branch' })}>
+				<GitBranchPlus aria-hidden="true" /> Create branch
+			</Button>
+		</div>
+		<ul class="flex flex-wrap items-center gap-2" aria-label="Branches">
+			<li><Badge variant="secondary" class="font-mono normal-case">main</Badge></li>
+			{#each branches as [name, b] (name)}
+				<li class="bg-muted inline-flex items-center gap-1.5 py-0.5 pr-0.5 pl-2 text-[0.8125rem]">
+					<span class="font-mono">{name}</span>
+					<span class="text-muted-foreground">{formatBytes(b.manifestSize)}</span>
 					<Button
 						variant="ghost"
 						size="icon-xs"
-						aria-label="cancel move"
-						onclick={() => (movingTag = null)}>×</Button
-					>
-				</span>
-			{:else}
-				<span class="chip tag mono"
-					>{name} → v{t.version}{#if t.branch}&nbsp;on {t.branch}{/if}
-					<Button
-						variant="ghost"
-						size="icon-xs"
-						title="move tag"
-						aria-label="move tag {name}"
+						aria-label="Delete branch {name}"
 						disabled={refBusy}
-						onclick={() => {
-							movingTag = name;
-							moveTo = '';
-						}}>↪</Button
+						onclick={() => askDelete('branch', name)}><Trash2 aria-hidden="true" /></Button
 					>
-					{#if refConfirm?.kind === 'tag' && refConfirm.name === name}
+				</li>
+			{/each}
+		</ul>
+		{#if deleted.length > 0}
+			<ul class="flex flex-col gap-1 text-[0.8125rem]" aria-label="Deleted branches">
+				{#each deleted as kept (kept.name)}
+					<li class="flex items-center gap-2">
+						<span class="font-mono">{kept.name}</span>
+						<span class="text-muted-foreground"
+							>deleted, kept until {formatZoned(kept.expires_at)}</span
+						>
 						<Button
-							variant="destructive"
+							variant="ghost"
 							size="xs"
-							aria-label="confirm delete tag {name}"
+							aria-label="Restore branch {kept.name}"
 							disabled={refBusy}
-							onclick={() => refDo(() => deleteTableTag({ table, tag: name }))}>delete?</Button
+							onclick={() => refDo(() => restoreTableBranch({ table, name: kept.name }))}
+							><Undo2 aria-hidden="true" /> Restore</Button
+						>
+					</li>
+				{/each}
+			</ul>
+		{/if}
+	</section>
+
+	<section aria-labelledby="tags-heading" class="flex flex-col gap-2">
+		<div class="flex items-center justify-between gap-2">
+			<h3
+				id="tags-heading"
+				class="text-muted-foreground text-[0.6875rem] tracking-[0.07em] uppercase"
+			>
+				Tags
+			</h3>
+			<Button
+				variant="outline"
+				size="sm"
+				disabled={versionOptions.length === 0}
+				onclick={() => openDialog({ kind: 'tag' })}><Tag aria-hidden="true" /> Create tag</Button
+			>
+		</div>
+		{#if tags.length === 0}
+			<Empty.Root size="sm" align="start">
+				<Empty.Description
+					>No tags: a tag names one version of the table, so it can be read by that name.</Empty.Description
+				>
+			</Empty.Root>
+		{:else}
+			<ul class="flex flex-wrap items-center gap-2" aria-label="Tags">
+				{#each tags as [name, t] (name)}
+					<li class="bg-muted inline-flex items-center gap-1.5 py-0.5 pr-0.5 pl-2 text-[0.8125rem]">
+						<span class="font-mono">{name}</span>
+						<span class="text-muted-foreground"
+							>names v{t.version}{#if t.branch}&nbsp;on {t.branch}{/if}</span
 						>
 						<Button
 							variant="ghost"
 							size="icon-xs"
-							aria-label="cancel"
-							onclick={() => (refConfirm = null)}>×</Button
+							aria-label="Move tag {name}"
+							disabled={refBusy || versionOptions.length === 0}
+							onclick={() => openDialog({ kind: 'move', tag: name })}
+							><MoveRight aria-hidden="true" /></Button
 						>
-					{:else}
 						<Button
 							variant="ghost"
 							size="icon-xs"
-							title="delete tag"
-							aria-label="delete tag {name}"
+							aria-label="Delete tag {name}"
 							disabled={refBusy}
-							onclick={() => (refConfirm = { kind: 'tag', name })}>×</Button
+							onclick={() => askDelete('tag', name)}><Trash2 aria-hidden="true" /></Button
 						>
-					{/if}
-				</span>
-			{/if}
-		{/each}
+					</li>
+				{/each}
+			</ul>
+		{/if}
+	</section>
+
+	{#if refError}
+		<Alert.Root live="assertive" variant="destructive" size="sm"
+			><Alert.Title>{refError}</Alert.Title></Alert.Root
+		>
 	{/if}
 </div>
-{#if refError}<p class="error">{refError}</p>{/if}
 
-<style>
-	h3 {
-		font-size: 11px;
-		font-weight: 600;
-		margin: 16px 0 6px;
-		text-transform: uppercase;
-		letter-spacing: 0.04em;
-	}
-	.deleted {
-		list-style: none;
-		margin: 0 0 8px;
-		padding: 0;
-		font-size: 12px;
-	}
-	.deleted li {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-	}
-	.mut {
-		color: var(--muted-foreground);
-		font-size: 12px;
-		margin: 0 0 8px;
-	}
-	.refs {
-		align-items: center;
-		display: flex;
-		flex-wrap: wrap;
-		gap: 6px;
-		margin-bottom: 8px;
-	}
-	.row {
-		align-items: center;
-		display: flex;
-		flex-wrap: wrap;
-		gap: 8px;
-		margin-top: 8px;
-	}
-	.chip {
-		align-items: center;
-		background: var(--muted);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		display: inline-flex;
-		font-size: 12px;
-		gap: 4px;
-		padding: 1px 4px 1px 8px;
-	}
-	.movesel {
-		display: inline-flex;
-	}
-	.error {
-		color: var(--destructive);
-		font-size: 12px;
-		margin-top: 8px;
-	}
-	.mono {
-		font-family: var(--font-mono, ui-monospace, monospace);
-	}
-</style>
+<RefDialog bind:open={dialogOpen} mode={dialogMode} {table} {versionOptions} {onchange} />
+
+<ConfirmByName
+	bind:open={deleteOpen}
+	title={deleting?.kind === 'branch'
+		? `Delete branch ${deleting.name}`
+		: `Delete tag ${deleting?.name ?? ''}`}
+	name={deleting?.name ?? ''}
+	actionLabel={deleting?.kind === 'branch' ? 'Delete branch' : 'Delete tag'}
+	busy={refBusy}
+	error={deleteError}
+	onconfirm={runDelete}
+>
+	{#if deleting?.kind === 'branch'}
+		The branch and its commits leave the table. Where the table’s warehouse keeps deleted branches,
+		it can be restored from the list under the branches until its time runs out.
+	{:else}
+		The tag stops naming its version. The version itself stays, unless nothing else keeps it from a
+		cleanup.
+	{/if}
+</ConfirmByName>

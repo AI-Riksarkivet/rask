@@ -25,7 +25,7 @@
 		>
 			<TriangleAlert class="size-6" />
 		</div>
-		<h1 class="text-2xl font-semibold">{heading}</h1>
+		<h1 class="text-2xl">{heading}</h1>
 		<p class="text-muted-foreground text-sm">{message}</p>
 		<p class="text-muted-foreground font-mono text-xs tabular-nums">HTTP {status}</p>
 		<a href={home} class="text-primary text-sm hover:underline">← Back to home</a>

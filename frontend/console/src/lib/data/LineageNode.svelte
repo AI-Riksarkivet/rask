@@ -50,7 +50,7 @@
 	<Database class="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
 	<div class="min-w-0 leading-tight">
 		<span class="sr-only">{path}</span>
-		<div class="truncate text-sm font-medium" title={path} aria-hidden="true">{leaf}</div>
+		<div class="truncate text-sm" title={path} aria-hidden="true">{leaf}</div>
 		{#if parent}
 			<div class="text-muted-foreground truncate text-xs" aria-hidden="true">{parent}</div>
 		{/if}

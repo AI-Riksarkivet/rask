@@ -20,7 +20,9 @@
 	import { Button } from '@riksarkivet/ui/button';
 	import { Dialog } from '@riksarkivet/ui/dialog';
 	import { Input } from '@riksarkivet/ui/input';
-	import { toast } from 'svelte-sonner';
+	import * as Alert from '@riksarkivet/ui/alert';
+	import * as Field from '@riksarkivet/ui/field';
+	import { toast } from '@riksarkivet/ui/toast';
 	import { createWarehouse } from '#lib/data/remote/warehouses.api.ts';
 	import { createProject } from '#lib/remote/warehouses.api.ts';
 	// The grant goes through the SAME remote command the FGA workbench writes with — one write door,
@@ -51,7 +53,7 @@
 	const admin = $derived(adminEdit ?? defaultAdmin);
 	let busy = $state(false);
 	let error = $state<string | null>(null);
-	const FIELD = 'font-mono text-xs';
+	const FIELD = 'font-mono';
 	const createHint = $derived(
 		missingFieldsHint('Creating a project', [
 			['a project name', name],
@@ -78,7 +80,7 @@
 
 	function failText(what: string, { status, detail, timedOut }: ApiFailure): string {
 		if (status === 401) return `Sign in — ${what} is a per-user action.`;
-		if (status === 403) return `Denied: ${what} needs the estate/project-admin rung.`;
+		if (status === 403) return `Denied: ${what} needs project-admin or estate-admin access.`;
 		if (status === 409) return `Conflict: ${what} — the id already exists.`;
 		if (status === 0) {
 			// Status 0 conflates two different failures (an unreachable catalog is status 0 by the §1.0
@@ -158,42 +160,48 @@
 			Registers the project, makes you its admin, and provisions its first warehouse under it.
 		</Dialog.Description>
 		<form
-			class="form"
+			class="flex flex-col gap-3"
 			onsubmit={(e) => {
 				e.preventDefault();
 				create();
 			}}
 		>
-			<label
-				>project name
-				<Input class={FIELD} bind:value={name} placeholder="acme" aria-label="Project name" />
-			</label>
-			<div class="pair">
-				<label
-					>first warehouse id
-					<Input class={FIELD} bind:value={whId} placeholder="acme-wh" aria-label="Warehouse id" />
-				</label>
-				<label
-					>bucket (defaults to id)
+			<Field.Root label="Project name">
+				{#snippet children(control)}
+					<Input {...control} class={FIELD} bind:value={name} placeholder="acme" />
+				{/snippet}
+			</Field.Root>
+			<Field.Group>
+				<Field.Root label="Warehouse id" description="The project's first warehouse.">
+					{#snippet children(control)}
+						<Input {...control} class={FIELD} bind:value={whId} placeholder="acme-wh" />
+					{/snippet}
+				</Field.Root>
+				<Field.Root label="Warehouse bucket" description="Defaults to the id.">
+					{#snippet children(control)}
+						<Input {...control} class={FIELD} bind:value={whBucket} />
+					{/snippet}
+				</Field.Root>
+			</Field.Group>
+			<Field.Root
+				label="Initial admin"
+				description="A principal key. Leave it empty to be the only admin."
+			>
+				{#snippet children(control)}
 					<Input
+						{...control}
 						class={FIELD}
-						bind:value={whBucket}
-						placeholder="—"
-						aria-label="Warehouse bucket"
+						bind:value={() => admin, (next) => (adminEdit = next ?? '')}
+						placeholder="user:alice"
 					/>
-				</label>
-			</div>
-			<label
-				>initial admin (FGA subject)
-				<Input
-					class={FIELD}
-					bind:value={() => admin, (next) => (adminEdit = next ?? '')}
-					placeholder="user:alice"
-					aria-label="Initial admin"
-				/>
-			</label>
-			{#if error}<p class="error">{error}</p>{/if}
-			<div class="actions">
+				{/snippet}
+			</Field.Root>
+			{#if error}
+				<Alert.Root live="assertive" variant="destructive" size="sm" class="text-[0.8125rem]"
+					><Alert.Title>{error}</Alert.Title></Alert.Root
+				>
+			{/if}
+			<div class="mt-1 flex justify-end gap-2">
 				<Button variant="ghost" disabled={busy} onclick={close}>Cancel</Button>
 				<Button
 					type="submit"
@@ -203,42 +211,9 @@
 					{busy ? '…' : 'Create project'}
 				</Button>
 			</div>
-			{#if createHint}<p class="hint" id="project-create-hint">{createHint}</p>{/if}
+			{#if createHint}<p class="text-muted-foreground text-right text-xs" id="project-create-hint">
+					{createHint}
+				</p>{/if}
 		</form>
 	</Dialog.Content>
 </Dialog.Root>
-
-<style>
-	.form {
-		display: flex;
-		flex-direction: column;
-		gap: 10px;
-		font-size: 12px;
-		color: var(--muted-foreground);
-	}
-	label {
-		display: flex;
-		flex-direction: column;
-		gap: 3px;
-		flex: 1;
-	}
-	.pair {
-		display: flex;
-		gap: 10px;
-	}
-	.error {
-		color: var(--destructive);
-		margin: 0;
-	}
-	.hint {
-		color: var(--muted-foreground);
-		margin: 0;
-		text-align: right;
-	}
-	.actions {
-		display: flex;
-		justify-content: flex-end;
-		gap: 8px;
-		margin-top: 4px;
-	}
-</style>

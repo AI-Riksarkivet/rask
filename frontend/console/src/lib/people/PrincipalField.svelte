@@ -185,13 +185,13 @@
 		</Combobox.Root>
 	{:else}
 		<Input
-			class="font-mono text-xs"
+			class="font-mono text-[0.8125rem]"
 			placeholder="principal key, like dex~08a8684b…"
 			aria-label={label}
 			bind:value
 		/>
 	{/if}
 	{#if note}
-		<span class="text-muted-foreground text-[11px]">{note}</span>
+		<span class="text-muted-foreground text-[0.8125rem]">{note}</span>
 	{/if}
 </span>

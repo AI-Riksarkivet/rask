@@ -12,6 +12,7 @@
 	// state; what the graph holds and which node is selected are the view's.
 	import { type Edge, MarkerType } from '@xyflow/svelte';
 	import { Badge } from '@riksarkivet/ui/badge';
+	import * as Empty from '@riksarkivet/ui/empty';
 	import { GraphCanvas } from '#lib/flow/index.ts';
 	import { type BuiltGraph, layout } from './graph';
 
@@ -156,11 +157,11 @@
 	}}
 >
 	{#if total === 0}
-		<div
-			class="flex h-full items-center justify-center p-6 text-center text-sm text-muted-foreground"
-		>
-			Ask a question above to put the live graph on the canvas.
-		</div>
+		<Empty.Root class="h-full">
+			<Empty.Description
+				>Ask a question above to put the live graph on the canvas.</Empty.Description
+			>
+		</Empty.Root>
 	{:else}
 		<GraphCanvas
 			bind:nodes
@@ -178,7 +179,7 @@
 		/>
 	{/if}
 	{#if litHops !== null}
-		<Badge variant="secondary" class="absolute right-2 top-2 font-mono text-[10px]">
+		<Badge variant="secondary" class="absolute top-2 right-2 font-mono">
 			{litHops} hop{litHops === 1 ? '' : 's'} lit
 		</Badge>
 	{/if}
@@ -188,7 +189,7 @@
 	     overlap there. -->
 	{#if total > 0}
 		<div
-			class="pointer-events-none absolute bottom-2 right-2 rounded bg-background/80 px-2 py-0.5 text-[10px] text-muted-foreground"
+			class="pointer-events-none absolute bottom-2 right-2 rounded bg-background/80 px-2 py-0.5 text-[0.6875rem] text-muted-foreground"
 			data-slot="canvas-legend"
 		>
 			<span class="text-primary">━</span> derivation path ·

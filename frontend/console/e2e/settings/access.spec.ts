@@ -82,7 +82,7 @@ const pressView = async (page: import('@playwright/test').Page, label: string) =
 const ask = async (
 	page: import('@playwright/test').Page,
 	shape: 'What can…' | 'Who can…' | 'Why…',
-	fields: Partial<Record<'Subject' | 'Relation' | 'Object' | 'Object type', string>>,
+	fields: Partial<Record<'Subject' | 'Permission' | 'Object' | 'Object type', string>>,
 ) => {
 	await page.getByRole('button', { name: shape }).click();
 	for (const [label, value] of Object.entries(fields)) {
@@ -143,7 +143,7 @@ test('"why" runs Check + Expand and lights the derivation hop by hop', async ({ 
 	);
 	await ask(page, 'Why…', {
 		Subject: 'user:alice',
-		Relation: 'can_read_data',
+		Permission: 'can_read_data',
 		Object: 'table:db1$t',
 	});
 
@@ -171,7 +171,7 @@ test('"why" runs Check + Expand and lights the derivation hop by hop', async ({ 
 
 test('"who can" answers from ListUsers, usersets included', async ({ page }) => {
 	await open(page);
-	await ask(page, 'Who can…', { Relation: 'reader', Object: 'table:db1$t' });
+	await ask(page, 'Who can…', { Permission: 'reader', Object: 'table:db1$t' });
 
 	await expect(page.getByText('3 subject(s) hold reader')).toBeVisible();
 	// The userset arm — `role:validators#assignee` — is the one the old wrapper discarded outright.
@@ -188,7 +188,7 @@ test('"what can" answers from ListObjects', async ({ page }) => {
 	await open(page);
 	await ask(page, 'What can…', {
 		Subject: 'user:alice',
-		Relation: 'can_read_data',
+		Permission: 'can_read_data',
 		'Object type': 'table',
 	});
 
@@ -202,7 +202,7 @@ test('"what can" answers from ListObjects', async ({ page }) => {
 
 test('the facet rail filters what is already rendered — no refetch', async ({ page }) => {
 	await open(page);
-	await ask(page, 'Who can…', { Relation: 'reader', Object: 'table:db1$t' });
+	await ask(page, 'Who can…', { Permission: 'reader', Object: 'table:db1$t' });
 	await expect(page.getByText('3 subject(s) hold reader')).toBeVisible();
 
 	const before = (await accessState(page)).listUsersBodies.length;
@@ -226,7 +226,7 @@ test('query, seed and facets live in the URL, so the view is a link', async ({ p
 	await open(page);
 	await ask(page, 'Why…', {
 		Subject: 'user:alice',
-		Relation: 'can_read_data',
+		Permission: 'can_read_data',
 		Object: 'table:db1$t',
 	});
 	await expect(page.getByText('ALLOWED')).toBeVisible();
@@ -267,7 +267,7 @@ for (const refused of [false, true]) {
 			await open(page);
 			await ask(page, 'Why…', {
 				Subject: 'user:alice',
-				Relation: 'can_read_data',
+				Permission: 'can_read_data',
 				Object: 'table:db1$t',
 			});
 			await expect(page.getByText('ALLOWED')).toBeVisible();
@@ -318,13 +318,13 @@ test('a verdict exports as committable .fga.yaml', async ({ page, context }) => 
 	await open(page);
 	await ask(page, 'Why…', {
 		Subject: 'user:alice',
-		Relation: 'can_read_data',
+		Permission: 'can_read_data',
 		Object: 'table:db1$t',
 	});
 	await expect(page.getByText('ALLOWED')).toBeVisible();
 
 	await expect(page.getByText('Commit as a test')).toBeVisible();
-	const exported = page.locator('pre').filter({ hasText: 'tests:' }).first();
+	const exported = page.getByRole('region', { name: 'The verdict as an .fga.yaml test' });
 	// The tuples it rests on are those of the object's own hop, which the question opened on the canvas.
 	await expect(exported).toContainText('relation: parent');
 	const yaml = await exported.innerText();
@@ -357,14 +357,14 @@ test('the Grant dialog simulates before it writes, and says when a grant is a no
 	await open(page);
 	await ask(page, 'Why…', {
 		Subject: 'user:alice',
-		Relation: 'can_read_data',
+		Permission: 'can_read_data',
 		Object: 'table:db1$t',
 	});
 	await expect(page.getByText('ALLOWED')).toBeVisible();
 
 	await page.getByRole('button', { name: 'Grant' }).click();
-	await page.getByLabel('Grant subject').fill('user:carol');
-	await page.getByLabel('Grant relation').click();
+	await page.getByLabel('Grant to').fill('user:carol');
+	await page.getByLabel('Permission to grant').click();
 	await page.getByRole('option', { name: 'reader', exact: true }).click();
 	await page.getByRole('button', { name: 'Simulate' }).click();
 
@@ -393,7 +393,7 @@ test('the grant dialog offers time-boxing, driven by the model', async ({ page }
 	await open(page);
 	await ask(page, 'Why…', {
 		Subject: 'user:alice',
-		Relation: 'can_read_data',
+		Permission: 'can_read_data',
 		Object: 'table:db1$t',
 	});
 	await expect(page.getByText('ALLOWED')).toBeVisible();
@@ -433,14 +433,14 @@ test('a time-boxed grant sends its condition to the store, and says its window w
 	await open(page);
 	await ask(page, 'Why…', {
 		Subject: 'user:alice',
-		Relation: 'can_read_data',
+		Permission: 'can_read_data',
 		Object: 'table:db1$t',
 	});
 	await expect(page.getByText('ALLOWED')).toBeVisible();
 	await page.getByRole('button', { name: 'Grant' }).click();
 
-	await page.getByLabel('Grant subject').fill('user:contractor');
-	await page.getByLabel('Grant relation').click();
+	await page.getByLabel('Grant to').fill('user:contractor');
+	await page.getByLabel('Permission to grant').click();
 	await page.getByRole('option', { name: 'reader', exact: true }).click();
 	await page.getByLabel('Time-box this grant').check();
 	// A time-boxed grant without its duration is refused by the catalog; the dialog does not send it,
@@ -448,7 +448,7 @@ test('a time-boxed grant sends its condition to the store, and says its window w
 	const write = page.getByRole('button', { name: 'Write tuple' });
 	await expect(write).toBeDisabled();
 	await expect(page.getByRole('button', { name: 'Simulate' })).toBeDisabled();
-	await page.getByLabel('Grant subject').press('Enter');
+	await page.getByLabel('Grant to').press('Enter');
 	await page.getByRole('button', { name: '4h', exact: true }).click();
 	expect((await accessState(page)).written).toHaveLength(0);
 	await write.click();
@@ -482,7 +482,7 @@ test('a time-boxed grant sends its condition to the store, and says its window w
 
 test('a conditional grant is visually distinct on the canvas', async ({ page }) => {
 	await open(page);
-	await ask(page, 'Who can…', { Relation: 'reader', Object: 'table:db1$t' });
+	await ask(page, 'Who can…', { Permission: 'reader', Object: 'table:db1$t' });
 	// The store answers with one CONDITIONAL tuple, so the canvas must not draw it as permanent.
 	await expect(page.locator('[data-slot="access-node"]').first()).toBeVisible();
 	const edges = page.locator('.svelte-flow__edge path.svelte-flow__edge-path');
@@ -552,7 +552,7 @@ test('the model view is URL-addressable and survives a reload', async ({ page })
 
 test('a run is remembered, re-runnable, and survives a reload', async ({ page }) => {
 	await open(page);
-	await ask(page, 'Who can…', { Relation: 'reader', Object: 'table:db1$t' });
+	await ask(page, 'Who can…', { Permission: 'reader', Object: 'table:db1$t' });
 	await expect(page.getByText(/subject\(s\) hold reader/)).toBeVisible();
 
 	await expect(page.getByText(/^Recent queries/)).toBeVisible();
@@ -571,7 +571,7 @@ test('a run is remembered, re-runnable, and survives a reload', async ({ page })
 
 test('history de-duplicates and re-runs in one click', async ({ page }) => {
 	await open(page);
-	await ask(page, 'Who can…', { Relation: 'reader', Object: 'table:db1$t' });
+	await ask(page, 'Who can…', { Permission: 'reader', Object: 'table:db1$t' });
 	await expect(page.getByText(/subject\(s\) hold reader/)).toBeVisible();
 	// The SAME question again: one entry that got more recent, not two entries.
 	await page.getByRole('button', { name: 'Run' }).click();
@@ -586,7 +586,7 @@ test('history de-duplicates and re-runs in one click', async ({ page }) => {
 
 test('history stores nothing the URL does not already carry', async ({ page }) => {
 	await open(page);
-	await ask(page, 'Who can…', { Relation: 'reader', Object: 'table:db1$t' });
+	await ask(page, 'Who can…', { Permission: 'reader', Object: 'table:db1$t' });
 	await expect(page.getByText(/subject\(s\) hold reader/)).toBeVisible();
 
 	// This is an estate-admin surface and localStorage is readable by any script on the origin, so the

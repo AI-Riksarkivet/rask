@@ -26,7 +26,7 @@
 	} = $props();
 
 	/** A number field: a fixed width, dense. */
-	const NUMBER = 'h-7 w-32 font-mono text-xs';
+	const NUMBER = 'h-7 w-32 font-mono text-[0.8125rem]';
 	const LABEL = 'flex flex-col gap-1';
 </script>
 

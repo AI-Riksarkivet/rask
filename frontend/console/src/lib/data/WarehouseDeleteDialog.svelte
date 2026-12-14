@@ -1,5 +1,7 @@
 <script lang="ts">
 	import { heldChildren, refusedAsProtected } from '#lib/api/client.ts';
+	import * as Alert from '@riksarkivet/ui/alert';
+	import * as Field from '@riksarkivet/ui/field';
 	// The warehouse DESTROY door's confirmation (`DELETE /management/v1/warehouses/{id}`), and the shape of it is
 	// the point: the catalog's three opt-ins never share a default, so neither does this dialog.
 	//
@@ -21,7 +23,7 @@
 	import { Checkbox } from '@riksarkivet/ui/checkbox';
 	import { Input } from '@riksarkivet/ui/input';
 	import { onDestroy } from 'svelte';
-	import { toast } from 'svelte-sonner';
+	import { toast } from '@riksarkivet/ui/toast';
 	import type { Warehouse } from './catalog';
 	import { deleteWarehouse } from './remote/warehouses.api';
 
@@ -98,7 +100,7 @@
 					r.namespaces_dropped.length
 						? `dropped ${plural(r.namespaces_dropped.length, 'namespace')} (${r.namespaces_dropped.join(', ')})`
 						: 'no namespaces dropped',
-					`revoked ${plural(r.tuples_revoked, 'tuple')}`,
+					`revoked ${plural(r.tuples_revoked, 'grant')}`,
 					r.bucket_purged
 						? `purged bucket ${r.bucket} — ${plural(r.objects_purged, 'object')} destroyed`
 						: `bucket ${r.bucket} kept`,
@@ -122,6 +124,9 @@
 			busy = false;
 		}
 	}
+
+	const OPTION = 'border-border flex flex-col gap-1.5 rounded-sm border px-2.5 py-2';
+	const CHECK = 'text-foreground flex items-center gap-2';
 </script>
 
 <Dialog.Root bind:open {onOpenChange}>
@@ -129,25 +134,27 @@
 		{#if warehouse}
 			<Dialog.Title>Delete warehouse {warehouse.id}</Dialog.Title>
 			<Dialog.Description>
-				Removes the registry record and the access grants on it. The bucket
+				Removes the warehouse’s entry in the catalog and the access grants on it. The bucket
 				<code>{warehouse.bucket}</code> and everything in it survives unless you ask for the purge below.
 			</Dialog.Description>
 
-			<div class="body">
+			<div class="text-muted-foreground flex flex-col gap-3 text-sm">
 				{#if problem}
 					<!-- VERBATIM. The catalog writes these to name the fix; paraphrasing loses the fix. -->
-					<p class="problem" data-testid="delete-problem">{problem}</p>
+					<Alert.Root live="assertive" variant="destructive" size="sm" class="text-sm">
+						<Alert.Title data-testid="delete-problem">{problem}</Alert.Title>
+					</Alert.Root>
 					{#if problemStatus === 404}
-						<p class="hint">
-							The catalog answers 404 identically for a warehouse that does not exist and one you
-							may not administer — deliberately, so nobody can probe which ids exist.
+						<p class="m-0">
+							The catalog answers the same for a warehouse that does not exist and one you may not
+							administer, so nobody can probe which ids exist.
 						</p>
 					{/if}
 				{/if}
 
 				{#if bound.length > 0}
-					<section class="opt">
-						<label class="check">
+					<section class={OPTION}>
+						<label class={CHECK}>
 							<Checkbox
 								bind:checked={cascade}
 								aria-label="Drop the warehouse’s namespaces (cascade)"
@@ -156,118 +163,66 @@
 								>Also drop the {bound.length} namespace{bound.length === 1 ? '' : 's'} in this warehouse</span
 							>
 						</label>
-						<ul class="named mono" data-testid="cascade-namespaces">
+						<ul class="text-foreground m-0 pl-[18px] font-mono" data-testid="cascade-namespaces">
 							{#each bound as ns (ns)}
 								<li>{ns}</li>
 							{/each}
 						</ul>
-						<p class="hint">
-							Exactly these are dropped, one at a time. A namespace that still holds tables refuses
-							on its own rung — empty it first.
+						<p class="m-0">
+							Exactly these are dropped, one at a time. A namespace that still holds tables is
+							refused on its own: empty it first.
 						</p>
 					</section>
 				{/if}
 
 				{#if blockedByProtection}
-					<section class="opt">
-						<label class="check">
+					<section class={OPTION}>
+						<label class={CHECK}>
 							<Checkbox bind:checked={force} aria-label="Override deletion protection (force)" />
 							<span>Override deletion protection</span>
 						</label>
-						<p class="hint">
+						<p class="m-0">
 							Force turns off the <code>protected</code> flag and nothing else. It is not an authorization
-							override — the same project-admin rung is still required, checked identically with or without
-							it.
+							override: the project admin role is still required, checked the same with or without it.
 						</p>
 					</section>
 				{/if}
 
-				<section class="opt danger">
-					<p class="lead">Permanently destroy the bucket</p>
-					<p class="hint">
-						Deletes every object in <code>{warehouse.bucket}</code> and the bucket itself. This cannot
-						be undone and no other step here touches bytes. Type the bucket name to enable it.
-					</p>
-					<Input
-						class="w-64 font-mono text-xs"
-						bind:value={bucketTyped}
-						placeholder={warehouse.bucket}
-						aria-label="Type the bucket name to confirm the purge"
-						autocomplete="off"
-					/>
-					<label class="check">
+				<section class="{OPTION} border-destructive/40">
+					<p class="text-foreground m-0">Permanently destroy the bucket</p>
+					<Field.Root
+						label="Type the bucket name to confirm the purge"
+						description={`Deletes every object in ${warehouse.bucket} and the bucket itself. This cannot be undone and no other step here touches bytes.`}
+					>
+						{#snippet children(control)}
+							<Input
+								{...control}
+								class="w-64 font-mono text-sm"
+								bind:value={bucketTyped}
+								placeholder={warehouse.bucket}
+								autocomplete="off"
+							/>
+						{/snippet}
+					</Field.Root>
+					<label class={CHECK}>
 						<Checkbox
 							bind:checked={purge}
 							disabled={!canConfirmPurge}
 							aria-label="Purge the bucket permanently"
 						/>
-						<span class={{ dim: !canConfirmPurge }}>Purge {warehouse.bucket} permanently</span>
+						<span class={{ 'text-muted-foreground': !canConfirmPurge }}
+							>Purge {warehouse.bucket} permanently</span
+						>
 					</label>
 				</section>
 			</div>
 
-			<div class="actions">
+			<div class="flex justify-end gap-2">
 				<Button variant="ghost" disabled={busy} onclick={close}>Cancel</Button>
 				<Button variant="destructive" disabled={busy} onclick={submit}>
-					{busy ? '…' : purgeArmed ? 'Delete and purge bucket' : 'Delete warehouse'}
+					{busy ? 'Deleting…' : purgeArmed ? 'Delete and purge bucket' : 'Delete warehouse'}
 				</Button>
 			</div>
 		{/if}
 	</Dialog.Content>
 </Dialog.Root>
-
-<style>
-	.body {
-		display: flex;
-		flex-direction: column;
-		gap: 12px;
-		font-size: 12px;
-		color: var(--muted-foreground);
-	}
-	.problem {
-		margin: 0;
-		padding: 8px 10px;
-		border: 1px solid color-mix(in srgb, var(--destructive) 45%, var(--border));
-		border-radius: var(--radius-sm);
-		color: var(--destructive);
-	}
-	.opt {
-		display: flex;
-		flex-direction: column;
-		gap: 6px;
-		padding: 8px 10px;
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-	}
-	.opt.danger {
-		border-color: color-mix(in srgb, var(--destructive) 40%, var(--border));
-	}
-	.lead {
-		margin: 0;
-		color: var(--foreground);
-		font-weight: 600;
-	}
-	.check {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		color: var(--foreground);
-	}
-	.dim {
-		color: var(--muted-foreground);
-	}
-	.named {
-		margin: 0;
-		padding-left: 18px;
-		color: var(--foreground);
-	}
-	.hint {
-		margin: 0;
-		color: var(--muted-foreground);
-	}
-	.actions {
-		display: flex;
-		justify-content: flex-end;
-		gap: 8px;
-	}
-</style>

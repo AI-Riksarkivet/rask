@@ -9,7 +9,11 @@
 	import { AlertDialog } from '@riksarkivet/ui/alert-dialog';
 	import { Button, buttonVariants } from '@riksarkivet/ui/button';
 	import * as Collapsible from '@riksarkivet/ui/collapsible';
+	import * as Field from '@riksarkivet/ui/field';
 	import { Input } from '@riksarkivet/ui/input';
+	import * as Alert from '@riksarkivet/ui/alert';
+	import * as Empty from '@riksarkivet/ui/empty';
+	import { Spinner } from '@riksarkivet/ui/spinner';
 	import { refusalReason } from '#lib/access/levels.ts';
 	import DeclaredInGit, { DECLARED_GRANT_REASON } from '#lib/data/DeclaredInGit.svelte';
 	import { gateOf, judge } from '#lib/remote/my-permissions.svelte.ts';
@@ -105,18 +109,22 @@
 	}
 </script>
 
-<section class="flex flex-col gap-3" data-testid="project-roles">
+<section class="flex flex-col gap-3 text-[0.8125rem]" data-testid="project-roles">
 	{#if answer === undefined}
-		<p class="text-muted-foreground text-xs">Reading the roles…</p>
+		<Spinner label="Reading the roles…" showLabel />
 	{:else if !answer.ok}
-		<p class="text-muted-foreground text-xs" data-testid="roles-unread">
-			The roles of project <span class="font-mono">{project}</span> could not be listed: {refusalReason(
-				answer.status,
-				answer.detail,
-			)}.
-		</p>
+		<Alert.Root variant="warning" size="sm" data-testid="roles-unread">
+			<Alert.Title>
+				The roles of project <span class="font-mono">{project}</span> could not be listed: {refusalReason(
+					answer.status,
+					answer.detail,
+				)}.
+			</Alert.Title>
+		</Alert.Root>
 	{:else if roles.length === 0}
-		<p class="text-muted-foreground text-xs">This project has no role yet.</p>
+		<Empty.Root size="sm" align="start">
+			<Empty.Description>This project has no role yet.</Empty.Description>
+		</Empty.Root>
 	{:else}
 		<ul class="m-0 flex list-none flex-col gap-2 p-0">
 			{#each roles as role (role.id)}
@@ -125,14 +133,18 @@
 					<Collapsible.Root>
 						<div class="flex flex-wrap items-center gap-2">
 							<Collapsible.Trigger
-								class="hover:text-foreground inline-flex items-center gap-1 text-sm font-medium"
+								class="group hover:text-foreground inline-flex items-center gap-1 text-sm"
 							>
-								<ChevronRight size={12} aria-hidden="true" />
+								<ChevronRight
+									size={12}
+									class="transition-transform group-data-[state=open]:rotate-90"
+									aria-hidden="true"
+								/>
 								{role.name}
 							</Collapsible.Trigger>
 							{#if git}<DeclaredInGit reason={DECLARED_GRANT_REASON} />{/if}
 							{#if role.description}
-								<span class="text-muted-foreground text-xs">{role.description}</span>
+								<span class="text-muted-foreground">{role.description}</span>
 							{/if}
 							{#if mayManage && !git}
 								<Button
@@ -160,37 +172,36 @@
 
 	{#if createGate.state === 'allowed'}
 		<form
-			class="flex flex-wrap items-center gap-2"
+			class="flex flex-wrap items-end gap-2"
 			aria-label="Create a role"
 			onsubmit={(e) => {
 				e.preventDefault();
 				void create();
 			}}
 		>
-			<Input
-				class="w-48 text-xs"
-				placeholder="role name"
-				aria-label="Role name"
-				bind:value={name}
-			/>
-			<Input
-				class="min-w-0 flex-[1_1_220px] text-xs"
-				placeholder="what it is for (optional)"
-				aria-label="Role description"
-				bind:value={description}
-			/>
+			<Field.Root label="Role name" class="w-48">
+				{#snippet children(control)}
+					<Input {...control} class="text-[0.8125rem]" placeholder="stewards" bind:value={name} />
+				{/snippet}
+			</Field.Root>
+			<Field.Root label="What it is for (optional)" class="min-w-0 flex-[1_1_220px]">
+				{#snippet children(control)}
+					<Input {...control} class="text-[0.8125rem]" bind:value={description} />
+				{/snippet}
+			</Field.Root>
 			<Button size="sm" type="submit" disabled={busy || !name.trim()}>Create role</Button>
 		</form>
 	{/if}
 
 	{#if message}
-		<p
-			class={['text-xs', message.ok ? 'text-success' : 'text-destructive']}
-			role="status"
+		<Alert.Root
+			live={message.ok ? 'polite' : 'assertive'}
+			variant={message.ok ? 'success' : 'destructive'}
+			size="sm"
 			data-testid="roles-message"
 		>
-			{message.text}
-		</p>
+			<Alert.Title>{message.text}</Alert.Title>
+		</Alert.Root>
 	{/if}
 </section>
 

@@ -49,14 +49,14 @@ test('a table row opens the record drawer with its labels, namespace and the two
 	).click();
 	const drawer = page.getByRole('dialog');
 	await expect(drawer).toContainText('bronze › events');
-	await expect(drawer).toContainText('The registry record for this table.');
+	await expect(drawer).toContainText('This table’s entry in the catalog.');
 	await expect(drawer).toContainText('labels');
 	// jump links: the detail page, and the detail page's Access tab (?tab= deep link)
 	await expect(drawer.getByRole('link', { name: 'Open detail' })).toHaveAttribute(
 		'href',
 		'/projects/acme/tables/bronze%24events',
 	);
-	await expect(drawer.getByRole('link', { name: 'Access tab' })).toHaveAttribute(
+	await expect(drawer.getByRole('link', { name: 'Access', exact: true })).toHaveAttribute(
 		'href',
 		'/projects/acme/tables/bronze%24events?tab=access',
 	);
@@ -69,7 +69,7 @@ test('the access jump link lands on the detail page with the Access tab selected
 	await (
 		await cellUnder(page, page.getByRole('link', { name: 'events', exact: true }), 'labels')
 	).click();
-	await page.getByRole('dialog').getByRole('link', { name: 'Access tab' }).click();
+	await page.getByRole('dialog').getByRole('link', { name: 'Access', exact: true }).click();
 	await expect(page).toHaveURL(/\/projects\/acme\/tables\/bronze%24events\?tab=access$/);
 	await expect(page.getByRole('tab', { name: 'access' })).toHaveAttribute('aria-selected', 'true');
 });

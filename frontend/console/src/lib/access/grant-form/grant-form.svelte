@@ -40,6 +40,10 @@
 	import PrincipalField from '#lib/people/PrincipalField.svelte';
 	import { Select } from '@riksarkivet/ui/select';
 	import { TriangleAlert } from '@lucide/svelte';
+	import * as Alert from '@riksarkivet/ui/alert';
+
+	/** A line of advice across the form's full width. */
+	const ADVICE = 'text-muted-foreground m-0 basis-full text-[0.8125rem]';
 	import { principalKey } from '../principal.ts';
 
 	let {
@@ -139,10 +143,10 @@
 	const MANAGER_ONLY: ReadonlySet<string> = new Set(['decider', 'manage_grants', 'pass_grants']);
 	const grantNeeds = (r: string): string =>
 		kind === 'project'
-			? `Granting ${r || 'a rung'} here needs can_grant_${r || '<rung>'} on this project — held by ${projectGranter(r)}.`
+			? `Granting ${r || 'an access level'} here needs can_grant_${r || '<access level>'} on this project — held by ${projectGranter(r)}.`
 			: MANAGER_ONLY.has(r)
 				? `Granting ${r} here needs can_grant_${r} on this ${kind} — held by a grant-manager only.`
-				: `Granting ${r || 'a rung'} here needs can_grant_${r || '<rung>'} on this ${kind} — held by a grant-manager, or by someone holding ${r || 'that rung'} plus the grant option. Owning the ${kind} is not sufficient if access is centrally managed.`;
+				: `Granting ${r || 'an access level'} here needs can_grant_${r || '<access level>'} on this ${kind} — held by a grant-manager, or by someone holding ${r || 'that access level'} plus the grant option. Owning the ${kind} is not sufficient if access is centrally managed.`;
 	const revokeReason = $derived(
 		kind === 'project'
 			? 'Revoking here needs can_revoke_grant on this project — held by its security admins.'
@@ -211,16 +215,16 @@
 	}
 </script>
 
-<div data-slot="grant-form" class="form">
+<div data-slot="grant-form" class="flex flex-wrap items-center gap-1.5">
 	{#if permissions == null}
 		{#if permissionsUnread}
-			<p class="advice" data-testid="grant-form-unread">
+			<p class={ADVICE} data-testid="grant-form-unread">
 				What you may change here could not be read ({permissionsUnread}), so no grant or revoke is
 				offered.
 			</p>
 		{/if}
 	{:else if !anyAllowed}
-		<p class="advice" data-testid="grant-form-none">
+		<p class={ADVICE} data-testid="grant-form-none">
 			You cannot change access on this {kind}: granting and revoking here are for its grant
 			managers.
 		</p>
@@ -228,19 +232,20 @@
 		<PrincipalField {project} label="Grant to" bind:value={subject} />
 		<Select
 			bind:value={relation}
-			ariaLabel="Grant rung"
-			placeholder="rung…"
+			ariaLabel="Access level to grant"
+			placeholder="access level…"
 			options={entries.map((e) => ({ value: e.value, label: e.label }))}
 		/>
 		<!-- Each control renders only on a verdict that allows it (FE-025); what the reader may not use
-		     is not drawn. Form validity disables an allowed control until a subject and a rung are picked. -->
+		     is not drawn. Form validity disables an allowed control until a subject and an access level
+		     are picked. -->
 		{#if mayGrant}
 			<Button size="sm" disabled={busy || !subject.trim() || !selected} onclick={() => run(true)}>
 				{busy ? '…' : 'Grant'}
 			</Button>
 		{/if}
 		{#if declaredPick}
-			<p class="advice" data-testid="revoke-declared">
+			<p class={ADVICE} data-testid="revoke-declared">
 				Git declares this grant here, so its revoke is made in git, by its lakehouse resource.
 			</p>
 		{:else if mayRevoke}
@@ -255,53 +260,27 @@
 		{/if}
 	{/if}
 	{#if looksUnresolvable}
-		<p class="advice">
-			<TriangleAlert size={12} />
-			<span>
-				Not a principal. A signed-in person is <code class="mono"
+		<Alert.Root variant="warning" size="sm" class="basis-full">
+			<TriangleAlert aria-hidden="true" />
+			<Alert.Title>
+				Not a principal. A signed-in person is <code class="font-mono"
 					>&lt;idp-id&gt;~&lt;user id&gt;</code
 				>
 				— the identity provider that vouched for them and the id it reports, like
-				<code class="mono">dex~08a8684b…</code>, not a display name — so the catalog refuses
-				<code class="mono">{subject.trim()}</code>.
-			</span>
-		</p>
+				<code class="font-mono">dex~08a8684b…</code>, not a display name — so the catalog refuses
+				<code class="font-mono">{subject.trim()}</code>.
+			</Alert.Title>
+		</Alert.Root>
 	{/if}
 	{#if result}
-		<p class={['verdict', { ok: result.tone === 'ok', fail: result.tone === 'fail' }]}>
-			{result.text}
-		</p>
+		<Alert.Root
+			live={result.tone === 'ok' ? 'polite' : 'assertive'}
+			variant={result.tone === 'ok' ? 'success' : 'destructive'}
+			size="sm"
+			class="basis-full"
+			data-testid="grant-result"
+		>
+			<Alert.Title>{result.text}</Alert.Title>
+		</Alert.Root>
 	{/if}
 </div>
-
-<style>
-	.form {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: 6px;
-	}
-	.mono {
-		font-family: var(--font-mono, ui-monospace, monospace);
-	}
-	.advice,
-	.verdict {
-		flex-basis: 100%;
-		display: flex;
-		align-items: flex-start;
-		gap: 6px;
-		margin: 0;
-		font-size: 11px;
-		line-height: 1.5;
-		color: var(--color-muted-foreground);
-	}
-	.verdict.ok {
-		color: var(--color-success, var(--color-muted-foreground));
-	}
-	.verdict.fail {
-		color: var(--color-destructive);
-	}
-	code {
-		font-size: 10px;
-	}
-</style>

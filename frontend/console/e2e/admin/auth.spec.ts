@@ -124,9 +124,8 @@ test('signing out is an act, not a page: a link to /auth/logout ends nobody’s 
 	// Where a link in a mail, or an image on another site, would send a signed-in person.
 	await page.goto('/auth/logout');
 
-	// It is no page, so the visit signs in like any other and, naming no route, lands where `/` sends
-	// the reader: their one project.
-	await expect(page).toHaveURL(`${baseURL}/projects/acme`);
+	// It is no page, so the visit signs in like any other and, naming no route, lands on `/`: Home (#901).
+	await expect(page).toHaveURL(`${baseURL}/`);
 	expect(ended).toEqual([]);
 	// The issuer's session stands: the next page signs in from it without a login form.
 	await page.goto('/admin/events');
@@ -259,17 +258,46 @@ test('a session that cannot be renewed says so and keeps the page until the pers
 	await typed.fill('half-typed');
 
 	const ended = page.getByRole('alert').filter({ hasText: 'Your sign-in has ended' });
-	await expect(ended).toBeVisible();
+	await expect(ended.first()).toBeVisible();
+	// the modal's copy is for the keyboard: the notice is announced once, by the floating one
+	await expect(page.getByRole('dialog').getByTestId('session-ended')).toBeVisible();
+	await expect(ended).toHaveCount(1);
 	await expect(typed).toHaveValue('half-typed');
 	await expect(page).toHaveURL(/\/projects\/acme\?tab=tables$/);
 
 	// Signing in again is the person's choice; it comes back to the same page, renewed.
 	await context.clearCookies({ name: 'mock_oidc_expires_in' });
 	await context.clearCookies({ name: 'mock_oidc_refuse_refresh' });
-	await ended.getByRole('button', { name: 'Sign in again' }).click();
+	// The declare form is a modal, whose focus scope keeps Tab inside it: the notice is inside it too, so the keyboard
+	// reaches "Sign in again" from the field, and the draft stays.
+	await typed.focus();
+	const signInAgain = page.getByRole('dialog').getByRole('button', { name: 'Sign in again' });
+	for (
+		let tab = 0;
+		tab < 20 && !(await signInAgain.evaluate((el) => el === document.activeElement));
+		tab += 1
+	)
+		await page.keyboard.press('Tab');
+	await expect(signInAgain).toBeFocused();
+	await page.keyboard.press('Enter');
 	await expect(page).toHaveURL(/\/projects\/acme\?tab=tables$/);
 	await expect(page.getByRole('heading', { name: 'Tables', exact: true })).toBeVisible();
 	await expect(ended).toHaveCount(0);
+});
+
+test('a popover open when the session ends gets no copy of the notice: only a modal traps the keyboard', async ({
+	context,
+	page,
+}) => {
+	await signIn(context);
+	await issuerBehaviour(context, { expiresIn: 3, refuseRefresh: true });
+	await mockMe(page);
+	await page.goto('/projects/acme?tab=tables');
+	await page.getByRole('button', { name: 'Activity' }).click();
+	const bell = page.getByRole('dialog', { name: 'Activity' });
+	await expect(bell).toBeVisible();
+	await expect(page.getByTestId('session-ended').first()).toBeVisible();
+	await expect(bell.getByTestId('session-ended')).toHaveCount(0);
 });
 
 test('a sign-in the issuer refuses says why and offers to try again, and exchanges nothing', async ({

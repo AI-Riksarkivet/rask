@@ -4,7 +4,9 @@
 	//
 	// Split out of TableDetail.svelte (#98). Mounted under the parent's `{#key table}`, so the
 	// instance never survives a navigation — a draft typed on table A cannot land on B.
+	import * as Alert from '@riksarkivet/ui/alert';
 	import { Button } from '@riksarkivet/ui/button';
+	import * as Field from '@riksarkivet/ui/field';
 	import { Textarea } from '@riksarkivet/ui/textarea';
 	import { insertRows } from '../catalog';
 	import { parseJsonRows, rowsToArrow } from '../json-rows';
@@ -12,6 +14,7 @@
 
 	let { table, onchanged }: { table: string; onchanged: () => Promise<void> } = $props();
 
+	const EXAMPLE = '[{ "id": 1, "name": "a" }]';
 	let insertJson = $state('');
 	let insertBusy = $state(false);
 	let insertMsg = $state<{ ok: boolean; text: string } | null>(null);
@@ -68,53 +71,33 @@
 	}
 </script>
 
-<section>
-	<h2>Insert rows</h2>
-	<p class="mut">Append rows as a JSON array of objects whose keys match the schema.</p>
-	<Textarea
-		class="ins min-h-18 resize-y font-mono text-xs"
-		bind:value={insertJson}
-		placeholder={'[{ "id": 1, "name": "a" }]'}
-	/>
-	<div class="ins-row">
+<!-- Shown in the Settings panel, whose title names it, so it carries no heading of its own. -->
+<section class="mb-5">
+	<Field.Root
+		label="Rows to insert"
+		description={`A JSON array of objects whose keys match the schema, for example ${EXAMPLE}.`}
+	>
+		{#snippet children(control)}
+			<Textarea
+				{...control}
+				class="min-h-18 resize-y font-mono text-[0.8125rem]"
+				bind:value={insertJson}
+			/>
+		{/snippet}
+	</Field.Root>
+	<div class="mt-1.5 flex flex-wrap items-center gap-2.5">
 		<Button size="sm" disabled={insertBusy || !insertJson.trim()} onclick={runInsert}>
 			{insertBusy ? '…' : writeKey.pending(insertJson) ? 'Retry' : 'Insert'}
 		</Button>
-		{#if insertMsg}<span class={['ins-msg', { okmsg: insertMsg.ok, error: !insertMsg.ok }]}
-				>{insertMsg.text}</span
-			>{/if}
+		{#if insertMsg}
+			<Alert.Root
+				live={insertMsg.ok ? 'polite' : 'assertive'}
+				variant={insertMsg.ok ? 'success' : 'destructive'}
+				size="sm"
+				class="w-auto text-[0.8125rem]"
+			>
+				<Alert.Title>{insertMsg.text}</Alert.Title>
+			</Alert.Root>
+		{/if}
 	</div>
 </section>
-
-<style>
-	section {
-		margin-bottom: 22px;
-	}
-	h2 {
-		font-size: 13px;
-		text-transform: uppercase;
-		letter-spacing: 0.06em;
-		color: var(--muted-foreground);
-		margin: 0 0 8px;
-	}
-	.mut {
-		color: var(--muted-foreground);
-		font-size: 12px;
-	}
-	.ins-row {
-		display: flex;
-		align-items: center;
-		gap: 10px;
-		margin-top: 6px;
-	}
-	.ins-msg {
-		font-size: 12px;
-	}
-	.okmsg {
-		color: var(--success);
-	}
-	.error {
-		color: var(--destructive);
-		font-size: 12px;
-	}
-</style>

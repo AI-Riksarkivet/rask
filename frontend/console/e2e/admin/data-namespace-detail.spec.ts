@@ -99,18 +99,18 @@ test('renders the header, table roster, and policy chips from the mocked list + 
 }) => {
 	await page.goto('/projects/acme/namespaces/gold');
 	await expect(page.getByRole('heading', { name: 'gold', exact: true })).toBeVisible();
-	// The count comes from the registry list, grouped by the `<namespace>$` prefix. Scoped to the page's
-	// own header: the AppShell topbar and the access-graph card both contribute <header> elements too.
-	await expect(page.locator('.page > header')).toContainText('2 tables');
-	await expect(page.locator('a.row', { hasText: /^catalog$/ })).toHaveAttribute(
+	// The count comes from the registry list, grouped by the `<namespace>$` prefix.
+	await expect(page.getByTestId('namespace-count')).toHaveText('2 tables');
+	const main = page.locator('#main-content');
+	await expect(main.getByRole('link', { name: 'catalog', exact: true })).toHaveAttribute(
 		'href',
 		'/projects/acme/tables/gold%24catalog',
 	);
 	// bronze's table must NOT bleed into gold's roster.
-	await expect(page.locator('a.row', { hasText: /^events$/ })).toHaveCount(0);
+	await expect(main.getByRole('link', { name: 'events', exact: true })).toHaveCount(0);
 	// The #50 policy card renders the described policy as chips.
-	await expect(page.locator('.chip', { hasText: 'retention 14d' })).toBeVisible();
-	await expect(page.locator('.chip', { hasText: 'keep last 5' })).toBeVisible();
+	await expect(page.getByText('retention 14d', { exact: true })).toBeVisible();
+	await expect(page.getByText('keep last 5', { exact: true })).toBeVisible();
 });
 
 test('a grant posts the exact {user, relation} body to the NAMESPACE access route', async ({
@@ -118,14 +118,17 @@ test('a grant posts the exact {user, relation} body to the NAMESPACE access rout
 }) => {
 	await page.goto('/projects/acme/namespaces/gold');
 	await page.getByRole('tab', { name: 'access' }).click();
-	await expect(page.locator('table.acl')).toContainText('can_delete');
+	// The actions each principal may take are folded under their own heading: open it to read them.
+	const effective = page.getByTestId('grants-effective');
+	await effective.getByRole('button').first().click();
+	await expect(effective.getByRole('table')).toContainText('can_delete');
 	// The object belongs to no project the reader can name, so the picker is a plain field for a key.
 	await page.getByRole('textbox', { name: 'Grant to', exact: true }).fill('bob');
 	// The manage form's rung picker is the design system's Select (bits-ui) — open by aria-label, click option.
-	await page.getByLabel('Grant rung').click();
+	await page.getByLabel('Access level to grant').click();
 	await page.getByRole('option', { name: 'reader', exact: true }).click();
 	await page.getByRole('button', { name: 'Grant', exact: true }).click();
-	await expect(page.locator('.verdict.ok')).toContainText('granted to');
+	await expect(page.getByTestId('grant-result')).toContainText('granted to');
 	// Poll (don't race the ledger) — and pin the PATH so a regression that silently falls back to the
 	// table surface can't pass.
 	await expect
@@ -156,7 +159,7 @@ test('editing the policy posts the drafted bounds to the namespace policy route'
 	// The card re-renders from the server's post-write state — latest bounds, no stale chips. A longer
 	// budget than the 5s default: this render now waits on the write AND the describe it refreshes,
 	// two round trips on an origin the whole suite shares.
-	await expect(page.locator('.chip', { hasText: 'retention 30d' })).toBeVisible({
+	await expect(page.getByText('retention 30d', { exact: true })).toBeVisible({
 		timeout: 15_000,
 	});
 });
@@ -165,7 +168,7 @@ test('removing the policy deletes it and the card falls back to the global-defau
 	page,
 }) => {
 	await page.goto('/projects/acme/namespaces/gold');
-	await expect(page.locator('.chip', { hasText: 'retention 14d' })).toBeVisible();
+	await expect(page.getByText('retention 14d', { exact: true })).toBeVisible();
 	// Same single-flight refresh: after the delete the catalog answers that no policy is set
 	// (`set: false`), which is the honest "global defaults apply" state — not an error.
 	await seed(page, {
@@ -202,7 +205,7 @@ test('a 403 access review renders the denial state, never the ACL', async ({ pag
 			name: 'Who can do each action, inherited access included: not visible to you',
 		}),
 	).toBeVisible();
-	await expect(page.locator('table.acl')).toHaveCount(0);
+	await expect(page.locator('#main-content').getByRole('table')).toHaveCount(0);
 });
 
 test('a 403 policy write surfaces the owner-rung denial on the card', async ({ page }) => {
@@ -213,7 +216,7 @@ test('a 403 policy write surfaces the owner-rung denial on the card', async ({ p
 	await page.getByRole('button', { name: 'Edit', exact: true }).click();
 	await page.getByRole('button', { name: 'Save policy' }).click();
 	await expect(
-		page.getByText('Denied: policy changes need the modifier rung (can_delete).'),
+		page.getByText('Denied: policy changes need modifier access (can_delete).'),
 	).toBeVisible();
 });
 
@@ -238,7 +241,7 @@ test('a caller who may only SEE the namespace gets no policy actions, and is tol
 	await expect(page.getByRole('heading', { name: 'gold', exact: true })).toBeVisible();
 	// …and it names the missing rung rather than going silent, which would read as a broken page.
 	await expect(
-		page.getByRole('paragraph').filter({ hasText: 'Changing this policy needs the modifier rung' }),
+		page.getByRole('paragraph').filter({ hasText: 'Changing this policy needs modifier access' }),
 	).toBeVisible({ timeout: 15_000 });
 	// The policy's actions are VISIBLE and REFUSED, not absent (#143): a namespace that holds a policy
 	// offers Edit and Remove, each wrapped in GatedAction, which marks the control `aria-disabled`, not
@@ -248,7 +251,7 @@ test('a caller who may only SEE the namespace gets no policy actions, and is tol
 	await expect(gated.filter({ hasText: 'Remove' })).toHaveCount(1);
 	// The reason is each refused control's description, so a screen reader hears why on the button.
 	await expect(page.getByRole('button', { name: 'Edit', exact: true })).toHaveAccessibleDescription(
-		/^Changing this policy needs the modifier rung/,
+		/^Changing this policy needs modifier access/,
 	);
 	// …and genuinely inert: the capture-phase guard swallows the click, so the edit form must not open.
 	// Forced past the pointer-events styling to prove the guard rather than the CSS.
@@ -261,7 +264,7 @@ test('a caller who may only SEE the namespace gets no policy actions, and is tol
 		'You cannot change access on this namespace: granting and revoking here are for its grant managers.',
 	);
 	await expect(page.getByRole('button', { name: /^(Grant|Revoke)$/ })).toHaveCount(0);
-	await expect(page.getByLabel('Grant rung')).toHaveCount(0);
+	await expect(page.getByLabel('Access level to grant')).toHaveCount(0);
 });
 
 // The GRANT AXIS. Granting used to be a side-effect of `owner`, so the picker offered four data
@@ -273,7 +276,7 @@ test('the grant picker offers the grant-axis rungs, labelled for what they do', 
 }) => {
 	await page.goto('/projects/acme/namespaces/gold');
 	await page.getByRole('tab', { name: 'access' }).click();
-	await page.getByLabel('Grant rung').click();
+	await page.getByLabel('Access level to grant').click();
 
 	// The four data rungs keep their bare names — `reader` means what it says.
 	await expect(page.getByRole('option', { name: 'reader', exact: true })).toBeVisible();
@@ -312,7 +315,7 @@ test('the grant picker offers the grant-axis rungs, labelled for what they do', 
 	await page.getByRole('tab', { name: 'access' }).click();
 	// The object belongs to no project the reader can name, so the picker is a plain field for a key.
 	await page.getByRole('textbox', { name: 'Grant to', exact: true }).fill('bob');
-	await page.getByLabel('Grant rung').click();
+	await page.getByLabel('Access level to grant').click();
 	await page
 		.getByRole('option', {
 			name: 'classifier + describer — may label it and see it, reads no data',
@@ -320,7 +323,7 @@ test('the grant picker offers the grant-axis rungs, labelled for what they do', 
 		})
 		.click();
 	await page.getByRole('button', { name: 'Grant', exact: true }).click();
-	await expect(page.locator('.verdict.ok')).toContainText('classifier + describer granted to');
+	await expect(page.getByTestId('grant-result')).toContainText('classifier + describer granted to');
 	const grants = (await calls(page)).filter(
 		(c) => c.path === '/management/v1/namespace/gold/access/grant',
 	);
@@ -345,7 +348,7 @@ test('a namespace with centralized granting says so, to the owner it constrains'
 	await page.goto('/projects/acme/namespaces/gold');
 	await page.getByRole('tab', { name: 'access' }).click();
 	await expect(page.getByText(/Granting here is/)).toBeVisible({ timeout: 15_000 });
-	await expect(page.getByText(/a grant-manager on the warehouse above does that/)).toBeVisible();
+	await expect(page.getByText(/a grant manager on the warehouse above does that/)).toBeVisible();
 });
 
 test('an UNMANAGED namespace stays silent — no policy, no notice', async ({ page }) => {
@@ -436,16 +439,73 @@ test('a namespace, table or warehouse the catalog refuses is one the reader cann
 	expect(sent.filter((p) => /namespace\/gone\/(policy|access|managed-access)/.test(p))).toEqual([]);
 
 	await page.goto(`/projects/acme/tables/${encodeURIComponent('gone$t')}`);
-	await expect(page.getByTestId('table-not-visible')).toHaveText(
+	await expect(page.getByTestId('table-not-visible')).toContainText(
 		'No table gone$t that you can see: it does not exist, or you hold no grant on it.',
 	);
 	await page.goto('/projects/acme/warehouses/gone-wh');
-	await expect(page.getByTestId('warehouse-not-visible')).toHaveText(
+	await expect(page.getByTestId('warehouse-not-visible')).toContainText(
 		'No warehouse gone-wh that you can see: it does not exist, or you hold no grant on it.',
 	);
 	// A 404 reads as the 403 does, so the page never tells a missing warehouse from a hidden one.
 	await page.goto('/projects/acme/warehouses/never-wh');
-	await expect(page.getByTestId('warehouse-not-visible')).toHaveText(
+	await expect(page.getByTestId('warehouse-not-visible')).toContainText(
 		'No warehouse never-wh that you can see: it does not exist, or you hold no grant on it.',
 	);
+});
+
+test('a page of an object the reader cannot see links only to its ancestors that exist', async ({
+	page,
+}) => {
+	// The project and the warehouse are there; the namespace between them and the missing one is not.
+	await seed(page, {
+		'GET /management/v1/projects/acme': {
+			project: 'acme',
+			warehouses: [{ id: 'acme-wh', bucket: 'acme-bucket', status: 'active' }],
+			admins: [],
+		},
+		'GET /management/v1/warehouses/acme-wh': {
+			id: 'acme-wh',
+			project: 'acme',
+			bucket: 'acme-bucket',
+			root_uri: 's3://acme-bucket',
+			status: 'active',
+			created_at: '2026-07-01T00:00:00Z',
+		},
+		'POST /v1/namespace/acme-wh/describe': { properties: {} },
+		'POST /v1/namespace/acme-wh%24raw/describe': {
+			status: 404,
+			body: { detail: 'namespace not found: acme-wh$raw' },
+		},
+		'POST /v1/namespace/acme-wh%24raw%24gone/describe': {
+			status: 404,
+			body: { detail: 'namespace not found: acme-wh$raw$gone' },
+		},
+		'GET /management/v1/projects/nope': { status: 404, body: { detail: 'project not found' } },
+		'GET /management/v1/warehouses/lost-wh': {
+			status: 404,
+			body: { detail: 'warehouse not found: lost-wh' },
+		},
+	});
+	await page.goto('/projects/acme/namespaces/acme-wh%24raw%24gone');
+	const next = page.getByRole('navigation', { name: 'Where to go next' });
+	await expect(next.getByRole('link', { name: 'acme', exact: true })).toHaveAttribute(
+		'href',
+		'/projects/acme',
+	);
+	await expect(next.getByRole('link', { name: 'acme-wh', exact: true })).toHaveAttribute(
+		'href',
+		'/projects/acme/warehouses/acme-wh',
+	);
+	// The namespace between them does not exist for this reader, so it is not offered.
+	await expect(next.getByRole('link')).toHaveCount(2);
+	// Nor does the breadcrumb send the reader there: it names the level, as text, and links the two that exist.
+	const trail = page.getByRole('navigation', { name: 'Breadcrumb' });
+	await expect(trail.getByRole('link', { name: 'acme-wh', exact: true })).toBeVisible();
+	await expect(trail.getByText('raw', { exact: true })).toBeVisible();
+	await expect(trail.getByRole('link', { name: 'raw', exact: true })).toHaveCount(0);
+
+	// A warehouse whose project is not there either has nowhere to send the reader.
+	await page.goto('/projects/nope/warehouses/lost-wh');
+	await expect(page.getByTestId('warehouse-not-visible')).toBeVisible();
+	await expect(page.getByRole('navigation', { name: 'Where to go next' })).toHaveCount(0);
 });

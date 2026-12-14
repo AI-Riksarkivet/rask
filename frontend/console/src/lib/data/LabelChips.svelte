@@ -17,7 +17,7 @@
 {:else}
 	<span class="inline-flex flex-wrap gap-1" data-slot="label-chips">
 		{#each chips as chip (chip)}
-			<Badge variant="outline" class="font-mono font-normal">{chip}</Badge>
+			<Badge variant="outline" class="font-mono tracking-normal normal-case">{chip}</Badge>
 		{/each}
 	</span>
 {/if}

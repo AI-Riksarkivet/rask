@@ -113,7 +113,7 @@ test('draws what the table was written from, links each table, marks a hidden pa
 	await expect(page).toHaveURL(/\/projects\/acme\/tables\/db1%24src\?tab=lineage$/);
 });
 
-test('a refused door is stated beside what the other door answered, and a new depth is asked of the door', async ({
+test('a refused lineage read is stated beside what the other side answered, and a new depth is asked again', async ({
 	page,
 }) => {
 	await seed(page, {
@@ -132,13 +132,13 @@ test('a refused door is stated beside what the other door answered, and a new de
 	await page.goto('/projects/acme/tables/db1%24t?tab=lineage');
 
 	const lineage = page.getByTestId('table-lineage');
-	await expect(lineage.getByTestId('lineage-upstream')).toContainText(
+	await expect(lineage.getByTestId('lineage-upstream').getByRole('status')).toContainText(
 		'could not be read (HTTP 429): too many lineage reads at once',
 	);
 	await expect(lineage.getByTestId('lineage-downstream')).toHaveText('no table that you can see');
 	await expect(lineage.getByTestId('lineage-empty')).toHaveCount(0);
 
-	await lineage.getByLabel('Links to follow').click();
+	await lineage.getByLabel('Steps away').click();
 	await page.getByRole('option', { name: '3', exact: true }).click();
 	await expect(lineage.getByTestId('lineage-upstream')).toHaveText('2 tables');
 	await expect(lineage.getByTestId('lineage-incomplete')).toHaveCount(0);

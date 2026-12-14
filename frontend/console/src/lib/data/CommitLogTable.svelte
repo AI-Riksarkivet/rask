@@ -19,7 +19,9 @@
 		type SortingState,
 	} from '@riksarkivet/ui/data-table';
 	import { Subject } from '#lib/access/identity/index.ts';
-	import { fmtEpoch, opTone, type LogRow } from './history';
+	import type { BadgeVariant } from '@riksarkivet/ui/badge';
+	import { formatZoned } from '@riksarkivet/ui/utils';
+	import { opTone, type LogRow } from './history';
 
 	let {
 		rows,
@@ -51,7 +53,7 @@
 			accessorKey: 'version',
 			header: ({ column }) =>
 				renderComponent(DataTableHeaderButton, {
-					label: 'version',
+					label: 'Version',
 					sorted: column.getIsSorted(),
 					onclick: column.getToggleSortingHandler(),
 				}),
@@ -61,13 +63,13 @@
 		{
 			id: 'operation',
 			accessorFn: (r) => r.operation ?? '',
-			header: 'operation',
+			header: 'Operation',
 			cell: ({ row }) => renderSnippet(operationCell, row.original),
 			meta: { headerClass: 'w-28' },
 		},
 		{
 			id: 'change',
-			header: 'what changed',
+			header: 'What changed',
 			cell: ({ row }) => renderSnippet(changeCell, row.original),
 		},
 		{
@@ -75,14 +77,14 @@
 			// asked per row.
 			id: 'author',
 			accessorFn: (r) => r.author ?? '',
-			header: 'author',
+			header: 'Author',
 			cell: ({ row }) => renderSnippet(authorCell, row.original),
 			meta: { headerClass: 'w-40' },
 		},
 		{
 			id: 'run',
 			accessorFn: (r) => r.job ?? '',
-			header: 'job',
+			header: 'Job',
 			cell: ({ row }) => renderSnippet(jobCell, row.original),
 			meta: { headerClass: 'w-32' },
 		},
@@ -91,7 +93,7 @@
 			accessorFn: (r) => r.committed ?? 0,
 			header: ({ column }) =>
 				renderComponent(DataTableHeaderButton, {
-					label: 'when',
+					label: 'When',
 					sorted: column.getIsSorted(),
 					onclick: column.getToggleSortingHandler(),
 				}),
@@ -126,58 +128,60 @@
 		getPaginationRowModel: getPaginationRowModel(),
 	});
 
-	const TONE_CLASS: Record<string, string> = {
-		append: 'border-transparent bg-success text-success-foreground',
-		delete: 'border-transparent bg-destructive text-white',
-		rewrite: 'border-transparent bg-warning text-warning-foreground',
-		schema: 'border-primary/40 bg-primary/10 text-primary',
-		index: 'border-teal-500/40 bg-teal-500/15 text-teal-800 dark:text-teal-200',
-		restore: 'border-violet-500/40 bg-violet-500/15 text-violet-800 dark:text-violet-200',
-		unknown: 'border-border bg-muted text-muted-foreground',
+	// Each kind of operation in a tone of the design system's badge, so the log reads in every theme and mode.
+	const TONE: Record<string, BadgeVariant> = {
+		append: 'success',
+		delete: 'destructive',
+		rewrite: 'warning',
+		schema: 'default',
+		index: 'outline',
+		restore: 'outline',
+		unknown: 'secondary',
 	};
 </script>
 
 {#snippet versionCell(row: LogRow)}
-	<span class="vcell">
-		<span class="mono v">v{row.version}</span>
-		{#if row.version === currentVersion}<span class="tip" title="the table's current version"
-				>tip</span
-			>{/if}
+	<span class="inline-flex flex-wrap items-center gap-1">
+		<span class="font-mono">v{row.version}</span>
+		{#if row.version === currentVersion}<Badge variant="success">latest</Badge>{/if}
 		{#each row.refs as name (name)}
-			<span class="tagchip mono" title={`tag ${name} pins v${row.version}`}>{name}</span>
+			<Badge variant="warning" class="font-mono normal-case"
+				><span class="sr-only">tag </span>{name}</Badge
+			>
 		{/each}
 		{#if row.schemaChange}
-			<span class="schemadot" title="this commit changed the schema" aria-label="schema change"
-				>◆</span
-			>
+			<Badge variant="outline">schema</Badge>
 		{/if}
 	</span>
 {/snippet}
 
 {#snippet operationCell(row: LogRow)}
 	{#if row.operation}
-		<Badge variant="outline" class="px-1.5 text-[10px] {TONE_CLASS[opTone(row.operation)]}"
-			>{row.operation}</Badge
-		>
+		<Badge variant={TONE[opTone(row.operation)]}>{row.operation}</Badge>
 	{:else}
-		<span class="mut" title="the transaction file for this version could not be read">—</span>
+		<span class="text-muted-foreground"
+			>—<span class="sr-only"> the transaction file of this version could not be read</span></span
+		>
 	{/if}
 {/snippet}
 
 {#snippet changeCell(row: LogRow)}
 	{#if row.change.length > 0}
-		<span class="bits" title={row.change.map((b) => b.text).join(' · ')}>
+		<!-- The log stays scannable only if no cell can stretch the table: a long predicate is one unbroken string, so
+		     the cell is capped and cut, the whole text in its title and, uncut, in the commit panel below. -->
+		<span
+			class="inline-block max-w-[20ch] truncate align-bottom text-[0.8125rem]"
+			title={row.change.map((b) => b.text).join(' · ')}
+		>
 			{#each row.change as bit, i (i)}
-				{#if i > 0}<span class="sep">·</span>{/if}
-				<span class:mono={bit.mono} title={bit.mono ? bit.text : undefined}>{bit.text}</span>
+				{#if i > 0}<span class="text-muted-foreground px-0.5">·</span>{/if}
+				<span class={[bit.mono && 'font-mono']}>{bit.text}</span>
 			{/each}
 		</span>
 	{:else if row.operation === 'Restore'}
-		<span class="mut" title="the catalog does not report the restored version yet"
-			>target version not recorded</span
-		>
+		<span class="text-muted-foreground">the version restored is not recorded</span>
 	{:else}
-		<span class="mut">—</span>
+		<span class="text-muted-foreground">—</span>
 	{/if}
 {/snippet}
 
@@ -185,13 +189,13 @@
 	{#if row.author}
 		<span data-testid="commit-author"><Subject value={row.author} truncate /></span>
 	{:else}
-		<span class="mut" data-testid="commit-author">—</span>
+		<span class="text-muted-foreground" data-testid="commit-author">—</span>
 	{/if}
 {/snippet}
 
 {#snippet jobCell(row: LogRow)}
 	<span
-		class={row.job ? 'mono' : 'mut'}
+		class={row.job ? 'font-mono' : 'text-muted-foreground'}
 		title={[row.jobNamespace, row.runId ? `run ${row.runId}` : null].filter(Boolean).join(' · ') ||
 			undefined}
 		data-testid="run-job">{row.job ?? '—'}</span
@@ -200,16 +204,15 @@
 
 {#snippet whenCell(row: LogRow)}
 	{#if row.committed != null}
-		<span class="mono when">{fmtEpoch(row.committed, 'ms')}</span>
+		<span class="font-mono text-[0.8125rem] whitespace-nowrap">{formatZoned(row.committed)}</span>
 	{:else if row.naive}
 		<!-- The wire's own string, verbatim: it carries no offset, so this view will not pretend to know
 		     which zone it is in by reformatting it. -->
-		<span
-			class="mono naive when"
-			title="the catalog reports this commit time without a timezone offset">{row.naive}</span
+		<span class="font-mono text-[0.8125rem]"
+			>{row.naive}<span class="text-muted-foreground"> (no time zone given)</span></span
 		>
 	{:else}
-		<span class="mut">—</span>
+		<span class="text-muted-foreground">—</span>
 	{/if}
 {/snippet}
 
@@ -221,7 +224,7 @@
 	<Button
 		variant="ghost"
 		size="icon-xs"
-		aria-label="details for v{row.version}"
+		aria-label="Details of v{row.version}"
 		aria-expanded={selectedVersion === row.version}
 		onclick={() => onselect(row.version)}
 	>
@@ -240,67 +243,7 @@
 		rowLabel={(row) => `Show version ${row.version}`}
 	>
 		{#snippet footer()}
-			<span class="mut">{summary}</span>
+			<span class="text-muted-foreground text-[0.8125rem]">{summary}</span>
 		{/snippet}
 	</DataTable>
 </div>
-
-<style>
-	.mut {
-		color: var(--muted-foreground);
-		font-size: 12px;
-	}
-	.vcell {
-		align-items: center;
-		display: inline-flex;
-		flex-wrap: wrap;
-		gap: 4px;
-	}
-	.v {
-		font-weight: 600;
-	}
-	.tip,
-	.tagchip {
-		border: 1px solid var(--border);
-		border-radius: 999px;
-		font-size: 10px;
-		padding: 0 5px;
-	}
-	.tip {
-		background: color-mix(in oklab, var(--success) 15%, transparent);
-		border-color: color-mix(in oklab, var(--success) 45%, transparent);
-	}
-	.tagchip {
-		background: color-mix(in oklab, var(--warning) 15%, transparent);
-		border-color: color-mix(in oklab, var(--warning) 45%, transparent);
-	}
-	.schemadot {
-		color: var(--warning);
-		font-size: 10px;
-	}
-	/* The log stays scannable only if no single cell can stretch the table: a long predicate and a long
-	   index name are unbroken strings. Each is capped and ellipsised, with the full text in the cell's
-	   title (and, uncut, in the commit panel below). */
-	.bits {
-		font-size: 12px;
-		display: inline-block;
-		max-width: 20ch;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		vertical-align: bottom;
-	}
-	.sep {
-		color: var(--muted-foreground);
-		padding: 0 3px;
-	}
-	.naive {
-		border-bottom: 1px dotted var(--muted-foreground);
-	}
-	.when {
-		font-size: 11px;
-	}
-	.mono {
-		font-family: var(--font-mono, ui-monospace, monospace);
-	}
-</style>

@@ -237,7 +237,7 @@ test('the Access tab lists each grant once, at the level it is held, and a refus
 	expect(await calls(page, `/management/v1/namespace/${SUB}/access/list`)).toHaveLength(0);
 });
 
-test('each grant held is one row whose who, rung and place line up, at a desktop and a phone width', async ({
+test('each grant held is one row whose who, access level and place line up, at a desktop and a phone width', async ({
 	page,
 }) => {
 	for (const viewport of [
@@ -265,11 +265,8 @@ test('each grant held is one row whose who, rung and place line up, at a desktop
 			};
 			return [...panel.querySelectorAll('tbody tr')].flatMap((row) => {
 				const box = row.getBoundingClientRect();
-				const texts = [
-					row.children[0] ?? null,
-					row.querySelector('.rel'),
-					row.querySelector('.held'),
-				];
+				// The three cells in order: who, access level, held on.
+				const texts = [row.children[0] ?? null, row.children[1] ?? null, row.children[2] ?? null];
 				if (texts.some((t) => t === null)) return [`${row.textContent}: a cell is missing`];
 				const tops = texts.map((t) => firstLineTop(t!));
 				const cells = [...row.children].map((c) => c.getBoundingClientRect());

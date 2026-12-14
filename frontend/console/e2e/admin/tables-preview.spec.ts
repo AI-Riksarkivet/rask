@@ -35,7 +35,7 @@ const DETAIL_ROUTES: Record<string, unknown> = {
 };
 
 // Three rows: an int column, a string column, and a binary (blob) column whose cells must render
-// as the honest "<blob NNkB>" chip, never inline bytes.
+// as the honest "<blob 2 KiB>" size badge, never inline bytes.
 function arrowFixture(): Buffer {
 	const table = new Table({
 		id: vectorFromArray([1, 2, 3], new Int32()),
@@ -86,7 +86,7 @@ test('the preview tab posts a k-row query and renders the typed grid from real A
 	await page.getByRole('tab', { name: 'preview' }).click();
 	// the catalog door contract: the browser sends ONLY the row budget
 	await expect.poll(() => queryBody).toEqual({ k: 50, vector: {} });
-	const section = page.locator('section', { hasText: 'Preview' });
+	const section = page.getByRole('region', { name: 'Preview' });
 	// typed headers: column name + its Arrow type from the parsed schema
 	await expect(section.getByRole('columnheader', { name: /id/ })).toContainText('Int32');
 	await expect(section.getByRole('columnheader', { name: /name/ })).toContainText('Utf8');
@@ -98,16 +98,16 @@ test('the preview tab posts a k-row query and renders the typed grid from real A
 test('blob cells render the honest size chip, never raw bytes (goal cond 5)', async ({ page }) => {
 	await page.goto('/projects/acme/tables/db1%24t');
 	await page.getByRole('tab', { name: 'preview' }).click();
-	const section = page.locator('section', { hasText: 'Preview' });
-	// 2048 B → 2kB, 512 B → 0.5kB — the chip states the size, the bytes stay opaque
-	await expect(section.getByText('<blob 2kB>')).toBeVisible();
-	await expect(section.getByText('<blob 0.5kB>')).toBeVisible();
+	const section = page.getByRole('region', { name: 'Preview' });
+	// 2048 B → 2 KiB, 512 B → 512 B: binary units under their binary names; the bytes stay opaque
+	await expect(section.getByText('<blob 2 KiB>')).toBeVisible();
+	await expect(section.getByText('<blob 512 B>')).toBeVisible();
 });
 
 test('a changed row limit reloads with the new budget', async ({ page }) => {
 	await page.goto('/projects/acme/tables/db1%24t');
 	await page.getByRole('tab', { name: 'preview' }).click();
-	const section = page.locator('section', { hasText: 'Preview' });
+	const section = page.getByRole('region', { name: 'Preview' });
 	await expect.poll(() => queryBody).toEqual({ k: 50, vector: {} });
 	await section.getByLabel('Preview row limit').fill('5');
 	await section.getByRole('button', { name: 'Load' }).click();
@@ -145,7 +145,9 @@ test('a non-Arrow body surfaces the parse-drift error instead of lying', async (
 	);
 	await page.goto('/projects/acme/tables/db1%24t');
 	await page.getByRole('tab', { name: 'preview' }).click();
-	await expect(page.getByText(/preview response is not readable Arrow IPC/)).toBeVisible();
+	await expect(
+		page.getByRole('status').filter({ hasText: /preview response is not readable Arrow IPC/ }),
+	).toBeVisible();
 });
 
 test('?tab=preview deep-links straight onto the tab', async ({ page }) => {

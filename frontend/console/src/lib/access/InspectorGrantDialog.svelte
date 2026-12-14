@@ -5,6 +5,7 @@
 	import { Button } from '@riksarkivet/ui/button';
 	import { Checkbox } from '@riksarkivet/ui/checkbox';
 	import { Dialog } from '@riksarkivet/ui/dialog';
+	import * as Field from '@riksarkivet/ui/field';
 	import { Input } from '@riksarkivet/ui/input';
 	import { Select } from '@riksarkivet/ui/select';
 	import { namedObject } from '../access';
@@ -131,8 +132,8 @@
 	<Dialog.Content>
 		<Dialog.Title>Grant on {selected}</Dialog.Title>
 		<Dialog.Description>
-			Writes one relationship tuple to the live store. Only a directly-assignable relation is
-			accepted — a derived <span class="font-mono">can_*</span> is rejected by the catalog.
+			Writes one grant to the live store. Only a permission granted directly is accepted — a derived
+			<span class="font-mono">can_*</span> is rejected by the catalog.
 		</Dialog.Description>
 		<form
 			class="flex flex-col gap-2"
@@ -141,53 +142,52 @@
 				grant();
 			}}
 		>
-			<div class="flex flex-col gap-1">
-				<div class="flex items-center justify-between gap-2">
-					<span class="text-xs font-medium">Subject</span>
-					{#if mySub}
-						<Button
-							size="sm"
-							variant="ghost"
-							type="button"
-							class="h-6 text-[11px]"
-							onclick={() => {
-								gUser = mySub ?? '';
-							}}
-						>
-							use my identity
-						</Button>
-					{/if}
-				</div>
-				<Input
-					bind:value={gUser}
-					class="font-mono text-xs"
-					placeholder="&lt;idp-id&gt;~&lt;user id&gt;"
-					aria-label="Grant subject"
-				/>
-				<!-- The single most confusing thing about this store, stated rather than implied: a person
-				     is a PRINCIPAL, the identity provider that vouched for them and the id it reports
-				     (LH-063), not a username, and the catalog refuses a bare name no token could prove. -->
-				<p class="text-[11px] text-muted-foreground">
-					<span class="font-mono">&lt;idp-id&gt;~&lt;user id&gt;</span> — not a username. Or a
-					userset:
-					<span class="font-mono">role:&lt;id&gt;#assignee</span>.
-				</p>
-			</div>
+			<Field.Root
+				label="Grant to"
+				description="A principal, <idp-id>~<user id>, not a username. Or a userset: role:<id>#assignee."
+			>
+				{#snippet children(control)}
+					<div class="flex items-center gap-2">
+						<Input
+							{...control}
+							bind:value={gUser}
+							class="flex-1 font-mono text-[0.8125rem]"
+							placeholder="dex~08a8684b…"
+						/>
+						{#if mySub}
+							<Button
+								size="sm"
+								variant="ghost"
+								type="button"
+								onclick={() => {
+									gUser = mySub ?? '';
+								}}
+							>
+								use my identity
+							</Button>
+						{/if}
+					</div>
+				{/snippet}
+			</Field.Root>
+			<!-- The single most confusing thing about this store, stated rather than implied (the field's
+			     description): a person is a PRINCIPAL, the identity provider that vouched for them and the id
+			     it reports (LH-063), not a username, and the catalog refuses a bare name no token could prove. -->
 
-			<div class="flex flex-col gap-1">
-				<span class="text-xs font-medium">Relation</span>
+			<div class="flex flex-col gap-1.5">
 				{#if assignableRelations.length}
 					<!-- Driven by the MODEL, so an ungrantable relation is unrepresentable rather than merely
 					     discouraged. A derived `can_*` is computed and the catalog refuses to write it; a
-					     free-text box taught that rule via a 400 one round trip later. -->
+					     free-text box taught that rule via a 400 one round trip later. A Select takes no id,
+					     so its name is its own label. -->
+					<span class="text-xs" aria-hidden="true">Permission to grant</span>
 					<Select
 						bind:value={gRelation}
-						ariaLabel="Grant relation"
-						placeholder="choose a relation…"
+						ariaLabel="Permission to grant"
+						placeholder="choose a permission…"
 						options={assignableRelations.map((r) => ({ value: r, label: r }))}
 					/>
-					<p class="text-[11px] text-muted-foreground">
-						Only directly-assignable relations on
+					<p class="text-muted-foreground text-[0.8125rem]">
+						Only the permissions granted directly on
 						<span class="font-mono">{selected?.split(':')[0]}</span>. A derived
 						<span class="font-mono">can_*</span> is computed by the model and cannot be granted.
 					</p>
@@ -199,10 +199,10 @@
 			     (GET /management/v1/access/model), so an unsupported condition or a missing operand is
 			     unrepresentable here rather than a 400 one round trip later. -->
 					{#if conditionChoices.length}
-						<div class="flex flex-col gap-1 rounded-md border border-border p-2">
+						<div class="border-border flex flex-col gap-1 rounded-md border p-2">
 							<!-- A div and `for`, not a wrapping <label>: the checkbox is a <button>, a labelable
 							     element, so a wrapping label would forward the click and toggle it twice. -->
-							<div class="flex items-center gap-2 text-xs font-medium">
+							<div class="flex items-center gap-2 text-[0.8125rem]">
 								<Checkbox
 									id="{uid}-time-box"
 									checked={gCondition !== ''}
@@ -216,19 +216,18 @@
 							</div>
 
 							{#if gCondition}
-								<p class="text-[11px] text-muted-foreground">
+								<p class="text-muted-foreground text-[0.8125rem]">
 									Expires by itself — nobody has to remember to revoke it. Evaluated by
 									<span class="font-mono">{gCondition}</span> at every check.
 								</p>
 								{#each conditionParams as [name, type] (name)}
-									<div class="flex flex-col gap-1 pt-1">
-										<span class="text-[11px] font-medium">
-											{name}
-											<span class="font-normal text-muted-foreground">({type})</span>
-										</span>
-										{#if type === 'duration'}
-											<!-- Presets, because a duration is the thing an operator actually decides. A
-									     free-text box here means learning Go duration syntax from a rejection. -->
+									{#if type === 'duration'}
+										<!-- Presets, because a duration is the thing an operator actually decides. A
+										     free-text box here means learning Go duration syntax from a rejection. -->
+										<div class="flex flex-col gap-1 pt-1" role="group" aria-label={name}>
+											<span class="text-xs">
+												{name} <span class="text-muted-foreground">({type})</span>
+											</span>
 											<div class="flex flex-wrap gap-1">
 												{#each DURATION_PRESETS as preset (preset)}
 													<Button
@@ -242,34 +241,43 @@
 													</Button>
 												{/each}
 											</div>
-										{:else}
-											<Input
-												value={gParams[name] ?? ''}
-												class="font-mono text-xs"
-												placeholder={type === 'timestamp' ? 'now (leave blank)' : type}
-												aria-label="Condition parameter {name}"
-												oninput={(e) => {
-													gParams = { ...gParams, [name]: e.currentTarget.value };
-												}}
-											/>
-											{#if type === 'timestamp'}
-												<p class="text-[11px] text-muted-foreground">
-													Blank means <span class="font-mono">now</span> — the window opens when you grant.
-												</p>
-											{/if}
-										{/if}
-									</div>
+										</div>
+									{:else}
+										<Field.Root
+											label="Condition parameter {name} ({type})"
+											description={type === 'timestamp'
+												? 'Blank means now: the window opens when you grant.'
+												: undefined}
+											class="pt-1"
+										>
+											{#snippet children(control)}
+												<Input
+													{...control}
+													value={gParams[name] ?? ''}
+													class="font-mono text-[0.8125rem]"
+													placeholder={type === 'timestamp' ? 'now' : type}
+													oninput={(e) => {
+														gParams = { ...gParams, [name]: e.currentTarget.value };
+													}}
+												/>
+											{/snippet}
+										</Field.Root>
+									{/if}
 								{/each}
 							{/if}
 						</div>
 					{/if}
 				{:else}
-					<Input
-						bind:value={gRelation}
-						class="font-mono text-xs"
-						placeholder="reader"
-						aria-label="Grant relation"
-					/>
+					<Field.Root label="Permission to grant">
+						{#snippet children(control)}
+							<Input
+								{...control}
+								bind:value={gRelation}
+								class="font-mono text-[0.8125rem]"
+								placeholder="reader"
+							/>
+						{/snippet}
+					</Field.Root>
 				{/if}
 			</div>
 			<!-- Keyed by the grant it describes: any edit to the subject, the relation, the window or the

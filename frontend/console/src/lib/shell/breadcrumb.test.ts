@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { collapseCrumbs, pathCrumbs } from './breadcrumb.ts';
+import { pathCrumbs } from './breadcrumb.ts';
 
 // Every path segment of the route is a crumb, the area first.
 describe('pathCrumbs', () => {
@@ -56,30 +56,5 @@ describe('pathCrumbs', () => {
 	it('returns no crumbs for the root path', () => {
 		expect(pathCrumbs('/')).toEqual([]);
 		expect(pathCrumbs('')).toEqual([]);
-	});
-});
-
-// A deep path does not fit a narrow breadcrumb row, so the MIDDLE of the trail folds behind an
-// ellipsis menu. The invariant that matters: the current page — the last crumb — is never what
-// disappears, and nothing is lost, only moved off the row.
-describe('collapseCrumbs', () => {
-	const trail = pathCrumbs('/catalog/tables/gold%24catalog');
-
-	it('leaves a trail that already fits untouched', () => {
-		expect(collapseCrumbs(trail, 4)).toEqual({ lead: [], hidden: [], tail: trail });
-	});
-
-	it('folds the middle, keeping the first crumb and the current page', () => {
-		const { lead, hidden, tail } = collapseCrumbs(trail, 2);
-		expect(lead.map((c) => c.label)).toEqual(['Catalog']);
-		expect(hidden.map((c) => c.label)).toEqual(['Tables']);
-		expect(tail.map((c) => c.label)).toEqual(['gold$catalog']);
-		// Nothing is dropped — every crumb is still somewhere, so every ancestor stays reachable.
-		expect([...lead, ...hidden, ...tail]).toEqual(trail);
-	});
-
-	it('clamps maxVisible to a lead plus the current page', () => {
-		expect(collapseCrumbs(trail, 0)).toEqual(collapseCrumbs(trail, 2));
-		expect(collapseCrumbs(trail, 1)).toEqual(collapseCrumbs(trail, 2));
 	});
 });

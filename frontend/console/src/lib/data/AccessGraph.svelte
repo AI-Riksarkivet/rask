@@ -3,6 +3,8 @@
 	// container edge first (`access/graph`), then, as the reader asks, the container's (namespace,
 	// warehouse, project), and a role's assignees (the project's role door). Subjects on the left, the
 	// objects they hold rungs on to the right, so the path that grants a rung reads left to right.
+	import * as Alert from '@riksarkivet/ui/alert';
+	import { Spinner } from '@riksarkivet/ui/spinner';
 	import AccessNode, { type AccessNodeType } from '#lib/data/AccessNode.svelte';
 	import type { NodeTypes } from '@xyflow/svelte';
 
@@ -193,14 +195,14 @@
 
 <div class="flex flex-col gap-2" data-testid="access-graph">
 	{#each drawn.failures as failure (failure)}
-		<p class="text-muted-foreground m-0 text-xs">{failure}</p>
+		<Alert.Root variant="info" size="sm"><Alert.Title>{failure}</Alert.Title></Alert.Root>
 	{/each}
 	{#if nodes.length > 0}
 		<div class="border-border h-85 overflow-hidden rounded-sm border">
 			<GraphCanvas bind:nodes bind:edges {nodeTypes} {fitTrigger} onnodeclick={selectNode} />
 		</div>
 	{:else if drawn.loading}
-		<p class="text-muted-foreground m-0 text-xs">Reading the grants around this {focus?.kind}…</p>
+		<Spinner label="Reading the grants around this {focus?.kind}…" showLabel />
 	{/if}
 	{#if nextLevel !== undefined || closedRoles.length > 0}
 		<div class="flex flex-wrap items-center gap-1.5">

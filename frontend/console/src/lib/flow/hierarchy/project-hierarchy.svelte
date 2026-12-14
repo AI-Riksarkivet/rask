@@ -73,6 +73,8 @@
 	// hierarchy lies. A rung whose read failed renders an "unreadable" node rather than disappearing
 	// (a listing you cannot read hides namespaces you cannot see — the estate's own listing rule).
 	import type { Edge, Node, NodeTypes } from '@xyflow/svelte';
+	import * as Empty from '@riksarkivet/ui/empty';
+	import { Spinner } from '@riksarkivet/ui/spinner';
 	import { GraphCanvas } from '#lib/flow/index.ts';
 	import HierarchyNode, { type HierarchyData } from './hierarchy-node.svelte';
 	import { leafSegment } from '#lib/api/identifiers.ts';
@@ -253,12 +255,14 @@
 </script>
 
 {#if warehouses.length === 0}
-	<p class="text-muted-foreground text-sm">
-		No warehouses yet — the hierarchy starts when the first one is created.
-	</p>
+	<Empty.Root size="sm" align="start" class="py-1">
+		<Empty.Title>
+			No warehouses yet — the hierarchy starts when the first one is created.
+		</Empty.Title>
+	</Empty.Root>
 {:else}
 	{#await walk}
-		<p class="text-muted-foreground text-sm">Loading the hierarchy…</p>
+		<Spinner label="Loading the hierarchy…" showLabel />
 	{:then tree}
 		{@const graph = build(tree)}
 		<div

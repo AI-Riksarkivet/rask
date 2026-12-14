@@ -13,7 +13,10 @@
 	// into the next one.
 	import { GrantsPanel } from '#lib/access/grants-panel/index.ts';
 	import { Subject } from '#lib/access/identity/index.ts';
-	import { Boxes, RefreshCw, ShieldAlert } from '@lucide/svelte';
+	import { Boxes } from '@lucide/svelte';
+	import * as Alert from '@riksarkivet/ui/alert';
+	import * as Empty from '@riksarkivet/ui/empty';
+	import { Spinner } from '@riksarkivet/ui/spinner';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { untrack } from 'svelte';
@@ -36,6 +39,8 @@
 	import { catalogPath } from '#lib/catalog-trail.ts';
 	import { namespaceHref, tableHref, type Scope } from '#lib/scope.ts';
 	import ScopeCheck from './ScopeCheck.svelte';
+	import ExistingAncestors from './ExistingAncestors.svelte';
+	import { markMissing } from './missing-object.svelte.ts';
 
 	let { scope, ns }: { scope: Scope; ns: string } = $props();
 
@@ -152,58 +157,70 @@
 	// The one case worth naming separately: the caller owns this namespace, and granting is still
 	// denied. That is managed access doing its job.
 	const grantsCentralized = $derived(managed === true && perms?.can_delete === true);
+	// While the namespace is missing or hidden, the shell's breadcrumb links only the ancestors that exist.
+	$effect(() =>
+		markMissing(
+			scope,
+			'namespace',
+			ns,
+			presence.kind === 'dropped' || presence.kind === 'not-visible',
+		),
+	);
 </script>
 
 <svelte:head><title>{catalogPath(ns)} · namespaces · rask</title></svelte:head>
 <ScopeCheck {scope} kind="namespace" id={ns} />
 
-<div class="page">
-	<header>
+<div class="min-w-0 px-6 py-6">
+	<header class="text-muted-foreground mb-4 flex items-center gap-2">
 		<Boxes size={15} />
 		<CatalogName id={ns} kind="namespace" />
 		<!-- Counted only for a namespace the caller can see: a count beside "no namespace you can see"
 		     would describe one. -->
 		{#if tables !== null && presence.kind === 'live'}
-			<span class="count">{members.length} table{members.length === 1 ? '' : 's'}</span>
+			<span class="text-sm" data-testid="namespace-count"
+				>{members.length} table{members.length === 1 ? '' : 's'}</span
+			>
 		{/if}
 	</header>
 
 	{#if unauthorized}
-		<div class="empty">
-			<ShieldAlert size={16} />
-			<p>
-				This stack is governed — <a
-					href={resolve(`auth/login?redirect=${encodeURIComponent(page.url.pathname)}`)}>sign in</a
-				> to view this namespace.
-			</p>
-		</div>
+		<Alert.Root variant="warning" size="sm" class="text-sm">
+			<Alert.Title>
+				You are signed out. <a
+					class="underline"
+					href={resolve(`auth/login?redirect=${encodeURIComponent(page.url.pathname)}`)}>Sign in</a
+				> to see this namespace.
+			</Alert.Title>
+		</Alert.Root>
 	{:else if offline}
-		<div class="empty">
-			<RefreshCw size={16} />
-			<p>Catalog unreachable (HTTP {lastStatus}).</p>
-		</div>
+		<Alert.Root variant="destructive" size="sm" class="text-sm">
+			<Alert.Title>The catalog could not be reached (HTTP {lastStatus}).</Alert.Title>
+		</Alert.Root>
 	{:else if presence.kind === 'dropped'}
-		<div class="dropped" data-testid="namespace-dropped">
-			<h2>This namespace was dropped</h2>
-			<p>
-				Dropped by <Subject value={presence.entry.dropped_by} /> on
-				{formatZoned(presence.entry.dropped_at)}. It stays recoverable until
-				<strong>{formatZoned(presence.entry.expires_at)}</strong>; its tables went with it.
-			</p>
-		</div>
+		<Alert.Root variant="warning" class="my-6" data-testid="namespace-dropped">
+			<Alert.Title>This namespace was dropped</Alert.Title>
+			<Alert.Description>
+				Dropped by <Subject value={presence.entry.dropped_by} />
+				{`on ${formatZoned(presence.entry.dropped_at)}. It stays recoverable until ${formatZoned(presence.entry.expires_at)}; its tables went with it.`}
+			</Alert.Description>
+		</Alert.Root>
+		<ExistingAncestors {scope} kind="namespace" id={ns} />
 	{:else if presence.kind === 'not-visible'}
-		<div class="empty" data-testid="namespace-not-visible">
-			<p>
-				No namespace {ns} that you can see: it does not exist, or you hold no grant on it.
-			</p>
-		</div>
+		<Empty.Root size="sm" align="start" data-testid="namespace-not-visible">
+			<Empty.Title
+				>No namespace {ns} that you can see: it does not exist, or you hold no grant on it.</Empty.Title
+			>
+			<Empty.Content><ExistingAncestors {scope} kind="namespace" id={ns} /></Empty.Content>
+		</Empty.Root>
 	{:else if presence.kind === 'unavailable'}
-		<div class="empty">
-			<RefreshCw size={16} />
-			<p>Could not read namespace {ns} (HTTP {presence.status}): {presence.detail}</p>
-		</div>
+		<Alert.Root variant="destructive" size="sm" class="text-sm">
+			<Alert.Title
+				>Could not read namespace {ns} (HTTP {presence.status}): {presence.detail}</Alert.Title
+			>
+		</Alert.Root>
 	{:else if tables === null || presence.kind === 'checking'}
-		<div class="empty"><p>Loading…</p></div>
+		<Spinner label="Reading the namespace…" showLabel />
 	{:else}
 		<!-- Goal cond 3: overview (default) | connect | access. -->
 		<DetailTabs
@@ -218,35 +235,26 @@
 				<ObjectLabels kind="namespace" id={ns} />
 			{/key}
 			{#if children === null}
-				<section>
-					<h2>Namespaces</h2>
-					<p class="mut">The namespaces under this one could not be listed.</p>
+				<section class="mb-7">
+					<h2 class="mb-2 text-sm">Namespaces</h2>
+					<Alert.Root variant="destructive" size="sm" class="text-sm">
+						<Alert.Title>The namespaces under this one could not be listed.</Alert.Title>
+					</Alert.Root>
 				</section>
 			{:else if children.length > 0}
-				<section>
-					<h2>Namespaces</h2>
-					<ul class="list">
-						{#each children as child (child)}
-							<li>
-								<Link class="row mono" href={namespaceHref(scope, child)}>{leafSegment(child)}</Link
-								>
-							</li>
-						{/each}
-					</ul>
+				<section class="mb-7">
+					<h2 class="mb-2 text-sm">Namespaces</h2>
+					{@render list(children, (child) => namespaceHref(scope, child))}
 				</section>
 			{/if}
-			<section>
-				<h2>Tables</h2>
+			<section class="mb-7">
+				<h2 class="mb-2 text-sm">Tables</h2>
 				{#if members.length === 0}
-					<p class="mut">No tables in this namespace that are visible to you.</p>
+					<Empty.Root size="sm" align="start">
+						<Empty.Title>No tables in this namespace that are visible to you.</Empty.Title>
+					</Empty.Root>
 				{:else}
-					<ul class="list">
-						{#each members as t (t)}
-							<li>
-								<Link class="row mono" href={tableHref(scope, t)}>{leafSegment(t)}</Link>
-							</li>
-						{/each}
-					</ul>
+					{@render list(members, (t) => tableHref(scope, t))}
 				{/if}
 			</section>
 
@@ -259,18 +267,18 @@
 		{#if tab === 'connect'}
 			<ConnectSnippets id={ns} kind="namespace" />
 		{:else if tab === 'access'}
-			<section>
-				<h2>Access</h2>
+			<section class="mb-7">
+				<h2 class="mb-2 text-sm">Access</h2>
 				<!-- Managed access is a POLICY, and an unexplained absence is indistinguishable from a
 				     bug. Shown only once the read has landed and only when it actually explains
 				     something the caller can see: they own this namespace and granting is still denied.
-				     Anyone without the owner rung already gets the rung message and does not need a
+				     Anyone without the owner's access already gets that message and does not need a
 				     second reason. -->
 				{#if grantsCentralized}
-					<p class="mut managed">
-						Granting here is <strong>centralized</strong>. Owners of this namespace keep every other
-						power and cannot hand out access; a grant-manager on the warehouse above does that.
-						Clearing it is theirs too — a policy you can switch off from inside is not a policy.
+					<p class="text-muted-foreground border-border my-1 max-w-[78ch] border-l-2 pl-2 text-sm">
+						Granting here is centralized. Owners of this namespace keep every other power and cannot
+						hand out access; a grant manager on the warehouse above does that. Clearing it is theirs
+						too: a policy you can switch off from inside is not a policy.
 					</p>
 				{/if}
 				{#key ns}
@@ -281,72 +289,15 @@
 	{/if}
 </div>
 
-<style>
-	.page {
-		max-width: 860px;
-		margin: 0 auto;
-		padding: 56px 20px 40px;
-	}
-	header {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		margin-bottom: 18px;
-		color: var(--muted-foreground);
-	}
-	.count {
-		font-size: 12px;
-		color: var(--muted-foreground);
-	}
-	section {
-		margin-bottom: 26px;
-	}
-	h2 {
-		font-size: 14px;
-		margin: 0 0 8px;
-	}
-	.mut {
-		color: var(--muted-foreground);
-		font-size: 12px;
-		margin: 4px 0;
-	}
-
-	.managed {
-		border-left: 2px solid var(--border);
-		padding-left: 8px;
-		color: var(--muted-foreground);
-	}
-	.list {
-		list-style: none;
-		margin: 0;
-		padding: 0;
-	}
-	.list :global(.row) {
-		display: block;
-		padding: 6px 10px;
-		border-bottom: 1px solid color-mix(in srgb, var(--border) 45%, transparent);
-		color: var(--foreground);
-		text-decoration: none;
-		font-size: 13px;
-	}
-	.list :global(.row:hover) {
-		background: var(--muted);
-	}
-	.dropped {
-		border: 1px solid color-mix(in srgb, var(--warning) 45%, var(--border));
-		border-radius: var(--radius-sm);
-		padding: 16px 18px;
-		margin: 24px 0;
-		font-size: 13px;
-	}
-	.dropped h2 {
-		margin: 0 0 6px;
-	}
-	.empty {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		color: var(--muted-foreground);
-		padding: 32px 0;
-	}
-</style>
+{#snippet list(ids: readonly string[], href: (id: string) => string)}
+	<ul class="m-0 list-none p-0">
+		{#each ids as id (id)}
+			<li>
+				<Link
+					class="text-foreground hover:bg-muted border-border/45 block border-b px-2.5 py-1.5 font-mono text-sm no-underline"
+					href={href(id)}>{leafSegment(id)}</Link
+				>
+			</li>
+		{/each}
+	</ul>
+{/snippet}

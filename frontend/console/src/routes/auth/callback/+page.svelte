@@ -4,6 +4,8 @@
 	// here, with the PKCE verifier this browser kept, and the person lands on the page they asked for.
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
+	import * as Alert from '@riksarkivet/ui/alert';
+	import { Spinner } from '@riksarkivet/ui/spinner';
 	import { completeLogin } from '#lib/auth.svelte.ts';
 
 	let failure = $state<string | null>(null);
@@ -25,11 +27,13 @@
 
 <svelte:head><title>Signing in · rask</title></svelte:head>
 
-<main class="p-8 text-sm">
+<main class="flex flex-col items-start gap-2 p-8 text-sm">
 	{#if failure}
-		<p class="text-destructive">Sign-in did not complete: {failure}</p>
-		<p class="mt-2"><a class="underline" href={resolve('/auth/login')}>Try again</a></p>
+		<Alert.Root variant="destructive">
+			<Alert.Title>Sign-in did not complete: {failure}</Alert.Title>
+		</Alert.Root>
+		<a class="underline" href={resolve('/auth/login')}>Try again</a>
 	{:else}
-		<p class="text-muted-foreground">Signing in…</p>
+		<Spinner label="Signing in…" showLabel />
 	{/if}
 </main>

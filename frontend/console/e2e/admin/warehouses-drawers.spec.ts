@@ -78,7 +78,7 @@ test('Enter on a row action opens only that action, and the skip link reaches th
 	const dialogs = page.getByRole('dialog');
 	await expect(dialogs).toHaveCount(1);
 	await expect(dialogs).toContainText('acme-wh');
-	await expect(page.getByText('The full warehouse registry record.')).toHaveCount(0);
+	await expect(page.getByText('This warehouse’s entry in the catalog.')).toHaveCount(0);
 });
 
 test('a person who is not an estate admin never reads the estate-only events feed', async ({

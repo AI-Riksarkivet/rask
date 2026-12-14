@@ -138,11 +138,11 @@ test('a popped-out panel opens styled in its own window, and comes back when it 
 	await expect(popout).toHaveTitle('Events');
 	await expect(tab(page, 'Events')).toHaveCount(0);
 	// Styled: the page's sheets reached the window: the library's popout frame lays out as a column,
-	// and the panel's Tailwind utilities apply (`text-xs`), rather than the browser's defaults.
+	// and the panel's Tailwind utilities apply (`overflow-auto`), rather than the browser's defaults.
 	const frame = popout.locator('.horizon-layout__popout');
 	await expect(frame).toHaveCSS('display', 'flex');
 	await expect(frame).toHaveCSS('flex-direction', 'column');
-	await expect(frame.locator('.text-xs').first()).toHaveCSS('font-size', '12px');
+	await expect(frame.locator('[data-slot="events-panel"]')).toHaveCSS('overflow-y', 'auto');
 
 	await popout.close();
 	await expect(tab(page, 'Events')).toBeVisible();

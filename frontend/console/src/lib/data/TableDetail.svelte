@@ -6,14 +6,18 @@
 	// one aggregate; every write is a command carrying the signed-in user's bearer. A dataset the
 	// catalog does not register renders the honest not-in-catalog state instead of a broken page.
 	//
-	// #98 SPLIT: each admin workflow lives in `./table-detail/` as its own component owning its own
-	// state (SchemaSection, InsertRowsSection, RowOpsSection, BlobPreviewSection, IndexesSection,
-	// MaintenanceSection, DangerZone, RecoverCard). This file owns the ONE read (`load`), the derived
-	// part-splits, the tab bar and the page states. The workflow sections mount under `{#key table}`
-	// (the TableHistory precedent), so a navigation REMOUNTS them: every editor, draft and armed
-	// confirm belongs to one table and resets by construction, with no hand-written reset.
+	// The page reads first (#901): the overview is the table's stats, its maintenance, labels, contract and schema,
+	// read; every write is behind the one Settings menu in the header (`./table-detail/TableSettings`), whose
+	// panels hold the sections that own each write. This file owns the ONE read (`load`), the derived part-splits,
+	// the tab bar and the page states. The sections mount under `{#key table}`, so a navigation REMOUNTS them: every
+	// editor, draft and armed confirm belongs to one table and resets by construction.
 	import { GrantsPanel } from '#lib/access/grants-panel/index.ts';
 	import { Database, RefreshCw, ShieldAlert } from '@lucide/svelte';
+	import * as Alert from '@riksarkivet/ui/alert';
+	import { Badge } from '@riksarkivet/ui/badge';
+	import * as Empty from '@riksarkivet/ui/empty';
+	import { Spinner } from '@riksarkivet/ui/spinner';
+	import { formatBytes } from '@riksarkivet/ui/utils';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import type { Policy } from '#lib/policies.ts';
@@ -22,24 +26,21 @@
 	import CatalogName from './CatalogName.svelte';
 	import ConnectSnippets from './ConnectSnippets.svelte';
 	import DetailTabs from './DetailTabs.svelte';
-	import { fmtBytes } from './history';
 	import TableHistory from './TableHistory.svelte';
 	import TableLineage from './TableLineage.svelte';
 	import ObjectLabels from './ObjectLabels.svelte';
 	import TableContract from './TableContract.svelte';
 	import TablePreview from './TablePreview.svelte';
-	import TableProperties from './TableProperties.svelte';
 	import BlobPreviewSection from './table-detail/BlobPreviewSection.svelte';
-	import DangerZone from './table-detail/DangerZone.svelte';
 	import ScopeCheck from '#lib/pages/ScopeCheck.svelte';
+	import ExistingAncestors from '#lib/pages/ExistingAncestors.svelte';
+	import { markMissing } from '#lib/pages/missing-object.svelte.ts';
 	import type { Scope } from '#lib/scope.ts';
 	import DeclaredTable from './table-detail/DeclaredTable.svelte';
-	import IndexesSection from './table-detail/IndexesSection.svelte';
-	import InsertRowsSection from './table-detail/InsertRowsSection.svelte';
-	import MaintenanceSection from './table-detail/MaintenanceSection.svelte';
 	import RecoverCard from './table-detail/RecoverCard.svelte';
-	import RowOpsSection from './table-detail/RowOpsSection.svelte';
 	import SchemaSection from './table-detail/SchemaSection.svelte';
+	import TableHealth from './table-detail/TableHealth.svelte';
+	import TableSettings from './table-detail/TableSettings.svelte';
 	import type { SchemaField } from './table-detail/type-name';
 
 	let { table, scope }: { table: string; scope: Scope } = $props();
@@ -103,6 +104,8 @@
 	const notInCatalog = $derived(detail === null && lastStatus === 404);
 	const denied = $derived(detail === null && lastStatus === 403);
 	const offline = $derived(detail === null && ![0, 200, 401, 403, 404].includes(lastStatus));
+	// While the table is missing or hidden, the shell's breadcrumb links only the ancestors that exist, as the page does.
+	$effect(() => markMissing(scope, 'table', table, notInCatalog || denied));
 
 	/** Read the detail again (a write changed it): the call re-reads unless a read is already out. */
 	async function load(): Promise<void> {
@@ -172,27 +175,52 @@
 </script>
 
 <ScopeCheck {scope} kind="table" id={table} />
-<div class="page">
-	<header>
-		<Database size={16} />
-		<CatalogName id={table} kind="table" />
-		{#if detail?.describe.version != null}
-			<span class="sub mono">v{detail.describe.version}</span>
+<div class="flex w-full min-w-0 flex-col gap-6 px-6 py-6 md:px-8">
+	<header class="flex flex-col gap-1.5">
+		<div class="flex flex-wrap items-center gap-2.5">
+			<Database aria-hidden="true" class="text-muted-foreground size-4" />
+			<CatalogName id={table} kind="table" />
+			{#if detail?.describe.version != null}
+				<Badge variant="secondary" class="font-mono normal-case">v{detail.describe.version}</Badge>
+			{/if}
+			{#if detail !== null && !detail.declared}
+				<div class="ml-auto">
+					{#key table}
+						<TableSettings
+							{table}
+							{scope}
+							fields={schemaFields}
+							{tableMeta}
+							{propertiesReady}
+							{indexes}
+							{policy}
+							{policyUnavailable}
+							onchanged={load}
+						/>
+					{/key}
+				</div>
+			{/if}
+		</div>
+		{#if tableDescription}
+			<p
+				class="text-muted-foreground max-w-[78ch] text-sm whitespace-pre-wrap"
+				data-testid="table-description"
+			>
+				{tableDescription}
+			</p>
 		{/if}
 	</header>
-	{#if tableDescription}
-		<p class="tdesc">{tableDescription}</p>
-	{/if}
 
 	{#if unauthorized}
-		<div class="empty">
-			<ShieldAlert size={16} />
-			<p>
-				This stack is governed — <a
+		<Alert.Root variant="warning">
+			<ShieldAlert aria-hidden="true" />
+			<Alert.Title>
+				This catalog needs you signed in: <a
+					class="underline"
 					href={resolve(`auth/login?redirect=${encodeURIComponent(page.url.pathname)}`)}>sign in</a
-				> to view table details.
-			</p>
-		</div>
+				> to see the table.
+			</Alert.Title>
+		</Alert.Root>
 	{:else if notInCatalog}
 		<!-- #75: a 404 here is exactly where someone lands right after dropping a table, so this is
 		     where recovery belongs. RecoverCard asks the catalog's trash for a record and renders the
@@ -201,185 +229,119 @@
 		{#key table}
 			<RecoverCard {table} onrecovered={load} />
 		{/key}
+		<ExistingAncestors {scope} kind="table" id={table} />
 	{:else if denied}
 		<!-- A 403 is the catalog keeping existence to itself: it does not say the table exists. -->
-		<div class="empty" data-testid="table-not-visible">
-			<p>No table {table} that you can see: it does not exist, or you hold no grant on it.</p>
-		</div>
+		<Empty.Root size="sm" align="start" data-testid="table-not-visible">
+			<Empty.Title
+				>No table {table} that you can see: it does not exist, or you hold no grant on it.</Empty.Title
+			>
+			<Empty.Content><ExistingAncestors {scope} kind="table" id={table} /></Empty.Content>
+		</Empty.Root>
 	{:else if offline}
-		<div class="empty">
-			<RefreshCw size={16} />
-			<p>Catalog unreachable (HTTP {lastStatus}).</p>
-		</div>
+		<Alert.Root variant="destructive">
+			<RefreshCw aria-hidden="true" />
+			<Alert.Title>The catalog could not be reached (HTTP {lastStatus}).</Alert.Title>
+		</Alert.Root>
 	{:else if detail === null}
-		<div class="empty"><p>Loading…</p></div>
+		<Spinner label="Reading the table…" showLabel />
 	{:else if detail.declared}
 		{#key table}
 			<DeclaredTable {table} onwritten={reread} />
 		{/key}
 	{:else}
-		<!-- Goal cond 3: overview (default) | preview (goal cond 5) | history (#113) | access. -->
-		<DetailTabs tabs={TABS} active={tab} onselect={selectTab} />
-		{#if tab === 'preview'}
-			<!-- Keyed by table: a navigation remounts the preview, so its typed limit and rows reset. -->
-			{#key table}
-				<TablePreview {table} />
-			{/key}
-		{:else if tab === 'versions'}
-			<!-- #113 the commit log. Keyed by table so a navigation REMOUNTS it: every selection, armed
-			     confirm and filter belongs to one table and resets by construction. -->
-			{#key table}
-				<TableHistory
-					{table}
-					{tags}
-					{branches}
-					currentVersion={detail.describe.version ?? null}
-					onchange={load}
-				/>
-			{/key}
-		{:else if tab === 'lineage'}
-			<!-- Keyed by table: a navigation to a table the graph links remounts it, so its depth resets. -->
-			{#key table}
-				<TableLineage {table} />
-			{/key}
-		{:else if tab === 'connect'}
-			<ConnectSnippets id={table} kind="table" />
-		{:else if tab === 'access'}
-			<section>
-				<h2>Access</h2>
+		<div class="flex flex-col gap-4">
+			<DetailTabs tabs={TABS} active={tab} onselect={selectTab} />
+			{#if tab === 'preview'}
+				<!-- Keyed by table: a navigation remounts the preview, so its typed limit and rows reset. -->
 				{#key table}
-					<GrantsPanel kind="table" id={table} />
+					<TablePreview {table} />
 				{/key}
-			</section>
-		{/if}
-		<!-- The overview is HIDDEN on the other tabs, not unmounted — the original kept every section's
-		     state in the always-mounted parent, so a typed draft, an armed confirm or an unread result
-		     message survived an overview → history → overview round trip. The split moved that state
-		     into the children, so an {#if} here would destroy it on every tab flip (caught by the #98
-		     adversarial review); `hidden` keeps the instances (and their state) alive while `{#key
-		     table}` below still resets them on a table NAVIGATION, which is the one reset that is
-		     wanted. -->
-		<div hidden={tab !== 'overview'}>
-			<section>
-				<h2>Stats</h2>
-				{#if partErrored(detail.stats)}
-					<p class="mut">Stats unavailable right now.</p>
-				{:else}
-					<div class="stats mono">
-						<span>{stats?.num_rows ?? '—'} rows</span>
-						<span>{fmtBytes(stats?.total_bytes)}</span>
-						<span>{stats?.num_indices ?? 0} indices</span>
-						<!-- #78 the catalog's fixed file format (Lance columnar, storage 2.2) — never a silent guess. -->
-						{#if detail.format}
-							<span
-								class="fmt"
-								title="This catalog stores Lance only; format-selecting properties are rejected."
-								>{detail.format.name} · storage v{detail.format.storage_version}</span
-							>
-						{/if}
-						{#if detail.describe.location}<span class="loc">{detail.describe.location}</span>{/if}
-					</div>
-				{/if}
-			</section>
+			{:else if tab === 'versions'}
+				<!-- #113 the commit log. Keyed by table so a navigation REMOUNTS it: every selection, armed
+				     confirm and filter belongs to one table and resets by construction. -->
+				{#key table}
+					<TableHistory
+						{table}
+						{tags}
+						{branches}
+						currentVersion={detail.describe.version ?? null}
+						onchange={load}
+					/>
+				{/key}
+			{:else if tab === 'lineage'}
+				<!-- Keyed by table: a navigation to a table the graph links remounts it, so its depth resets. -->
+				{#key table}
+					<TableLineage {table} />
+				{/key}
+			{:else if tab === 'connect'}
+				<ConnectSnippets id={table} kind="table" />
+			{:else if tab === 'access'}
+				<section aria-labelledby="access-heading" class="flex flex-col gap-2">
+					<h2
+						id="access-heading"
+						class="text-muted-foreground text-[0.6875rem] tracking-[0.07em] uppercase"
+					>
+						Access
+					</h2>
+					{#key table}
+						<GrantsPanel kind="table" id={table} />
+					{/key}
+				</section>
+			{:else}
+				<section aria-labelledby="stats-heading" class="flex flex-col gap-2">
+					<h2
+						id="stats-heading"
+						class="text-muted-foreground text-[0.6875rem] tracking-[0.07em] uppercase"
+					>
+						Stats
+					</h2>
+					{#if partErrored(detail.stats)}
+						<p class="text-muted-foreground text-[0.8125rem]">
+							The stats could not be read right now.
+						</p>
+					{:else}
+						<dl class="flex flex-wrap gap-x-8 gap-y-2 text-sm" data-testid="table-stats">
+							<div class="flex flex-col">
+								<dt class="text-muted-foreground text-[0.8125rem]">Rows</dt>
+								<dd class="font-mono">{stats?.num_rows ?? '—'}</dd>
+							</div>
+							<div class="flex flex-col">
+								<dt class="text-muted-foreground text-[0.8125rem]">Size</dt>
+								<dd class="font-mono">{formatBytes(stats?.total_bytes)}</dd>
+							</div>
+							<div class="flex flex-col">
+								<dt class="text-muted-foreground text-[0.8125rem]">Indexes</dt>
+								<dd class="font-mono">{stats?.num_indices ?? 0}</dd>
+							</div>
+							<!-- #78 the catalog's fixed file format (Lance columnar, storage 2.2) — never a silent guess. -->
+							{#if detail.format}
+								<div class="flex flex-col">
+									<dt class="text-muted-foreground text-[0.8125rem]">Format</dt>
+									<dd>{detail.format.name}, storage version {detail.format.storage_version}</dd>
+								</div>
+							{/if}
+							{#if detail.describe.location}
+								<div class="flex min-w-0 flex-col">
+									<dt class="text-muted-foreground text-[0.8125rem]">Location</dt>
+									<dd class="font-mono text-[0.8125rem] [overflow-wrap:anywhere]">
+										{detail.describe.location}
+									</dd>
+								</div>
+							{/if}
+						</dl>
+					{/if}
+				</section>
 
-			<!-- The workflow sections own their state; `{#key table}` is what resets it on navigation
-			     (see the header comment). Keep any new section INSIDE this block for the same reason. -->
-			{#key table}
-				<ObjectLabels kind="table" id={table} />
-				<TableContract {table} />
-				<SchemaSection {table} fields={schemaFields} onchanged={load} />
-
-				<!-- #74 tail — table + per-column property editor (writer-gated by the catalog, on the signed-in user's bearer). -->
-				{#if propertiesReady}
-					<TableProperties {table} fields={schemaFields} {tableMeta} onchange={load} />
-				{:else}
-					<section>
-						<h2>Properties</h2>
-						{#if detailVisit.settled}
-							<p class="mut" data-testid="properties-unread">
-								This table could not be read again, so its properties are not shown: an editor
-								filled from an earlier answer could write old values back. Reload to try again.
-							</p>
-						{:else}
-							<p class="mut">Reading this table's properties…</p>
-						{/if}
-					</section>
-				{/if}
-
-				<InsertRowsSection {table} onchanged={load} />
-				<RowOpsSection {table} onchanged={load} />
-				<BlobPreviewSection {table} fields={schemaFields} />
-				<IndexesSection {table} {indexes} onchanged={load} />
-				<MaintenanceSection {table} {policy} {policyUnavailable} onchanged={load} />
-				<DangerZone {table} {scope} />
-			{/key}
+				<!-- The sections own their state; `{#key table}` is what resets it on navigation. -->
+				{#key table}
+					<TableHealth {table} {policy} {policyUnavailable} />
+					<ObjectLabels kind="table" id={table} />
+					<TableContract {table} />
+					<SchemaSection fields={schemaFields} />
+					<BlobPreviewSection {table} fields={schemaFields} />
+				{/key}
+			{/if}
 		</div>
 	{/if}
 </div>
-
-<style>
-	.page {
-		max-width: 860px;
-		margin: 0 auto;
-		padding: 56px 20px 40px;
-	}
-	header {
-		display: flex;
-		align-items: baseline;
-		gap: 10px;
-		margin-bottom: 18px;
-	}
-	/* The description belongs TO the name, so it closes the gap under it rather than opening a second one. */
-	header:has(+ .tdesc) {
-		margin-bottom: 6px;
-	}
-	.tdesc {
-		margin: 0 0 18px;
-		max-width: 78ch;
-		color: var(--muted-foreground);
-		font-size: 13px;
-		line-height: 1.5;
-		white-space: pre-wrap;
-	}
-	h2 {
-		font-size: 13px;
-		text-transform: uppercase;
-		letter-spacing: 0.06em;
-		color: var(--muted-foreground);
-		margin: 0 0 8px;
-	}
-	section {
-		margin-bottom: 22px;
-	}
-	.sub {
-		color: var(--muted-foreground);
-		font-size: 12px;
-	}
-	.stats {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 14px;
-		font-size: 12px;
-		color: var(--muted-foreground);
-	}
-	.loc {
-		color: var(--muted-foreground);
-	}
-	.fmt {
-		border: 1px solid color-mix(in srgb, var(--accent, #ffc14d) 45%, var(--border));
-		border-radius: var(--radius-sm);
-		padding: 0 6px;
-		color: var(--muted-foreground);
-	}
-	.mut {
-		color: var(--muted-foreground);
-		font-size: 12px;
-	}
-	.empty {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		color: var(--muted-foreground);
-		padding: 32px 0;
-	}
-</style>

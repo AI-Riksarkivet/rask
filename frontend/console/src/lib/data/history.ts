@@ -149,28 +149,6 @@ export function isSchemaChange(row: HistoryRow): boolean {
 	return op === 'project' || op === 'merge';
 }
 
-/** Bytes as a binary-prefixed size; `null`/absent → `—`, never `0 B` for "unknown". */
-export function fmtBytes(n: number | null | undefined): string {
-	if (n == null) return '—';
-	const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
-	let v = n;
-	let u = 0;
-	while (v >= 1024 && u < units.length - 1) {
-		v /= 1024;
-		u += 1;
-	}
-	return `${v.toFixed(v >= 10 || u === 0 ? 0 : 1)} ${units[u]}`;
-}
-
-/** An epoch (manifest timestamps arrive in ms, branch `createAt` in seconds) as one unambiguous UTC
- * string. The `Z` is the point: the only other timestamp in this feature is offset-less, and a reader must
- * be able to tell which is which. */
-export function fmtEpoch(value: number | null | undefined, unit: 'ms' | 's'): string {
-	if (value == null) return '—';
-	const ms = unit === 's' ? value * 1000 : value;
-	return `${new Date(ms).toISOString().replace('T', ' ').slice(0, 16)}Z`;
-}
-
 /** A commit time from the log as epoch ms, when it names its offset (`Z` or `±hh:mm`); `null` otherwise. A
  * time without one is the writing process's local clock, which `new Date()` would reread as the browser's,
  * so it is never parsed and only shown verbatim. */

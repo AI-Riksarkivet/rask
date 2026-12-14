@@ -4,6 +4,7 @@
 	// governance changes on the project and its warehouses. Anyone else is told where that feed is.
 	import { Activity } from '@lucide/svelte';
 	import { page } from '$app/state';
+	import { Spinner } from '@riksarkivet/ui/spinner';
 	import ProjectActivity from '#lib/ProjectActivity.svelte';
 	import ProjectCommits from '#lib/ProjectCommits.svelte';
 	import { PROJECT_PAGE_NAMES } from '#lib/catalog-trail.ts';
@@ -24,15 +25,15 @@
 
 <svelte:head><title>{PROJECT_PAGE_NAMES.activity} · {project} · rask</title></svelte:head>
 
-<div class="page mx-auto flex w-full max-w-[960px] flex-col gap-6 px-5 pt-10 pb-10">
+<div class="flex w-full flex-col gap-6 px-6 py-6">
 	<header class="flex items-center gap-2">
 		<Activity class="text-muted-foreground size-4" aria-hidden="true" />
-		<h1 class="text-xl font-semibold">{PROJECT_PAGE_NAMES.activity}</h1>
+		<h1 class="text-xl">{PROJECT_PAGE_NAMES.activity}</h1>
 	</header>
 	{#if answer === undefined}
-		<p class="text-muted-foreground text-sm">Loading…</p>
+		<Spinner label="Loading the project…" showLabel />
 	{:else if !answer.ok}
-		<p class="text-muted-foreground text-sm" data-testid="project-not-visible">
+		<p class="text-muted-foreground text-sm" data-testid="project-not-visible" role="status">
 			{#if [403, 404].includes(answer.status)}
 				No project <code class="font-mono">{project}</code> that you can see: it does not exist, or you
 				hold no grant on it.
@@ -44,7 +45,7 @@
 		</p>
 	{:else}
 		<section class="flex flex-col gap-2">
-			<h2 class="text-sm font-semibold">Commits</h2>
+			<h2 class="text-sm">Commits</h2>
 			<ProjectCommits {project} warehouses={warehouses ?? []} />
 		</section>
 		<ProjectActivity read={events} />

@@ -186,7 +186,9 @@ test('a project the reader cannot see reads as missing or not theirs, never as a
 	// Nothing is read for a project that is not there: no policies, no events.
 	expect(sent.filter((p) => p.endsWith('/projects/secret/policies'))).toEqual([]);
 	expect(sent.filter((p) => p.endsWith('/management/v1/events'))).toEqual([]);
-	await expect(page.locator('.empty code', { hasText: 'secret' })).toBeVisible();
+	await expect(
+		page.getByTestId('project-not-visible').locator('code', { hasText: 'secret' }),
+	).toBeVisible();
 	// An honest answer, not a project that looks like it has nothing in it.
 	await expect(page.getByRole('heading', { name: 'Admins' })).toHaveCount(0);
 });
@@ -252,7 +254,7 @@ test('a label still attached is not deleted, and the catalog’s reason is said'
 	await page.goto('/projects/acme');
 	const labels = page.getByTestId('project-labels');
 	await labels.getByRole('button', { name: 'Delete label pii' }).click();
-	await expect(labels.getByRole('status')).toHaveText("label 'pii' is still attached to 1 object");
+	await expect(labels.getByRole('alert')).toHaveText("label 'pii' is still attached to 1 object");
 	await expect(labels.getByRole('row').filter({ hasText: 'pii' })).toBeVisible();
 });
 
@@ -268,7 +270,7 @@ test('a define the catalog refuses for want of project-admin access says so', as
 	const form = page.getByTestId('project-labels').getByRole('form', { name: 'Define a label' });
 	await form.getByLabel('Label name').fill('pii');
 	await form.getByRole('button', { name: 'Define label' }).click();
-	await expect(page.getByTestId('project-labels').getByRole('status')).toHaveText(
+	await expect(page.getByTestId('project-labels').getByRole('alert')).toHaveText(
 		'Denied: defining a label needs project-admin access (can_administer).',
 	);
 });
@@ -303,18 +305,18 @@ test('a project admin reviews, grants and revokes access on the project’s Acce
 	);
 
 	await pasteSubject(page, access, 'Grant to', 'dex~bob');
-	await access.getByLabel('Grant rung').click();
+	await access.getByLabel('Access level to grant').click();
 	// Exactly the rungs the project's grant door takes.
 	await expect(page.getByRole('option')).toHaveText([/^describer/, /^modifier/, /^decider/]);
 	await page.getByRole('option', { name: /^describer/ }).click();
 	await access.getByRole('button', { name: 'Grant', exact: true }).click();
-	await expect(access.locator('.verdict.ok')).toHaveText('describer granted to dex~bob.');
+	await expect(access.getByTestId('grant-result')).toHaveText('describer granted to dex~bob.');
 	expect(await postsTo(page, token, '/management/v1/projects/acme/access/grant')).toEqual([
 		{ user: 'dex~bob', relation: 'describer' },
 	]);
 
 	await access.getByRole('button', { name: 'Revoke', exact: true }).click();
-	await expect(access.locator('.verdict.ok')).toHaveText('describer revoked from dex~bob.');
+	await expect(access.getByTestId('grant-result')).toHaveText('describer revoked from dex~bob.');
 	expect(await postsTo(page, token, '/management/v1/projects/acme/access/revoke')).toEqual([
 		{ user: 'dex~bob', relation: 'describer' },
 	]);

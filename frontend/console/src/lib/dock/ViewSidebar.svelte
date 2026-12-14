@@ -8,7 +8,9 @@
 	 * open a saved arrangement to LOOK at it without destroying it.
 	 */
 	import { Check, Plus, Save, Trash2 } from '@lucide/svelte';
+	import * as Alert from '@riksarkivet/ui/alert';
 	import { Button } from '@riksarkivet/ui/button';
+	import * as Empty from '@riksarkivet/ui/empty';
 	import { Input } from '@riksarkivet/ui/input';
 	import type { DockViews } from './views.svelte.ts';
 
@@ -30,9 +32,13 @@
 	}
 </script>
 
-<aside class="views">
-	<header>
-		<span class="heading">Views</span>
+<!-- Above the dock on a narrow screen (the workbench page stacks them): full width, and short enough
+     to leave the panels the height. -->
+<aside
+	class="border-border bg-background flex w-[200px] flex-none flex-col gap-1 overflow-y-auto border-e p-2 max-md:max-h-36 max-md:w-auto max-md:border-e-0 max-md:border-b"
+>
+	<header class="flex items-center justify-between">
+		<span class="text-muted-foreground text-[0.6875rem] tracking-[0.04em] uppercase">Views</span>
 		<Button
 			variant="ghost"
 			size="icon-xs"
@@ -46,7 +52,6 @@
 
 	{#if creating}
 		<form
-			class="new"
 			onsubmit={(e) => {
 				e.preventDefault();
 				void create();
@@ -56,7 +61,7 @@
 			<Input
 				bind:value={draftName}
 				type="text"
-				class="h-7 text-xs"
+				class="h-7 text-[0.8125rem]"
 				placeholder="Name this view…"
 				aria-label="View name"
 				autofocus
@@ -65,15 +70,19 @@
 	{/if}
 
 	{#if views.lastError !== null}
-		<p class="problem">{views.lastError}</p>
+		<Alert.Root live="assertive" variant="destructive" size="sm" class="text-[0.8125rem]"
+			><Alert.Title>{views.lastError}</Alert.Title></Alert.Root
+		>
 	{/if}
 
 	{#if views.phase === 'unreadable'}
 		<!-- Never rendered as "no saved views": that reads as empty and invites the user to recreate
 		     work that is still there. -->
-		<p class="problem">
-			Your saved views could not be read ({views.detail}). They have not been changed.
-		</p>
+		<Alert.Root variant="destructive" size="sm" class="text-[0.8125rem]">
+			<Alert.Title>
+				Your saved views could not be read ({views.detail}). They have not been changed.
+			</Alert.Title>
+		</Alert.Root>
 		<Button
 			variant="outline"
 			size="xs"
@@ -85,12 +94,14 @@
 			Reset views
 		</Button>
 	{:else if views.views.length === 0}
-		<p class="empty">No saved views yet. Arrange the dock, then press +.</p>
+		<Empty.Root size="sm" align="start" class="px-0.5 py-1">
+			<Empty.Title>No saved views yet. Arrange the dock, then press +.</Empty.Title>
+		</Empty.Root>
 	{:else}
-		<ul>
+		<ul class="m-0 flex list-none flex-col gap-px p-0">
 			{#each views.views as v (v.id)}
 				{@const isActive = v.id === views.activeId}
-				<li>
+				<li class="flex items-center gap-0.5">
 					<Button
 						variant={isActive ? 'secondary' : 'ghost'}
 						size="sm"
@@ -100,8 +111,9 @@
 						{#if isActive}<Check size={13} />{/if}
 						<span class="truncate">{v.name}</span>
 						<!-- The whole point of the state model, in one dot. -->
-						{#if isActive && views.dirty}<span class="dot" title="Modified since it was saved"
-								>●</span
+						{#if isActive && views.dirty}<span
+								class="text-warning flex-none text-[9px]"
+								title="Modified since it was saved">●</span
 							>{/if}
 					</Button>
 					{#if isActive}
@@ -131,66 +143,3 @@
 		</ul>
 	{/if}
 </aside>
-
-<style>
-	.views {
-		display: flex;
-		flex: 0 0 auto;
-		flex-direction: column;
-		gap: 4px;
-		width: 200px;
-		padding: 8px;
-		border-inline-end: 1px solid var(--border);
-		background: var(--background);
-		overflow-y: auto;
-	}
-	/* Above the dock on a narrow screen (the workbench page stacks them): full width, and short
-	   enough to leave the panels the height. */
-	@media (width < 768px) {
-		.views {
-			width: auto;
-			max-height: 9rem;
-			border-inline-end: 0;
-			border-bottom: 1px solid var(--border);
-		}
-	}
-	header {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-	}
-	.heading {
-		font-size: 11px;
-		font-weight: 500;
-		text-transform: uppercase;
-		letter-spacing: 0.04em;
-		color: var(--muted-foreground);
-	}
-	ul {
-		display: flex;
-		flex-direction: column;
-		gap: 1px;
-		margin: 0;
-		padding: 0;
-		list-style: none;
-	}
-	li {
-		display: flex;
-		align-items: center;
-		gap: 2px;
-	}
-	.dot {
-		flex: 0 0 auto;
-		font-size: 9px;
-		color: var(--warning, var(--muted-foreground));
-	}
-	.empty,
-	.problem {
-		margin: 4px 2px;
-		font-size: 11px;
-		color: var(--muted-foreground);
-	}
-	.problem {
-		color: var(--destructive);
-	}
-</style>

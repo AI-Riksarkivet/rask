@@ -8,7 +8,10 @@
 	import { page } from '$app/state';
 	import { scopeOf, tableHref } from '#lib/scope.ts';
 	import { formatZoned } from '@riksarkivet/ui/utils';
+	import * as Alert from '@riksarkivet/ui/alert';
 	import { CopyButton } from '@riksarkivet/ui/copy-button';
+	import * as Empty from '@riksarkivet/ui/empty';
+	import { Spinner } from '@riksarkivet/ui/spinner';
 	import { Subject } from '#lib/access/identity/index.ts';
 	import { catalogPath } from '#lib/catalog-trail.ts';
 	import { noRecordedCommit, versionSearch } from './provenance.ts';
@@ -32,27 +35,26 @@
 </script>
 
 <section class="mb-3" aria-labelledby="run-heading-{version}" data-testid="version-run">
-	<h3
-		id="run-heading-{version}"
-		class="m-0 mb-1.5 text-[11px] font-semibold tracking-wider uppercase"
-	>
-		Run
-	</h3>
+	<h3 id="run-heading-{version}" class="m-0 mb-1.5 text-[11px] tracking-wider uppercase">Run</h3>
 	{#if answer === undefined}
-		<p class="text-muted-foreground m-0 text-xs">Loading…</p>
+		<Spinner label="Loading the run…" showLabel />
+	{:else if !answer.ok && noRecordedCommit(answer)}
+		<Empty.Root size="sm" align="start" class="py-0">
+			<Empty.Description class="group-data-[size=sm]/empty:text-sm"
+				>The catalog recorded no run for this version.</Empty.Description
+			>
+		</Empty.Root>
 	{:else if !answer.ok}
-		<p class="text-muted-foreground m-0 text-xs">
-			{#if noRecordedCommit(answer)}
-				The catalog recorded no run for this version.
-			{:else}
+		<Alert.Root variant="destructive" size="sm" class="text-[0.8125rem]">
+			<Alert.Title>
 				The run could not be read ({answer.status === 0
 					? 'the catalog did not answer'
 					: `HTTP ${answer.status}`}): {answer.detail}
-			{/if}
-		</p>
+			</Alert.Title>
+		</Alert.Root>
 	{:else}
 		{@const run = answer.data}
-		<dl class="m-0 grid grid-cols-[max-content_1fr] gap-x-3 gap-y-0.5 text-xs">
+		<dl class="m-0 grid grid-cols-[max-content_1fr] gap-x-3 gap-y-0.5 text-[0.8125rem]">
 			<dt class="text-muted-foreground text-[11px]">author</dt>
 			<dd class="m-0"><Subject value={run.author} fallback="not recorded" /></dd>
 			<dt class="text-muted-foreground text-[11px]">job</dt>
@@ -105,7 +107,7 @@
 			</dd>
 		</dl>
 		{#if !run.complete}
-			<p class="text-muted-foreground m-0 mt-1 text-xs" role="note" data-testid="run-incomplete">
+			<p class="text-muted-foreground m-0 mt-1 text-sm" role="note" data-testid="run-incomplete">
 				It also read tables you cannot see, which are left out.
 			</p>
 		{/if}

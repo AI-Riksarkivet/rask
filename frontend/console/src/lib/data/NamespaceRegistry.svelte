@@ -21,7 +21,8 @@
 		type PaginationState,
 		type SortingState,
 	} from '@riksarkivet/ui/data-table';
-	import { Plus, RefreshCw, ShieldAlert, Trash2 } from '@lucide/svelte';
+	import { Plus, Trash2 } from '@lucide/svelte';
+	import * as Alert from '@riksarkivet/ui/alert';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { fetchTables } from './remote/catalog.api';
@@ -172,8 +173,7 @@
 		dropOpen = true;
 	}
 
-	// The create, hidden behind the header's toggle so the page stays a list by default, as the
-	// tables page's declare is.
+	// The create, a dialog the header's button opens, as the tables page's declare is.
 	let creating = $state(false);
 
 	let sorting = $state<SortingState>([]);
@@ -295,14 +295,20 @@
 {#snippet nsCell(row: Row)}
 	<!-- The path inside the warehouse: the warehouse column names the warehouse, so each cell says its
 	     thing once. Search and sort read the full id (`accessorKey: 'ns'`). -->
-	<Link class="ns-name mono" href={namespaceHref(project, row.ns)}>{pathInWarehouse(row.ns)}</Link>
+	<Link
+		class="text-foreground font-mono no-underline hover:underline"
+		href={namespaceHref(project, row.ns)}>{pathInWarehouse(row.ns)}</Link
+	>
 {/snippet}
 {#snippet labelsCell(row: Row)}
 	<LabelChips labels={row.labels} />
 {/snippet}
 {#snippet warehouseCell(row: Row)}
 	<!-- A link, because the warehouse has a detail page, the estate's own included. -->
-	<Link class="wh" href={warehouseHref(project, row.warehouse)}>
+	<Link
+		class="text-foreground no-underline hover:underline"
+		href={warehouseHref(project, row.warehouse)}
+	>
 		{row.warehouse}
 	</Link>
 {/snippet}
@@ -319,21 +325,14 @@
 		</Button>{/if}
 {/snippet}
 
-<div class="page">
-	<header>
-		<h2>Namespaces</h2>
-		<span class="sub mono"
-			>the namespaces your grants allow in this project · &lt;warehouse&gt;$&lt;namespace&gt;</span
+<div class="min-w-0">
+	<header class="mb-4 flex flex-wrap items-baseline gap-3">
+		<h2 class="text-xl">Namespaces</h2>
+		<span class="text-muted-foreground text-sm"
+			>The namespaces you may see in this project, each named warehouse$namespace.</span
 		>
 		{#if creatable.length > 0}
-			<Button
-				variant="outline"
-				size="sm"
-				class="ml-auto"
-				aria-expanded={creating}
-				aria-controls="create-namespace"
-				onclick={() => (creating = !creating)}
-			>
+			<Button variant="outline" size="sm" class="ml-auto" onclick={() => (creating = true)}>
 				<Plus size={12} /> New namespace
 			</Button>
 		{/if}
@@ -341,6 +340,7 @@
 
 	<NamespaceCreateForm
 		open={creating && !unauthorized && creatable.length > 0}
+		onclose={() => (creating = false)}
 		warehouses={creatable}
 		bind:busy
 		onresult={(next) => (banner = next)}
@@ -348,46 +348,54 @@
 	/>
 
 	<!-- #86: a listing that failed is its own state. Collapsing it into "no namespaces" is the #66
-	     defect — an empty namespace invisible with nothing said. -->
+	     defect — an empty namespace invisible with nothing said. A warning, not a failure: it says a
+	     read this page depends on is unavailable, not that an action the reader took failed. -->
 	{#if settled && !unauthorized && !offline && (listingFailure || (listing?.unread.length ?? 0) > 0)}
-		<!-- Its OWN class, not `.banner.fail`: that one means "the action you just took failed", this
-		     means "a read this page depends on is unavailable". -->
-		<div class="banner degraded" data-testid="namespaces-partial">
+		<Alert.Root variant="warning" size="sm" class="mb-3 text-sm" data-testid="namespaces-partial">
 			{#if listingFailure}
-				The warehouses could not be listed ({listingFailure}), so this list shows only namespaces
-				that hold a table: an empty one may be missing.
+				<Alert.Title>
+					The warehouses could not be listed ({listingFailure}), so this list shows only namespaces
+					that hold a table: an empty one may be missing.
+				</Alert.Title>
 			{:else}
 				{#each listing?.unread ?? [] as u (u.warehouse)}
-					<p>
-						The namespaces of warehouse <span class="mono">{u.warehouse}</span> could not be listed
-						({u.reason}), so an empty namespace in it may be missing here.
-					</p>
+					<Alert.Description>
+						The namespaces of warehouse <span class="font-mono">{u.warehouse}</span> could not be
+						listed ({u.reason}), so an empty namespace in it may be missing here.
+					</Alert.Description>
 				{/each}
 			{/if}
-		</div>
+		</Alert.Root>
 	{/if}
 	{#if banner}
-		<div class="banner" class:ok={banner.tone === 'ok'} class:fail={banner.tone === 'fail'}>
-			{banner.text}
-		</div>
+		<Alert.Root
+			live={banner.tone === 'ok' ? 'polite' : 'assertive'}
+			variant={banner.tone === 'ok' ? 'success' : 'destructive'}
+			size="sm"
+			class="mb-3 text-sm"
+		>
+			<Alert.Title>{banner.text}</Alert.Title>
+		</Alert.Root>
 	{/if}
 
 	{#if unauthorized}
-		<div class="empty">
-			<ShieldAlert size={16} />
-			<p>
-				This stack is governed — <a
-					href={resolve(`auth/login?redirect=${encodeURIComponent(page.url.pathname)}`)}>sign in</a
-				> to browse namespaces.
-			</p>
-		</div>
+		<Alert.Root variant="warning" size="sm" class="text-sm">
+			<Alert.Title>
+				You are signed out. <a
+					class="underline"
+					href={resolve(`auth/login?redirect=${encodeURIComponent(page.url.pathname)}`)}>Sign in</a
+				> to see the namespaces.
+			</Alert.Title>
+		</Alert.Root>
 	{:else if offline}
-		<div class="empty">
-			<RefreshCw size={16} />
-			<p>Catalog unreachable (HTTP {lastStatus}) — retrying.</p>
-		</div>
+		<Alert.Root variant="destructive" size="sm" class="text-sm">
+			<Alert.Title
+				>The catalog could not be reached{lastStatus === 0 ? '' : ` (HTTP ${lastStatus})`}. Trying
+				again.</Alert.Title
+			>
+		</Alert.Root>
 	{:else}
-		<div class="toolbar">
+		<div class="mb-2.5 flex flex-wrap items-center gap-2">
 			<DataTableTextFilter bind:value={globalFilter} placeholder="Search namespaces…" />
 			<LabelFilter value={labelFilter} names={labels.names} onchange={onlabelchange} />
 		</div>
@@ -396,9 +404,16 @@
 			<LabelIndexNotice failures={labels.state.failures} filtering={labelFilter !== ''} />
 		{/if}
 		{#if indexFailure !== null}
-			<p class="mut" data-testid="project-index-failed">
-				The namespaces could not be placed in their projects: {indexFailure}.
-			</p>
+			<Alert.Root
+				variant="destructive"
+				size="sm"
+				class="text-sm"
+				data-testid="project-index-failed"
+			>
+				<Alert.Title
+					>The namespaces could not be placed in their projects: {indexFailure}.</Alert.Title
+				>
+			</Alert.Root>
 		{:else}
 			<DataTable
 				{table}
@@ -407,7 +422,7 @@
 					(labelFilter !== '' && labels.state.kind === 'loading')}
 				emptyMessage={labelFilter
 					? `No namespace you can see carries the label ${labelFilter}.`
-					: 'No namespaces visible to you in this project. The list holds only the namespaces your grants reach: ask a project admin for access, or create one in a warehouse you can write to.'}
+					: 'No namespaces visible to you in this project. The list holds only the namespaces you have access to: ask a project admin for access, or create one in a warehouse you can write to.'}
 				onrowclick={openDrawer}
 			/>
 		{/if}
@@ -417,20 +432,22 @@
 <RowDrawer
 	bind:open={drawerOpen}
 	title={drawerRow ? catalogPath(drawerRow.ns) : ''}
-	description="The registry record for this namespace (grouped from the table registry)."
+	description="This namespace’s entry in the catalog."
 >
 	{#if drawerRow}
-		<dl class="rec">
-			<dt>namespace id</dt>
-			<dd class="mono">{drawerRow.ns}<CopyButton value={drawerRow.ns} label="namespace id" /></dd>
-			<dt>warehouse</dt>
-			<dd class="mono">{drawerRow.warehouse}</dd>
-			<dt>labels</dt>
-			<dd><LabelChips labels={drawerRow.labels} /></dd>
-			<dt>tables</dt>
-			<dd class="mono">{drawerRow.count}</dd>
+		<dl class="m-0 grid grid-cols-[max-content_1fr] gap-x-3.5 gap-y-1.5 text-sm">
+			<dt class="text-muted-foreground">namespace id</dt>
+			<dd class="m-0 font-mono break-all">
+				{drawerRow.ns}<CopyButton value={drawerRow.ns} label="namespace id" />
+			</dd>
+			<dt class="text-muted-foreground">warehouse</dt>
+			<dd class="m-0 font-mono">{drawerRow.warehouse}</dd>
+			<dt class="text-muted-foreground">labels</dt>
+			<dd class="m-0"><LabelChips labels={drawerRow.labels} /></dd>
+			<dt class="text-muted-foreground">tables</dt>
+			<dd class="m-0 tabular-nums">{drawerRow.count}</dd>
 		</dl>
-		<div class="jumps">
+		<div class="flex gap-2">
 			<Button variant="outline" size="sm" href={namespaceHref(project, drawerRow.ns)}
 				>Open detail</Button
 			>
@@ -451,97 +468,3 @@
 		/>
 	{/key}
 {/if}
-
-<style>
-	.page {
-		min-width: 0;
-	}
-	header {
-		display: flex;
-		align-items: baseline;
-		gap: 12px;
-		margin-bottom: 18px;
-	}
-	h2 {
-		font-size: var(--text-xl);
-		line-height: var(--text-xl--line-height);
-		letter-spacing: var(--text-xl--letter-spacing);
-		margin: 0;
-	}
-	.sub {
-		color: var(--muted-foreground);
-		font-size: 12px;
-	}
-	.banner {
-		padding: 8px 12px;
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--border);
-		margin-bottom: 12px;
-		font-size: 13px;
-	}
-	.banner.ok {
-		border-color: color-mix(in srgb, var(--success) 45%, var(--border));
-		color: var(--success);
-	}
-	.banner.degraded p {
-		margin: 0;
-	}
-	.banner.degraded {
-		border-color: color-mix(in srgb, var(--warning) 50%, var(--border));
-		background: color-mix(in srgb, var(--warning) 7%, transparent);
-	}
-	.banner.fail {
-		border-color: color-mix(in srgb, var(--destructive) 45%, var(--border));
-		color: var(--destructive);
-	}
-	.toolbar {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		margin-bottom: 10px;
-	}
-	.page :global(.ns-name) {
-		color: var(--foreground);
-		text-decoration: none;
-	}
-	.page :global(.ns-name:hover) {
-		text-decoration: underline;
-	}
-	.page :global(.wh) {
-		color: var(--color-foreground);
-		text-decoration: none;
-	}
-	.page :global(.wh:hover) {
-		text-decoration: underline;
-	}
-	.mut {
-		color: var(--muted-foreground);
-	}
-	.empty {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		color: var(--muted-foreground);
-		padding: 32px 0;
-	}
-	/* drawer record + jump links */
-	.rec {
-		display: grid;
-		grid-template-columns: max-content 1fr;
-		gap: 6px 14px;
-		margin: 0;
-		font-size: 12px;
-	}
-	.rec dt {
-		color: var(--muted-foreground);
-	}
-	.rec dd {
-		margin: 0;
-		color: var(--foreground);
-		word-break: break-all;
-	}
-	.jumps {
-		display: flex;
-		gap: 8px;
-	}
-</style>

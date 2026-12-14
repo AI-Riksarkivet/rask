@@ -14,6 +14,9 @@
 	import { Input } from '@riksarkivet/ui/input';
 	import { Select } from '@riksarkivet/ui/select';
 	import * as Table from '@riksarkivet/ui/table';
+	import * as Alert from '@riksarkivet/ui/alert';
+	import * as Empty from '@riksarkivet/ui/empty';
+	import { Spinner } from '@riksarkivet/ui/spinner';
 	import {
 		KIND_NAMES,
 		LABEL_KINDS,
@@ -145,22 +148,26 @@
 </script>
 
 <section class="mb-6" aria-labelledby="project-labels-heading" data-testid="project-labels">
-	<h2 id="project-labels-heading" class="mb-2 text-sm font-semibold">Labels</h2>
-	<p class="text-muted-foreground mb-2 max-w-[62ch] text-xs">
+	<h2 id="project-labels-heading" class="mb-2 text-sm">Labels</h2>
+	<p class="text-muted-foreground mb-2 max-w-[78ch] text-[0.8125rem]">
 		Labels this project defines, which an owner attaches to a table or a namespace in it to describe
 		it and find it by. A label grants and refuses nothing.
 	</p>
 
 	{#if definitions === undefined}
-		<p class="text-muted-foreground text-xs">Loading labels…</p>
+		<Spinner label="Loading labels…" showLabel />
 	{:else if !definitions.ok}
-		<p class="text-muted-foreground text-xs">
-			The labels could not be read (HTTP {definitions.status}): {definitions.detail}
-		</p>
+		<Alert.Root variant="destructive" size="sm">
+			<Alert.Title>
+				The labels could not be read (HTTP {definitions.status}): {definitions.detail}
+			</Alert.Title>
+		</Alert.Root>
 	{:else if sorted.length === 0}
-		<p class="text-muted-foreground text-xs">This project defines no label yet.</p>
+		<Empty.Root size="sm" align="start">
+			<Empty.Description>This project defines no label yet.</Empty.Description>
+		</Empty.Root>
 	{:else}
-		<Table.Root class="text-xs">
+		<Table.Root class="text-[0.8125rem]">
 			<Table.Header>
 				<Table.Row>
 					<Table.Head>label</Table.Head>
@@ -204,7 +211,7 @@
 
 	{#if definitions?.ok}
 		<form
-			class="border-border mt-3 flex flex-wrap items-end gap-3 rounded-md border p-3 text-xs"
+			class="border-border mt-3 flex flex-wrap items-end gap-3 rounded-md border p-3 text-[0.8125rem]"
 			aria-label={evolving ? `Evolve label ${evolving.name}` : 'Define a label'}
 			onsubmit={(e) => {
 				e.preventDefault();
@@ -287,8 +294,13 @@
 		</form>
 	{/if}
 	{#if message}
-		<p class={['mt-2 text-xs', message.ok ? 'text-success' : 'text-destructive']} role="status">
-			{message.text}
-		</p>
+		<Alert.Root
+			live={message.ok ? 'polite' : 'assertive'}
+			variant={message.ok ? 'success' : 'destructive'}
+			size="sm"
+			class="mt-2"
+		>
+			<Alert.Title>{message.text}</Alert.Title>
+		</Alert.Root>
 	{/if}
 </section>

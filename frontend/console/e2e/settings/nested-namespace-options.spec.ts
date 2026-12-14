@@ -75,11 +75,11 @@ test('a nested id is selectable and survives into the query URL', async ({ page 
 	// the value through the input into `pushUrl` and reads it back off the address bar.
 	await page.goto('/settings/access');
 
-	// The field is `aria-label="Object"` exactly, and only renders when the query kind is NOT 'what'
+	// The field is labelled "Object" exactly, and only renders when the query kind is NOT 'what'
 	// (that branch swaps in an object-TYPE field instead). The default kind is 'why', so it is present
 	// on load — but pin it by the exact label rather than a loose /object/i, which also matches
 	// "Object type" and would silently assert against the wrong input.
-	const object = page.locator('input[aria-label="Object"]');
+	const object = page.getByLabel('Object', { exact: true });
 	await expect(object).toBeVisible();
 	// Wait for the view to finish hydrating before filling OR shooting. The URL-hydration `$effect`
 	// re-runs on `page.url()` changes and the canvas mounts asynchronously, so an early screenshot

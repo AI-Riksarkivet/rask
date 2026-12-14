@@ -83,9 +83,7 @@ test('the gallery: New project is SHOWN disabled to a non-admin, and does not fi
 	// The control itself says it is disabled, and its reason is its description (the design system's
 	// GatedAction), so a screen reader hears both on the button.
 	await expect(button).toHaveAttribute('aria-disabled', 'true');
-	await expect(button).toHaveAccessibleDescription(
-		'needs can_create_project on the estate root (an estate admin)',
-	);
+	await expect(button).toHaveAccessibleDescription('needs estate-admin access');
 	// The keyboard reaches the reason too: focus opens the tooltip.
 	await button.focus();
 	await expect(page.getByRole('status').filter({ hasText: 'New project — needs' })).toBeVisible();

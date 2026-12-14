@@ -151,8 +151,8 @@ test('a denied first create toasts the failure and keeps the dialog open for a r
 	await dialog.getByLabel('Warehouse id', { exact: true }).fill('acme-wh');
 	await dialog.getByRole('button', { name: 'Create project' }).click();
 	// nothing was created — the dialog stays open with the inline error, and no grant ever fired
-	await expect(dialog).toContainText(
-		'Denied: provisioning warehouse acme-wh needs the estate/project-admin rung.',
+	await expect(dialog.getByRole('alert')).toHaveText(
+		'Denied: provisioning warehouse acme-wh needs project-admin or estate-admin access.',
 	);
 	expect(await writtenTuples(page)).toEqual([]);
 	await expect(page.getByRole('dialog')).toBeVisible();

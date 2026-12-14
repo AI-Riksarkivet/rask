@@ -32,7 +32,7 @@ test.beforeEach(async ({ context }, testInfo) => {
 	await signIn(context, { token });
 });
 
-test('`/` opens the reader’s one project, and the picker when there are several', async ({
+test('`/` is Home: it opens no project by itself, and names each project the reader can reach', async ({
 	page,
 }) => {
 	await seed(page, {
@@ -42,16 +42,14 @@ test('`/` opens the reader’s one project, and the picker when there are severa
 		'GET /management/v1/projects/acme': PROJECT,
 	});
 	await page.goto('/');
-	await expect(page).toHaveURL(/\/projects\/acme$/);
+	const projects = page.getByTestId('home-projects');
+	await expect(projects.getByRole('link', { name: 'acme', exact: true })).toHaveAttribute(
+		'href',
+		'/projects/acme',
+	);
+	await expect(page).toHaveURL(/\/$/);
+	await projects.getByRole('link', { name: 'acme', exact: true }).click();
 	await expect(page.getByRole('heading', { name: 'acme', level: 1 })).toBeVisible();
-
-	await seed(page, {
-		'GET /management/v1/warehouses': {
-			warehouses: [WAREHOUSE, { ...WAREHOUSE, id: 'beta-wh', project: 'beta' }],
-		},
-	});
-	await page.goto('/');
-	await expect(page).toHaveURL(/\/projects$/);
 });
 
 test('a reader with no project is told so and shown the principal key to hand an admin', async ({
@@ -91,7 +89,16 @@ test('`/`, the picker and the switcher read one answer: a project reached by a g
 		},
 	});
 	await page.goto('/');
-	await expect(page).toHaveURL(/\/projects$/);
+	const home = page.getByTestId('home-projects');
+	await expect(home.getByRole('link', { name: 'acme', exact: true })).toHaveAttribute(
+		'href',
+		'/projects/acme',
+	);
+	await expect(home.getByRole('link', { name: 'beta', exact: true })).toHaveAttribute(
+		'href',
+		'/projects/beta',
+	);
+	await page.goto('/projects');
 	const main = page.locator('#main-content');
 	await expect(main.getByRole('link', { name: /acme/ })).toHaveAttribute('href', '/projects/acme');
 	await expect(main.getByRole('link', { name: /beta/ })).toHaveAttribute('href', '/projects/beta');

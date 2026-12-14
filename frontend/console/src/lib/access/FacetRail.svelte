@@ -4,6 +4,7 @@
 	// to match the filter can never be used to undo it.
 	import { Button } from '@riksarkivet/ui/button';
 	import { Checkbox } from '@riksarkivet/ui/checkbox';
+	import * as Empty from '@riksarkivet/ui/empty';
 	import { Filter, RotateCcw } from '@lucide/svelte';
 
 	type Props = {
@@ -47,18 +48,18 @@
 </script>
 
 <div class="flex max-h-96 flex-col gap-4 overflow-y-auto" data-slot="facet-rail">
-	<div class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider">
+	<div class="flex items-center gap-1.5 text-[0.6875rem] tracking-wider uppercase">
 		<Filter size={12} /> Filter
 	</div>
 
 	<section class="flex flex-col gap-1">
-		<h3 class="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Type</h3>
+		<h3 class="text-muted-foreground text-[0.6875rem] tracking-wider uppercase">Type</h3>
 		<!-- A DIV, not a <label>. Bits UI renders its checkbox as a <button role="checkbox">, and <button>
 		     is a labelable element — so a wrapping <label> forwards the click back to the control and
 		     every direct click toggled TWICE, netting no change at all. `for`/`id` association keeps the
 		     text clickable without the second fire. Caught by the e2e facet spec. -->
 		{#each types as [type, count] (type)}
-			<div class="flex items-center gap-2 py-0.5 text-xs">
+			<div class="flex items-center gap-2 py-0.5 text-[0.8125rem]">
 				<Checkbox
 					id="facet-type-{type}"
 					checked={selectedTypes.has(type)}
@@ -72,22 +73,22 @@
 				<span class="tabular-nums text-muted-foreground">{count}</span>
 			</div>
 		{:else}
-			<p class="text-xs text-muted-foreground">Nothing on the canvas yet.</p>
+			<Empty.Root size="sm" align="start" class="py-1">
+				<Empty.Description>Nothing on the canvas yet.</Empty.Description>
+			</Empty.Root>
 		{/each}
 	</section>
 
 	<section class="flex flex-col gap-1">
-		<h3 class="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-			Relation
-		</h3>
+		<h3 class="text-muted-foreground text-[0.6875rem] tracking-wider uppercase">Permission</h3>
 		{#each relations as [relation, count] (relation)}
-			<div class="flex items-center gap-2 py-0.5 text-xs">
+			<div class="flex items-center gap-2 py-0.5 text-[0.8125rem]">
 				<Checkbox
 					id="facet-relation-{relation}"
 					checked={selectedRelations.has(relation)}
 					onCheckedChange={() =>
 						onchange({ types: selectedTypes, relations: toggle(selectedRelations, relation) })}
-					aria-label="Filter by relation {relation}"
+					aria-label="Filter by permission {relation}"
 				/>
 				<label for="facet-relation-{relation}" class="flex-1 cursor-pointer truncate font-mono">
 					{relation}
@@ -97,7 +98,7 @@
 		{/each}
 	</section>
 
-	<div class="mt-auto flex flex-col gap-2 pt-2 text-xs text-muted-foreground">
+	<div class="text-muted-foreground mt-auto flex flex-col gap-2 pt-2 text-[0.8125rem]">
 		<span class="tabular-nums">
 			{shown} of {total} node{total === 1 ? '' : 's'} shown
 		</span>

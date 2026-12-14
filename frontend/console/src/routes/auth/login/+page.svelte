@@ -8,6 +8,7 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { auth, initAuth, login, REAUTHENTICATE } from '#lib/auth.svelte.ts';
+	import { Spinner } from '@riksarkivet/ui/spinner';
 	import { sameOriginPath } from '#lib/return-path.ts';
 
 	onMount(async () => {
@@ -24,4 +25,4 @@
 
 <svelte:head><title>Sign in · rask</title></svelte:head>
 
-<main class="text-muted-foreground p-8 text-sm">Redirecting to sign in…</main>
+<main class="p-8"><Spinner label="Redirecting to sign in…" showLabel /></main>

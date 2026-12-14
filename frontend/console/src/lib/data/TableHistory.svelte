@@ -20,16 +20,19 @@
 	//
 	// This file holds the read, the filters and the selection; the table view is `CommitLogTable`, the
 	// selected commit's fields and actions `CommitPanel`, and the branches and tags `TableRefs`.
+	import * as Alert from '@riksarkivet/ui/alert';
 	import { Button } from '@riksarkivet/ui/button';
 	import { Checkbox } from '@riksarkivet/ui/checkbox';
 	import { Input } from '@riksarkivet/ui/input';
-	import { RefreshCw } from '@lucide/svelte';
+	import { StateStrip } from '@riksarkivet/ui/state-strip';
+	import { RefreshCw, X } from '@lucide/svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import CommitLogTable from './CommitLogTable.svelte';
 	import CommitPanel from './CommitPanel.svelte';
 	import { committedAt, isSchemaChange, summarizeChange, type LogRow } from './history';
 	import { fetchTableLog, LOG_PAGE_SIZE } from './remote/catalog.api';
+	import SchemaDiff from './table-detail/SchemaDiff.svelte';
 	import TableRefs from './TableRefs.svelte';
 	import VersionRun from './VersionRun.svelte';
 
@@ -135,6 +138,8 @@
 		return Object.entries(counts).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
 	});
 
+	// The operation filter is one state strip: one filter at a time, none pressed is every commit.
+	const opItems = $derived(opCounts.map(([op, n]) => ({ value: op, label: op, count: n })));
 	const haystack = (row: LogRow): string =>
 		[
 			`v${row.version}`,
@@ -208,76 +213,83 @@
 	);
 </script>
 
-<section class="hist">
-	<h2>Commit log</h2>
-	<p class="mut">
-		Every version of this table, newest first — read out of the Lance transaction log.
+<section class="flex flex-col gap-3" aria-labelledby="commit-log-heading">
+	<h2
+		id="commit-log-heading"
+		class="text-muted-foreground text-[0.6875rem] tracking-[0.07em] uppercase"
+	>
+		Commit log
+	</h2>
+	<p class="text-muted-foreground text-[0.8125rem]">
+		Every version of this table, newest first, as Lance’s transaction log records it.
 	</p>
-	<p class="summary" data-testid="versions-summary">
-		{#if currentVersion !== null}<span>Latest <span class="mono">v{currentVersion}</span></span
+	<p class="flex flex-wrap gap-x-4 gap-y-1 text-[0.8125rem]" data-testid="versions-summary">
+		{#if currentVersion !== null}<span>Latest <span class="font-mono">v{currentVersion}</span></span
 			>{/if}
 		<span>{tags.length} tag{tags.length === 1 ? '' : 's'}</span>
 		<span>{branches.length} branch{branches.length === 1 ? '' : 'es'}</span>
 	</p>
-
 	{#if historyDrift}
-		<div class="banner fail">{historyDrift}</div>
+		<Alert.Root variant="destructive" size="sm"
+			><Alert.Title>{historyDrift}</Alert.Title></Alert.Root
+		>
 	{:else if historyStatus === 404}
-		<div class="banner warn">
-			The commit log of <code>{table}</code> was not found (404) at
-			<code>/management/v1/table/{table}/history</code>: the table may have gone since the page read
-			it. No version is listed rather than one guessed.
-		</div>
+		<Alert.Root variant="warning" size="sm">
+			<Alert.Title>
+				The commit log of <code class="font-mono">{table}</code> was not found: the table may have gone
+				since the page read it. No version is listed rather than one guessed.
+			</Alert.Title>
+		</Alert.Root>
 	{:else if historyStatus === 403}
-		<div class="banner warn">
-			Denied: reading the commit log needs metadata access (<code>can_get_metadata</code>).
-		</div>
+		<Alert.Root variant="warning" size="sm">
+			<Alert.Title
+				>You may not read this table’s commit log: that needs read access to its metadata.</Alert.Title
+			>
+		</Alert.Root>
 	{:else if historyStatus === 401}
-		<div class="banner warn">Sign in to read the commit log.</div>
+		<Alert.Root variant="warning" size="sm"
+			><Alert.Title>Sign in to read the commit log.</Alert.Title></Alert.Root
+		>
 	{:else if historyStatus === 0 && !loading && answer !== undefined}
-		<div class="banner warn">The catalog did not answer the commit-log request.</div>
+		<Alert.Root variant="warning" size="sm">
+			<Alert.Title>The catalog did not answer the commit-log request.</Alert.Title>
+		</Alert.Root>
 	{:else if historyStatus !== 200 && historyStatus !== 0}
-		<div class="banner warn">
-			Commit log unavailable (HTTP {historyStatus}{historyDetail ? ` — ${historyDetail}` : ''}).
-		</div>
+		<Alert.Root variant="warning" size="sm">
+			<Alert.Title>
+				Commit log unavailable (HTTP {historyStatus}{historyDetail ? ` — ${historyDetail}` : ''}).
+			</Alert.Title>
+		</Alert.Root>
 	{/if}
-
-	<div class="toolbar">
-		<!-- Without the commit log there are no rows, so no operation to filter by and no schema toggle. -->
+	<!-- Without the commit log there are no rows, so no operation to filter by and no schema toggle. -->
+	{#if history !== null && opItems.length > 0}
+		<StateStrip
+			items={opItems}
+			label="Filter by operation"
+			multiple={false}
+			bar={false}
+			pressed={opFilter === '' ? [] : [opFilter]}
+			onPressedChange={(next) => (opFilter = next[0] ?? '')}
+		/>
+	{/if}
+	<div class="flex flex-wrap items-center gap-2">
 		{#if history !== null}
-			<div class="chips" role="group" aria-label="Filter by operation">
-				<Button
-					variant="ghost"
-					size="xs"
-					aria-pressed={opFilter === ''}
-					onclick={() => (opFilter = '')}>all {rows.length}</Button
-				>
-				{#each opCounts as [op, n] (op)}
-					<Button
-						variant="ghost"
-						size="xs"
-						aria-pressed={opFilter === op}
-						onclick={() => (opFilter = opFilter === op ? '' : op)}>{op} {n}</Button
-					>
-				{/each}
-			</div>
-			<label class="toggle">
+			<label class="text-muted-foreground flex items-center gap-1.5 text-[0.8125rem]">
 				<Checkbox bind:checked={schemaOnly} />
-				schema changes only
+				Schema changes only
 			</label>
 		{/if}
 		<Input
-			class="h-7 min-w-30 flex-[1_1_160px] font-mono text-xs"
+			class="h-8 min-w-30 flex-[1_1_160px] font-mono text-[0.8125rem]"
 			bind:value={search}
-			placeholder="search predicate, tag…"
+			placeholder="a predicate, a tag, an author…"
 			aria-label="Search the log"
 		/>
-		<Button variant="ghost" size="xs" onclick={reloadLog} disabled={loading}>
-			<RefreshCw size={11} />
-			{loading ? '…' : 'reload'}
+		<Button variant="ghost" size="sm" onclick={reloadLog} disabled={loading}>
+			<RefreshCw aria-hidden="true" />
+			{loading ? 'Reading…' : 'Reload'}
 		</Button>
 	</div>
-
 	<CommitLogTable
 		rows={filtered}
 		empty={rows.length === 0}
@@ -288,29 +300,31 @@
 		{summary}
 	/>
 	{#if olderFailure}
-		<p class="mut" data-testid="older-failed">
-			The older commits could not be read (HTTP {olderFailure.status}{olderFailure.detail
-				? ` — ${olderFailure.detail}`
-				: ''}).
-		</p>
+		<Alert.Root variant="warning" size="sm" data-testid="older-failed">
+			<Alert.Title>
+				The older commits could not be read (HTTP {olderFailure.status}{olderFailure.detail
+					? ` — ${olderFailure.detail}`
+					: ''}).
+			</Alert.Title>
+		</Alert.Root>
 	{/if}
 	{#if nextToken !== null}
-		<Button variant="outline" size="sm" onclick={loadOlder} disabled={loading}>
+		<Button variant="outline" size="sm" class="self-start" onclick={loadOlder} disabled={loading}>
 			Load {LOG_PAGE_SIZE} older commits
 		</Button>
 	{/if}
 	{#if restoreNote}
 		<!-- The advisory outlives the panel: a successful restore closes the selection, and "this write was
 		     NOT checked against the current tip" is exactly the sentence that must not vanish with it. -->
-		<p class="mut">{restoreNote}</p>
+		<Alert.Root variant="info" size="sm"><Alert.Title>{restoreNote}</Alert.Title></Alert.Root>
 	{/if}
-
 	{#if selected}
 		{#key selected.version}
 			<CommitPanel
 				{table}
 				row={selected}
 				{currentVersion}
+				{versionOptions}
 				onclose={() => showVersion(null)}
 				onrestored={restored}
 				onnote={(note) => (restoreNote = note)}
@@ -319,14 +333,20 @@
 		{/key}
 	{:else if unlisted && selectedVersion !== null}
 		{#key `${selectedVersion}@${selectedBranch ?? ''}`}
-			<div class="panel" data-testid="commit-panel">
-				<div class="phead">
-					<span class="mono strong"
+			<div class="bg-card mt-3 flex flex-col gap-3 p-4" data-testid="commit-panel">
+				<div class="flex items-center gap-2">
+					<span class="font-mono text-sm"
 						>v{selectedVersion}{selectedBranch ? ` @ ${selectedBranch}` : ''}</span
 					>
-					<Button variant="ghost" size="xs" onclick={() => showVersion(null)}>close</Button>
+					<Button
+						variant="ghost"
+						size="icon-xs"
+						class="ml-auto"
+						aria-label="Close version {selectedVersion}"
+						onclick={() => showVersion(null)}><X aria-hidden="true" /></Button
+					>
 				</div>
-				<p class="mut">
+				<p class="text-muted-foreground text-[0.8125rem]">
 					{selectedBranch
 						? `This commit is on branch ${selectedBranch}; the log lists main's commits.`
 						: `This commit is older than the newest ${rows.length} read; load older commits to list it.`}
@@ -335,87 +355,6 @@
 			</div>
 		{/key}
 	{/if}
-
 	<TableRefs {table} {tags} {branches} {versionOptions} {onchange} />
+	<SchemaDiff {table} {versionOptions} {currentVersion} />
 </section>
-
-<style>
-	.hist {
-		margin-bottom: 22px;
-	}
-	h2 {
-		font-size: 13px;
-		text-transform: uppercase;
-		letter-spacing: 0.06em;
-		color: var(--muted-foreground);
-		margin: 0 0 8px;
-	}
-	.mut {
-		color: var(--muted-foreground);
-		font-size: 12px;
-		margin: 0 0 8px;
-	}
-	.banner {
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		font-size: 12px;
-		padding: 6px 10px;
-		margin-bottom: 10px;
-	}
-	.banner.warn {
-		border-color: color-mix(in oklab, var(--warning) 45%, transparent);
-		background: color-mix(in oklab, var(--warning) 12%, transparent);
-	}
-	.banner.fail {
-		border-color: color-mix(in oklab, var(--destructive) 45%, transparent);
-		background: color-mix(in oklab, var(--destructive) 12%, transparent);
-	}
-	.panel {
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		margin-top: 12px;
-		padding: 12px;
-	}
-	.phead {
-		align-items: center;
-		display: flex;
-		gap: 8px;
-		margin-bottom: 8px;
-	}
-	.strong {
-		font-weight: 600;
-	}
-	.toolbar {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 8px;
-		align-items: center;
-		margin-bottom: 10px;
-	}
-	.chips {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 4px;
-	}
-	.toggle {
-		align-items: center;
-		color: var(--muted-foreground);
-		display: flex;
-		font-size: 12px;
-		gap: 4px;
-	}
-	.summary {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 4px 16px;
-		margin: 0 0 12px;
-		font-size: 13px;
-	}
-	.mono {
-		font-family: var(--font-mono, ui-monospace, monospace);
-	}
-	code {
-		font-family: var(--font-mono, ui-monospace, monospace);
-		font-size: 11px;
-	}
-</style>

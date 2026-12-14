@@ -6,7 +6,10 @@
 	//
 	// Split out of TableDetail.svelte (#98). Mounted under the parent's `{#key table}`, so the
 	// instance never survives a navigation.
+	import * as Alert from '@riksarkivet/ui/alert';
 	import { Button } from '@riksarkivet/ui/button';
+	import * as Empty from '@riksarkivet/ui/empty';
+	import * as Field from '@riksarkivet/ui/field';
 	import { Input } from '@riksarkivet/ui/input';
 	import { Select } from '@riksarkivet/ui/select';
 	import { requestBinary } from '#lib/http.ts';
@@ -54,73 +57,60 @@
 	});
 </script>
 
-<section>
-	<h2>Blob preview</h2>
+<section class="mb-5" aria-labelledby="blob-heading">
+	<h2
+		id="blob-heading"
+		class="text-muted-foreground mb-2 text-[0.8125rem] tracking-wider uppercase"
+	>
+		Blob preview
+	</h2>
 	{#if blobColumns.length === 0}
-		<p class="mut">No blob columns on this table.</p>
+		<Empty.Root size="sm" align="start" class="py-0">
+			<Empty.Description class="group-data-[size=sm]/empty:text-sm"
+				>No blob columns on this table.</Empty.Description
+			>
+		</Empty.Root>
 	{:else}
-		<div class="refs">
+		<div class="mb-1.5 flex flex-wrap items-end gap-1.5">
 			<Select
 				bind:value={blobCol}
 				ariaLabel="Blob column"
 				placeholder="column…"
 				options={blobColumns.map((c) => ({ value: c, label: c }))}
 			/>
-			<Input
-				class="h-7 w-38 font-mono text-xs"
-				type="number"
-				min="0"
-				placeholder="row"
-				bind:value={blobRow}
-			/>
+			<Field.Root label="Row number">
+				{#snippet children(control)}
+					<Input
+						{...control}
+						class="h-7 w-38 font-mono text-[0.8125rem]"
+						type="number"
+						min="0"
+						bind:value={blobRow}
+					/>
+				{/snippet}
+			</Field.Root>
 			<Button size="sm" disabled={!blobCol || blobRow == null} onclick={previewBlob}>Preview</Button
 			>
 		</div>
 		{#if blobError}
-			<p class="mut">Blob unavailable — {blobError}</p>
+			<Alert.Root live="assertive" variant="destructive" size="sm" class="text-[0.8125rem]">
+				<Alert.Title>Blob unavailable — {blobError}</Alert.Title>
+			</Alert.Root>
 		{/if}
 		{#if blobSrc}
 			{#if blobFailed}
-				<p class="mut">
+				<p class="text-muted-foreground text-sm">
 					<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- a blob: URL, not a route -->
 					Not an inline-previewable image — <a href={blobSrc} download>save the blob</a>.
 				</p>
 			{:else}
-				<img class="blob" src={blobSrc} alt="blob preview" onerror={() => (blobFailed = true)} />
+				<img
+					class="border-border mt-2.5 block max-h-80 max-w-full border"
+					src={blobSrc}
+					alt="blob preview"
+					onerror={() => (blobFailed = true)}
+				/>
 			{/if}
 		{/if}
 	{/if}
 </section>
-
-<style>
-	section {
-		margin-bottom: 22px;
-	}
-	h2 {
-		font-size: 13px;
-		text-transform: uppercase;
-		letter-spacing: 0.06em;
-		color: var(--muted-foreground);
-		margin: 0 0 8px;
-	}
-	.mut {
-		color: var(--muted-foreground);
-		font-size: 12px;
-	}
-	.refs {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: 6px;
-		margin-bottom: 6px;
-		font-size: 12px;
-	}
-	.blob {
-		display: block;
-		max-width: 100%;
-		max-height: 320px;
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		margin-top: 10px;
-	}
-</style>

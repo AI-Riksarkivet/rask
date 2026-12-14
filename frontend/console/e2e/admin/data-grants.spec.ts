@@ -79,24 +79,27 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 	});
 });
 
-test('grant writes a base rung and shows the result', async ({ page }) => {
+test('grant writes a base access level and shows the result', async ({ page }) => {
 	await page.goto('/projects/acme/tables/db1%24t');
 	await page.getByRole('tab', { name: 'access' }).click();
-	await expect(page.locator('table.acl')).toContainText('can_read_data');
+	// Who can do each action is drawn closed under its summary; opened, its table names each action.
+	const effective = page.getByTestId('grants-effective');
+	await effective.getByRole('button', { name: /^Who can do each action/ }).click();
+	await expect(effective.getByRole('table')).toContainText('can_read_data');
 	// The object belongs to no project the reader can name, so the picker is a plain field for a key.
 	await page.getByRole('textbox', { name: 'Grant to', exact: true }).fill('bob');
 	// The manage form's rung picker is the design system's Select (bits-ui) — open by its aria-label, click option.
-	await page.getByLabel('Grant rung').click();
+	await page.getByLabel('Access level to grant').click();
 	await page.getByRole('option', { name: 'reader', exact: true }).click();
 	await page.getByRole('button', { name: 'Grant', exact: true }).click();
-	await expect(page.locator('.verdict.ok')).toContainText('granted to');
+	await expect(page.getByTestId('grant-result')).toContainText('granted to');
 	expect(await callTo(page, `/management/v1/table/${TABLE}/access/grant`)).toMatchObject({
 		method: 'POST',
 		body: { user: 'bob', relation: 'reader' },
 	});
 	// The review re-fetches after the write (the command refreshes it single-flight) — the ACL is
 	// still on screen, read back from the server rather than left as the pre-write render.
-	await expect(page.locator('table.acl')).toContainText('can_write_data');
+	await expect(effective.getByRole('table')).toContainText('can_write_data');
 });
 
 test('revoke hits the revoke endpoint', async ({ page }) => {
@@ -104,10 +107,10 @@ test('revoke hits the revoke endpoint', async ({ page }) => {
 	await page.getByRole('tab', { name: 'access' }).click();
 	// The object belongs to no project the reader can name, so the picker is a plain field for a key.
 	await page.getByRole('textbox', { name: 'Grant to', exact: true }).fill('bob');
-	await page.getByLabel('Grant rung').click();
+	await page.getByLabel('Access level to grant').click();
 	await page.getByRole('option', { name: 'writer', exact: true }).click();
 	await page.getByRole('button', { name: 'Revoke', exact: true }).click();
-	await expect(page.locator('.verdict.ok')).toContainText('revoked from');
+	await expect(page.getByTestId('grant-result')).toContainText('revoked from');
 	expect(await callTo(page, `/management/v1/table/${TABLE}/access/revoke`)).toMatchObject({
 		method: 'POST',
 		body: { user: 'bob', relation: 'writer' },

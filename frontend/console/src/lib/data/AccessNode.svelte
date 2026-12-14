@@ -26,7 +26,7 @@
 
 	let { data }: NodeProps<AccessNodeType> = $props();
 
-	// icon + accent per FGA type. Subjects (who) are blue; the focus object amber; containers grey.
+	// An icon per FGA type.
 	const ICONS: Record<string, typeof User> = {
 		user: User,
 		role: ShieldCheck,
@@ -39,63 +39,31 @@
 	const kind = $derived(
 		['user', 'role'].includes(data.fgaType) ? 'subject' : data.focus ? 'focus' : 'container',
 	);
-	const accent = $derived(
-		kind === 'subject' ? '#6aa9ff' : kind === 'focus' ? 'var(--warning, #ffc14d)' : '#8aa0bd',
-	);
+	// The border carries the kind, from the tokens so it follows every theme: a subject (who) the
+	// primary, the focus object the warning tone, a container the muted ink.
+	const BORDER: Record<string, string> = {
+		subject: 'border-primary',
+		focus: 'border-2 border-warning',
+		container: 'border-muted-foreground',
+	};
 </script>
 
 <div
-	class="node {kind}"
-	class:selected={data.selected}
-	style:--accent={accent}
+	class={[
+		'text-foreground flex max-w-[200px] min-w-[120px] items-center gap-[7px] rounded-sm border-[1.5px] bg-linear-to-b from-muted to-card px-2.5 py-1.5 shadow-md',
+		BORDER[kind],
+		data.selected && 'outline-success outline-2 outline-offset-2',
+	]}
 	{@attach pop(data.fgaId)}
 >
 	<Handle type="target" position={Position.Left} />
 	<Icon size={13} />
-	<div class="body">
+	<div class="min-w-0">
 		<!-- #87: node labels carry raw OIDC subs; Subject keeps the full value on `title`. -->
-		<div class="label"><Subject value={data.label} /></div>
-		<div class="type">{data.fgaType}</div>
+		<div class="truncate text-xs"><Subject value={data.label} /></div>
+		<div class="text-muted-foreground text-[0.6875rem] tracking-[0.05em] uppercase">
+			{data.fgaType}
+		</div>
 	</div>
 	<Handle type="source" position={Position.Right} />
 </div>
-
-<style>
-	.node {
-		display: flex;
-		align-items: center;
-		gap: 7px;
-		min-width: 120px;
-		max-width: 200px;
-		padding: 6px 10px;
-		border: 1.5px solid var(--accent);
-		border-radius: var(--radius-sm, 6px);
-		background: linear-gradient(180deg, var(--muted), var(--card));
-		color: var(--foreground);
-		font-family: ui-sans-serif, system-ui, sans-serif;
-		box-shadow: var(--shadow, 0 2px 8px rgb(0 0 0 / 0.2));
-	}
-	.node.focus {
-		border-width: 2px;
-	}
-	.node.selected {
-		outline: 2px solid #46f9b8;
-		outline-offset: 2px;
-	}
-	.body {
-		min-width: 0;
-	}
-	.label {
-		font-size: 12px;
-		font-weight: 600;
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
-	}
-	.type {
-		font-size: 9.5px;
-		text-transform: uppercase;
-		letter-spacing: 0.05em;
-		color: var(--muted-foreground);
-	}
-</style>

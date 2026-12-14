@@ -6,6 +6,9 @@
 	import { Trash2 } from '@lucide/svelte';
 	import { Button } from '@riksarkivet/ui/button';
 	import { Select } from '@riksarkivet/ui/select';
+	import * as Alert from '@riksarkivet/ui/alert';
+	import * as Empty from '@riksarkivet/ui/empty';
+	import { Spinner } from '@riksarkivet/ui/spinner';
 	import { Subject } from '#lib/access/identity/index.ts';
 	import { refusalReason } from '#lib/access/levels.ts';
 	import { principalKey } from '#lib/access/principal.ts';
@@ -95,18 +98,22 @@
 
 <div class="flex flex-col gap-2" data-testid="role-assignees">
 	{#if answer === undefined}
-		<p class="text-muted-foreground text-xs">Reading who is in it…</p>
+		<Spinner label="Reading who is in it…" showLabel />
 	{:else if !answer.ok}
-		<p class="text-muted-foreground text-xs">
-			Who is in role {role.name} could not be read: {refusalReason(answer.status, answer.detail)}.
-		</p>
+		<Alert.Root variant="warning" size="sm">
+			<Alert.Title>
+				Who is in role {role.name} could not be read: {refusalReason(answer.status, answer.detail)}.
+			</Alert.Title>
+		</Alert.Root>
 	{:else if assignees.length === 0}
-		<p class="text-muted-foreground text-xs">No one is in this role.</p>
+		<Empty.Root size="sm" align="start" class="py-1">
+			<Empty.Description>No one is in this role.</Empty.Description>
+		</Empty.Root>
 	{:else}
 		<ul class="m-0 flex list-none flex-col gap-1 p-0" aria-label={`Assignees of role ${role.name}`}>
 			{#each assignees as user (user)}
 				{@const nested = roleIdOf(user)}
-				<li class="flex items-center gap-2 text-xs" data-testid="assignee">
+				<li class="flex items-center gap-2 text-[0.8125rem]" data-testid="assignee">
 					{#if nested !== null}<span>role {roleName(nested)}</span>{/if}
 					<Subject value={user} />
 					{#if writable}
@@ -150,8 +157,12 @@
 	{/if}
 
 	{#if message}
-		<p class={['text-xs', message.ok ? 'text-success' : 'text-destructive']} role="status">
-			{message.text}
-		</p>
+		<Alert.Root
+			live={message.ok ? 'polite' : 'assertive'}
+			variant={message.ok ? 'success' : 'destructive'}
+			size="sm"
+		>
+			<Alert.Title>{message.text}</Alert.Title>
+		</Alert.Root>
 	{/if}
 </div>

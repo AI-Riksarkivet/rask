@@ -4,14 +4,17 @@
 	import { page } from '$app/state';
 	import { appearance } from '@riksarkivet/ui/appearance';
 	import { APPEARANCE } from '#lib/appearance-options.ts';
-	import { Toaster } from 'svelte-sonner';
+	import { Toaster } from '@riksarkivet/ui/toast';
 	import { AppShell } from '#lib/shell/index.ts';
-	import { Button } from '@riksarkivet/ui/button';
+	import SessionEndedNotice from '#lib/session/SessionEndedNotice.svelte';
+	import { intoOpenModal } from '#lib/session/into-open-modal.ts';
 	import type { Snippet } from 'svelte';
 	import { auth, expired, login, logout, renew } from '#lib/auth.svelte.ts';
 	import { activity } from '#lib/activity.svelte.ts';
 	import { areaOf, consoleSidebar, GROUP_NAMES, PAGE_NAMES } from '#lib/nav.ts';
 	import { catalogTrail } from '#lib/catalog-trail.ts';
+	import { ancestorReads } from '#lib/pages/ancestors.ts';
+	import { missingObject } from '#lib/pages/missing-object.svelte.ts';
 	import { isEstateAdmin } from '#lib/estate-admin.ts';
 	import { fetchServedWarehouses, fetchWarehouses } from '#lib/data/remote/warehouses.api.ts';
 	import { estateWarehouseIds } from '#lib/data/project-of.ts';
@@ -95,6 +98,28 @@
 			});
 		});
 	});
+	// On a missing or hidden object's page, the breadcrumb links only the ancestors the catalog answered: one it
+	// did not (or has not yet) is plain text, so the trail never sends the reader to a second "no such object".
+	// The reads and their answers are separate deriveds: a derived does not track the state of a read it created.
+	const ancestorChecks = $derived(
+		missingObject.current === null
+			? null
+			: ancestorReads(
+					missingObject.current.scope,
+					missingObject.current.kind,
+					missingObject.current.id,
+				),
+	);
+	const trail = $derived.by(() => {
+		const crumbs = catalogTrail(page.route.id, page.params);
+		if (crumbs === null || ancestorChecks === null) return crumbs;
+		const exists = new Map(ancestorChecks.map((a) => [a.href, a.read.current?.ok === true]));
+		return crumbs.map((crumb) =>
+			exists.has(crumb.href)
+				? { ...crumb, page: crumb.page && exists.get(crumb.href) === true }
+				: crumb,
+		);
+	});
 </script>
 
 <Toaster />
@@ -130,26 +155,22 @@
 	{pageNav}
 	pages={PAGE_NAMES}
 	groups={GROUP_NAMES}
-	trail={catalogTrail(page.route.id, page.params)}
+	{trail}
 	sidebarHeader={switcher}
 	headerActions={palette}
 	activity={activityFeed}
 	onsignout={signOut}
 >
 	{#if auth.ended}
-		<div
-			role="alert"
-			class="flex flex-wrap items-center gap-3 border-b border-border bg-muted px-4 py-2 text-sm"
-		>
-			<p class="min-w-0 flex-1">
-				Your sign-in has ended, so nothing more can be read or saved from this page. What you typed
-				is still here: copy anything you want to keep, then sign in again.
-			</p>
-			<Button size="sm" onclick={signInAgain}>Sign in again</Button>
+		<!-- Floats above every layer, a modal's scrim included: a session can end while a dialog holds a draft, and
+		     the way to sign in again must stay within reach without closing it. An open modal also gets its own copy
+		     (`intoOpenModal`), since its focus scope keeps the keyboard away from the page. -->
+		<div class="contents" {@attach intoOpenModal(signInAgain)}>
+			<SessionEndedNotice onsignin={signInAgain} floating />
 		</div>
 	{/if}
 	{#if canvasArea}
-		<div class="canvas-scroll">
+		<div class="flex min-h-0 flex-[1_1_0] flex-col overflow-y-auto">
 			{@render children()}
 		</div>
 	{:else}
@@ -158,13 +179,3 @@
 		</div>
 	{/if}
 </AppShell>
-
-<style>
-	.canvas-scroll {
-		display: flex;
-		flex-direction: column;
-		flex: 1 1 0;
-		min-height: 0;
-		overflow-y: auto;
-	}
-</style>

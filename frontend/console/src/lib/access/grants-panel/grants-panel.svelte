@@ -29,6 +29,16 @@
 	import * as Collapsible from '@riksarkivet/ui/collapsible';
 	import { ChevronRight } from '@lucide/svelte';
 	import DeclaredInGit, { DECLARED_GRANT_REASON } from '#lib/data/DeclaredInGit.svelte';
+	import * as Alert from '@riksarkivet/ui/alert';
+	import { Badge } from '@riksarkivet/ui/badge';
+	import * as Empty from '@riksarkivet/ui/empty';
+	import { Spinner } from '@riksarkivet/ui/spinner';
+	import * as Table from '@riksarkivet/ui/table';
+
+	/** A section after the first: a hairline above it. */
+	const SECTION = 'border-border/55 flex flex-col gap-1.5 border-t pt-2';
+	/** A section's heading, a label: small, uppercase, muted. */
+	const HEADING = 'text-muted-foreground m-0 text-[0.6875rem] tracking-[0.05em] uppercase';
 
 	let { kind, id }: { kind: GrantKind; id: string } = $props();
 
@@ -178,113 +188,152 @@
 	<!-- The full subject with a copy control: no directory resolves an id to a name, and the raw value
 	     is what a grant or a support ticket needs. A role is named too, beside its id. -->
 	{#if user === '*'}
-		<span class="who mono wild">everyone (*)</span>
+		<Badge variant="warning">everyone (*)</Badge>
 	{:else}
 		{@const name = subjectName(user)}
-		{#if name}<span class="role">{name}</span>{/if}
+		{#if name}<span class="mr-1">{name}</span>{/if}
 		<Subject value={user} class="bg-muted border-border mr-1 mb-[3px] rounded-sm border px-1.5" />
 	{/if}
 {/snippet}
 
-<div class="flex flex-col gap-3" data-testid="access-grants">
-	<section class="sub first" data-testid="grants-held">
-		<h3>Grants held</h3>
-		<p class="mut">Each grant on this {kind} and on what contains it, at the level it is made.</p>
+<!-- A section's heading is a label: small, uppercase, muted. -->
+{#snippet heading(text: string)}
+	<h3 class={HEADING}>{text}</h3>
+{/snippet}
+
+<div class="flex flex-col gap-3 text-[0.8125rem]" data-testid="access-grants">
+	<section class="flex flex-col gap-1.5" data-testid="grants-held">
+		{@render heading('Grants held')}
+		<p class="text-muted-foreground">
+			Each grant on this {kind} and on what contains it, at the level it is made.
+		</p>
 		{#if rows.length > 0}
-			<table class="acl">
-				<thead><tr><th>who</th><th>rung</th><th>held on</th></tr></thead>
-				<tbody>
+			<Table.Root class="w-auto text-[0.8125rem]">
+				<Table.Header>
+					<Table.Row>
+						<Table.Head class="pl-0">who</Table.Head>
+						<Table.Head>access level</Table.Head>
+						<Table.Head>held on</Table.Head>
+					</Table.Row>
+				</Table.Header>
+				<Table.Body>
 					{#each rows as row (`${row.level.kind}:${row.level.id}:${row.subject}:${row.rung}`)}
-						<tr>
-							<td><div class="whos">{@render who(row.subject)}</div></td>
-							<td class="mono rel">
+						<!-- Every cell of a row starts on its first line's baseline, so a grant reads across as one
+						     line however far its who wraps. Each cell stays a table cell, never a flex box: a flex
+						     box is no cell, and its row's other cells then line up against an anonymous one. -->
+						<Table.Row class="hover:bg-transparent">
+							<Table.Cell class="pl-0 align-baseline whitespace-normal">
+								<div class="flex flex-wrap items-baseline gap-1">{@render who(row.subject)}</div>
+							</Table.Cell>
+							<Table.Cell class="text-muted-foreground align-baseline font-mono">
 								{row.rung}
 								{#if declared.has(declaredKey(row.level, row.subject, row.rung))}
 									<DeclaredInGit reason={DECLARED_GRANT_REASON} />
 								{/if}
-							</td>
-							<td class="held">
+							</Table.Cell>
+							<Table.Cell class="align-baseline whitespace-normal [overflow-wrap:anywhere]">
 								{#if row.own}
 									this {kind}
 								{:else}
 									{@render levelLink(row.level)}
 								{/if}
-							</td>
-						</tr>
+							</Table.Cell>
+						</Table.Row>
 					{/each}
-				</tbody>
-			</table>
+				</Table.Body>
+			</Table.Root>
 		{:else if !loading}
-			<p class="mut">No grant you can see is held on this {kind} or on what contains it.</p>
+			<Empty.Root size="sm" align="start" class="py-1">
+				<Empty.Description>
+					No grant you can see is held on this {kind} or on what contains it.
+				</Empty.Description>
+			</Empty.Root>
 		{/if}
 		{#each notes as note (note.key)}
-			<p class="mut">{note.text}</p>
+			<Alert.Root variant="info" size="sm"><Alert.Title>{note.text}</Alert.Title></Alert.Root>
 		{/each}
 		{#if loading}
-			<p class="mut">Reading the grants held…</p>
+			<Spinner label="Reading the grants held…" showLabel />
 		{/if}
 	</section>
 
 	<!-- Closed by default: it repeats the principals the grants above already name across every action,
 	     and would push Why and Grant or revoke far down. Its read is made as the panel renders all the
 	     same, since Why offers these actions and is gated on the same listing. -->
-	<section class="sub" data-testid="grants-effective">
+	<section class={SECTION} data-testid="grants-effective">
 		<Collapsible.Root>
-			<h3>
-				<Collapsible.Trigger class="summary">
-					<ChevronRight size={12} class="chev" aria-hidden="true" />
+			<h3 class={HEADING}>
+				<Collapsible.Trigger
+					class="group hover:text-foreground focus-visible:outline-ring inline-flex cursor-pointer items-center gap-1 text-left uppercase focus-visible:outline-2 focus-visible:outline-offset-2"
+				>
+					<ChevronRight
+						size={12}
+						class="transition-transform group-data-[state=open]:rotate-90"
+						aria-hidden="true"
+					/>
 					{effectiveSummary}
 				</Collapsible.Trigger>
 			</h3>
-			<Collapsible.Content>
-				<p class="mut">
+			<Collapsible.Content class="flex flex-col gap-1.5">
+				<p class="text-muted-foreground">
 					On this {kind}, including access inherited from what contains it and through roles.
 				</p>
 				<!-- A listing still out or refused is said in the summary line, so the closed section never
 				     hides it. -->
 				{#if effective?.ok}
 					{#if held.length > 0}
-						<table class="acl">
-							<thead><tr><th>action</th><th>who</th></tr></thead>
-							<tbody>
+						<Table.Root class="w-auto text-[0.8125rem]">
+							<Table.Header>
+								<Table.Row>
+									<Table.Head class="pl-0">action</Table.Head>
+									<Table.Head>who</Table.Head>
+								</Table.Row>
+							</Table.Header>
+							<Table.Body>
 								{#each held as grant (grant.relation)}
-									<tr>
-										<td class="mono rel">{grant.relation}</td>
-										<td
-											><div class="whos">
+									<Table.Row class="hover:bg-transparent">
+										<Table.Cell class="text-muted-foreground pl-0 align-baseline font-mono">
+											{grant.relation}
+										</Table.Cell>
+										<Table.Cell class="align-baseline whitespace-normal">
+											<div class="flex flex-wrap items-baseline gap-1">
 												{#each grant.users as user (user)}{@render who(user)}{/each}
-											</div></td
-										>
-									</tr>
+											</div>
+										</Table.Cell>
+									</Table.Row>
 								{/each}
-							</tbody>
-						</table>
+							</Table.Body>
+						</Table.Root>
 					{:else}
-						<p class="mut">No one you can see can act on this {kind}.</p>
+						<Empty.Root size="sm" align="start" class="py-1">
+							<Empty.Description>No one you can see can act on this {kind}.</Empty.Description>
+						</Empty.Root>
 					{/if}
 					{#if effective.data.truncated}
-						<p class="mut">
-							The catalog cut these lists at its ceiling, so more can act than are shown.
-						</p>
+						<Alert.Root variant="info" size="sm">
+							<Alert.Title>
+								The catalog cut these lists at its ceiling, so more can act than are shown.
+							</Alert.Title>
+						</Alert.Root>
 					{/if}
 				{/if}
 			</Collapsible.Content>
 		</Collapsible.Root>
 	</section>
 
-	<section class="sub">
-		<h3>Why</h3>
+	<section class={SECTION}>
+		{@render heading('Why')}
 		{#if effective?.ok}
 			<WhyAccess {levels} {project} {relations} />
 		{:else if effective !== undefined}
-			<p class="mut">
+			<p class="text-muted-foreground">
 				Asking why someone holds an action here needs the same grant as seeing who holds it here.
 			</p>
 		{/if}
 	</section>
 
-	<section class="sub">
-		<h3>Grant or revoke</h3>
+	<section class={SECTION}>
+		{@render heading('Grant or revoke')}
 		<GrantForm
 			{kind}
 			{project}
@@ -298,100 +347,3 @@
 		/>
 	</section>
 </div>
-
-<style>
-	.mut {
-		color: var(--muted-foreground);
-		font-size: 12px;
-		margin: 0;
-	}
-	.sub.first {
-		border-top: none;
-		padding-top: 0;
-	}
-	h3 :global(.summary) {
-		display: inline-flex;
-		align-items: center;
-		gap: 4px;
-		font: inherit;
-		letter-spacing: inherit;
-		text-transform: inherit;
-		color: inherit;
-		background: none;
-		border: none;
-		padding: 0;
-		cursor: pointer;
-		text-align: left;
-	}
-	h3 :global(.summary:hover) {
-		color: var(--foreground);
-	}
-	h3 :global(.summary:focus-visible) {
-		outline: 2px solid var(--ring);
-		outline-offset: 2px;
-	}
-	h3 :global(.summary[data-state='open'] .chev) {
-		transform: rotate(90deg);
-	}
-	.role {
-		font-size: 12px;
-		margin-right: 4px;
-	}
-	.sub {
-		border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
-		padding-top: 8px;
-	}
-	h3 {
-		color: var(--muted-foreground);
-		font-size: 11px;
-		font-weight: 500;
-		letter-spacing: 0.05em;
-		text-transform: uppercase;
-		margin: 0 0 6px;
-	}
-	.acl {
-		border-collapse: collapse;
-		font-size: 12px;
-		max-width: 100%;
-	}
-	.acl th {
-		text-align: left;
-		color: var(--muted-foreground);
-		font-weight: 500;
-		padding: 2px 14px 2px 0;
-	}
-	/* Every cell of a row starts on its first line's baseline, so a grant reads across as one line
-	   however far its who wraps. Each cell stays a table cell, never a flex box: a flex box is no
-	   cell, and its row's other cells then line up against an anonymous one. */
-	.acl td {
-		padding: 2px 14px 2px 0;
-		vertical-align: baseline;
-	}
-	.rel {
-		color: var(--muted-foreground);
-		white-space: nowrap;
-	}
-	.held {
-		overflow-wrap: anywhere;
-	}
-	.held :global(a) {
-		color: var(--foreground);
-	}
-	.whos {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 4px;
-		align-items: baseline;
-	}
-	.who {
-		display: inline-block;
-		background: var(--muted);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		padding: 0 6px;
-		margin: 0 4px 3px 0;
-	}
-	.who.wild {
-		border-color: color-mix(in srgb, var(--warning) 55%, var(--border));
-	}
-</style>

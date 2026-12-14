@@ -4,6 +4,9 @@
 	// gated at the catalog, so the page reads it only for an estate admin and hands this section the
 	// read (or none); anyone else sees a quiet denial, not an error.
 	import { resolve } from '$app/paths';
+	import * as Alert from '@riksarkivet/ui/alert';
+	import * as Empty from '@riksarkivet/ui/empty';
+	import { Spinner } from '@riksarkivet/ui/spinner';
 	import ControlEventLine from '#lib/admin/ControlEventLine.svelte';
 	import type { projectEvents } from '#lib/remote/warehouses.api.ts';
 
@@ -16,48 +19,38 @@
 	);
 </script>
 
-<section>
-	<h2>Governance changes</h2>
+<section class="mb-6 flex flex-col gap-2">
+	<h2 class="text-sm">Governance changes</h2>
 	{#if denied}
-		<p class="mut">
-			The event feed is estate-admin gated — ask an estate admin, or check
-			<a href={resolve('/admin/events')}>the estate stream</a>.
-		</p>
+		<Alert.Root variant="info" size="sm" class="text-[0.8125rem]">
+			<Alert.Title>
+				Only an estate admin can read the event feed — ask one, or check
+				<a class="underline underline-offset-2" href={resolve('/admin/events')}>the estate stream</a
+				>.
+			</Alert.Title>
+		</Alert.Root>
+	{:else if answer === undefined}
+		<Spinner label="Loading governance changes…" showLabel />
 	{:else if events === null}
-		<p class="mut">Events unavailable right now.</p>
+		<Alert.Root variant="destructive" size="sm" class="text-[0.8125rem]">
+			<Alert.Title>Events unavailable right now.</Alert.Title>
+		</Alert.Root>
 	{:else if events.length === 0}
-		<p class="mut">
-			No governance changes on this project since the catalog started: its feed holds only those.
-		</p>
+		<Empty.Root size="sm" align="start" class="py-1">
+			<Empty.Title>
+				No governance changes on this project since the catalog started: its feed holds only those.
+			</Empty.Title>
+		</Empty.Root>
 	{:else}
-		<ul class="evlist">
+		<ul class="m-0 list-none p-0 text-[0.8125rem]">
 			{#each events as e (e.event_id)}
 				<ControlEventLine event={e} />
 			{/each}
 		</ul>
-		<p class="mut">
-			<a href={resolve('/admin/events')}>All events, live and filterable →</a>
+		<p class="text-[0.8125rem]">
+			<a class="text-primary hover:underline" href={resolve('/admin/events')}
+				>All events, live and filterable →</a
+			>
 		</p>
 	{/if}
 </section>
-
-<style>
-	section {
-		margin-bottom: 26px;
-	}
-	h2 {
-		font-size: 14px;
-		margin: 0 0 8px;
-	}
-	.mut {
-		color: var(--muted-foreground);
-		font-size: 12px;
-		margin: 4px 0;
-	}
-	.evlist {
-		list-style: none;
-		margin: 0;
-		padding: 0;
-		font-size: 12px;
-	}
-</style>

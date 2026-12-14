@@ -1,6 +1,6 @@
 <script lang="ts">
 	// One control event, as every list of them prints it: the action, the object by its name, for a
-	// grant the relation and the subject it names, the actor, and the full local date and time with
+	// grant the access level and the subject it names, the actor, and the full local date and time with
 	// its zone. Each principal is its key, the form the access doors take back, on one line.
 	import { formatZoned } from '@riksarkivet/ui/utils';
 	import { Subject } from '#lib/access/identity/index.ts';
@@ -12,86 +12,37 @@
 	const grant = $derived(grantDetail(event));
 </script>
 
-<li class="event">
-	<span class="action">{event.action.replaceAll('_', ' ')}</span>
-	<span class="obj mono" title={event.object_id}>{objectLabel(event)}</span>
-	<time class="ts mono" datetime={event.occurred_at}>{formatZoned(event.occurred_at)}</time>
+<!-- One row on a desktop (action, object, time) with who beneath the object; one column below 861 px,
+     the time last. -->
+<li
+	class="border-border/45 text-muted-foreground grid grid-cols-1 items-baseline gap-x-3 gap-y-0.5 border-b py-1.5 text-[0.8125rem] min-[861px]:grid-cols-[9rem_minmax(0,1fr)_auto]"
+>
+	<span class="text-foreground">{event.action.replaceAll('_', ' ')}</span>
+	<span class="min-w-0 font-mono [overflow-wrap:anywhere]" title={event.object_id}
+		>{objectLabel(event)}</span
+	>
+	<time class="font-mono whitespace-nowrap max-[860px]:order-last" datetime={event.occurred_at}
+		>{formatZoned(event.occurred_at)}</time
+	>
 	<!-- Who: the grant's subject and the actor share the row beneath, each on one line, so a key has
-	     the width of the list rather than a fifth of it and is cut only where that room ends. -->
-	<span class="who">
+	     the width of the list rather than a fifth of it and is cut only where that room ends. Each
+	     principal keeps its introducing words whole, and its key takes the rest of the line. -->
+	<span class="flex min-w-0 flex-wrap gap-x-4 min-[861px]:col-span-2 min-[861px]:col-start-2">
 		{#if grant}
-			<span class="part">
-				<span class="mono word">{grant.relation}</span>
-				<span class="word">{event.action === 'grant_revoked' ? 'from' : 'to'}</span>
+			<span class="flex max-w-full min-w-0 items-baseline gap-1">
+				<span class="flex-none font-mono whitespace-nowrap">{grant.relation}</span>
+				<span class="flex-none whitespace-nowrap"
+					>{event.action === 'grant_revoked' ? 'from' : 'to'}</span
+				>
 				<Subject value={principalKey(grant.subject)} truncate />
-				{#if grant.condition}<span class="cond word">(time-boxed: {grant.condition})</span>{/if}
+				{#if grant.condition}<span class="flex-none whitespace-nowrap"
+						>(time-boxed: {grant.condition})</span
+					>{/if}
 			</span>
 		{/if}
-		<span class="part by">
-			<span class="word">by</span>
+		<span class="flex max-w-full min-w-0 items-baseline gap-1" data-slot="control-event-actor">
+			<span class="flex-none whitespace-nowrap">by</span>
 			<Subject value={event.actor === null ? null : principalKey(event.actor)} truncate />
 		</span>
 	</span>
 </li>
-
-<style>
-	.event {
-		display: grid;
-		grid-template-columns: 9rem minmax(0, 1fr) auto;
-		grid-template-areas:
-			'action obj ts'
-			'. who who';
-		column-gap: 12px;
-		row-gap: 2px;
-		align-items: baseline;
-		padding: 6px 0;
-		border-bottom: 1px solid color-mix(in srgb, var(--border) 45%, transparent);
-		font-size: 12px;
-	}
-	@media (max-width: 860px) {
-		.event {
-			grid-template-columns: minmax(0, 1fr);
-			grid-template-areas: 'action' 'obj' 'who' 'ts';
-		}
-	}
-	.action {
-		grid-area: action;
-		color: var(--foreground);
-		font-weight: 500;
-	}
-	.obj {
-		grid-area: obj;
-		color: var(--muted-foreground);
-		min-width: 0;
-		overflow-wrap: anywhere;
-	}
-	.ts {
-		grid-area: ts;
-		color: var(--muted-foreground);
-		white-space: nowrap;
-	}
-	.who {
-		grid-area: who;
-		display: flex;
-		flex-wrap: wrap;
-		column-gap: 16px;
-		min-width: 0;
-		color: var(--muted-foreground);
-	}
-	/* One principal and the words that introduce it: the words keep their width, the key takes the
-	   rest of the line and is cut with an ellipsis only when the line runs out. */
-	.part {
-		display: flex;
-		align-items: baseline;
-		gap: 4px;
-		min-width: 0;
-		max-width: 100%;
-	}
-	.word {
-		flex: none;
-		white-space: nowrap;
-	}
-	.mono {
-		font-family: ui-monospace, monospace;
-	}
-</style>

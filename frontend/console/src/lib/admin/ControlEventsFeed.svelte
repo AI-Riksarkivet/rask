@@ -8,7 +8,10 @@
 	} from '#lib/admin/control.ts';
 	import { principalKey } from '#lib/access/principal.ts';
 	import { Activity, ShieldAlert } from '@lucide/svelte';
+	import * as Alert from '@riksarkivet/ui/alert';
+	import * as Empty from '@riksarkivet/ui/empty';
 	import { Input } from '@riksarkivet/ui/input';
+	import { Spinner } from '@riksarkivet/ui/spinner';
 	import { Select } from '@riksarkivet/ui/select';
 	import ControlEventLine from './ControlEventLine.svelte';
 
@@ -52,24 +55,25 @@
 			: `HTTP ${f.status}: ${f.detail}`;
 </script>
 
-<section class="page">
-	<header>
-		<Activity size={16} />
-		<h1>Events</h1>
-		<span class="sub"
-			>control-plane activity, live &middot; governance changes across the estate</span
-		>
+<section class="flex w-full flex-col gap-3 px-6 py-6">
+	<header class="flex items-baseline gap-2.5">
+		<Activity size={16} aria-hidden="true" />
+		<h1 class="text-xl">Events</h1>
+		<span class="text-muted-foreground text-[0.8125rem]">
+			Governance changes across the estate, live
+		</span>
 	</header>
 
 	{#if feed.current?.failure}
 		<!-- Above the window, which stays as it was: a failed poll is news about the feed, not about
 		     the changes already shown. -->
-		<p class="empty" role="alert" data-testid="control-feed-failure">
-			<ShieldAlert size={15} /> Feed unavailable: {failureText(feed.current.failure)}
-		</p>
+		<Alert.Root variant="destructive" data-testid="control-feed-failure">
+			<ShieldAlert aria-hidden="true" />
+			<Alert.Title>Feed unavailable: {failureText(feed.current.failure)}</Alert.Title>
+		</Alert.Root>
 	{/if}
 	{#if feed.current === undefined}
-		<p class="empty">Connecting to the live feed&hellip;</p>
+		<Spinner label="Connecting to the live feed…" showLabel />
 	{:else if !(feed.current.failure && feed.current.entries.length === 0)}
 		{@const events = feed.current.entries}
 		{@const shown = events.filter(matches)}
@@ -77,14 +81,16 @@
 		{#if events.length === 0}
 			<!-- The catalog keeps this feed in memory, per replica (`GET /management/v1/events`): a restart
 			     empties it, so an empty feed says what it holds rather than that nothing changed. -->
-			<p class="empty">
-				No changes since this catalog started. The feed holds only the governance changes the
-				catalog has seen since its last start; earlier ones are in the audit trail.
-			</p>
+			<Empty.Root size="sm" align="start">
+				<Empty.Title>
+					No changes since this catalog started. The feed holds only the governance changes the
+					catalog has seen since its last start; earlier ones are in the audit trail.
+				</Empty.Title>
+			</Empty.Root>
 		{:else}
-			<div class="filters">
+			<div class="flex items-center gap-2">
 				<Input
-					class="max-w-85 flex-1 font-mono text-xs"
+					class="max-w-85 flex-1 font-mono"
 					type="search"
 					placeholder="filter by action, object, subject or actor…"
 					aria-label="Filter events"
@@ -99,18 +105,27 @@
 					]}
 				/>
 				{#if q || typeFilter}
-					<span class="count">{shown.length} of {events.length}</span>
+					<span class="text-muted-foreground text-[0.8125rem]"
+						>{shown.length} of {events.length}</span
+					>
 				{/if}
 			</div>
 			{#if shown.length === 0}
-				<p class="empty">Nothing in the window matches — the feed is still live underneath.</p>
+				<Empty.Root size="sm" align="start">
+					<Empty.Title>
+						Nothing in the window matches — the feed is still live underneath.
+					</Empty.Title>
+				</Empty.Root>
 			{:else}
-				<ul class="events">
+				<ul class="m-0 list-none p-0">
 					{#each shown as entry (entry.key)}
 						{#if entry.kind === 'event'}
 							<ControlEventLine event={entry.event} />
 						{:else}
-							<li class="unreadable" data-testid="control-event-unreadable">
+							<li
+								class="text-muted-foreground py-1.5 text-[0.8125rem]"
+								data-testid="control-event-unreadable"
+							>
 								An event the console could not read: it {entry.reason}.
 							</li>
 						{/if}
@@ -120,56 +135,3 @@
 		{/if}
 	{/if}
 </section>
-
-<style>
-	/* Wide enough that an object id and two principal keys each read whole on a desktop. */
-	.page {
-		max-width: 1180px;
-		margin: 0 auto;
-		padding: 56px 20px 40px;
-	}
-	header {
-		display: flex;
-		align-items: baseline;
-		gap: 10px;
-		margin-bottom: 16px;
-	}
-	h1 {
-		font-size: var(--text-xl);
-		line-height: var(--text-xl--line-height);
-		letter-spacing: var(--text-xl--letter-spacing);
-		margin: 0;
-	}
-	.sub {
-		color: var(--muted-foreground);
-		font-size: 12px;
-	}
-	.empty {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		color: var(--muted-foreground);
-		font-size: 13px;
-		padding: 30px 0;
-	}
-	.filters {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		margin-bottom: 12px;
-	}
-	.count {
-		color: var(--muted-foreground);
-		font-size: 12px;
-	}
-	.events {
-		list-style: none;
-		margin: 0;
-		padding: 0;
-	}
-	.unreadable {
-		color: var(--muted-foreground);
-		font-size: 12px;
-		padding: 6px 0;
-	}
-</style>

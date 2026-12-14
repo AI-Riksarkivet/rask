@@ -39,15 +39,17 @@
 	untrack(() => void recovery.load(ns));
 
 	function fail(status: number, detail: string): void {
-		if (status === 401)
-			onresult({ tone: 'fail', text: 'Sign in — dropping a namespace is a per-user action.' });
+		if (status === 401) onresult({ tone: 'fail', text: 'Sign in to drop a namespace.' });
 		else if (status === 403)
 			onresult({
 				tone: 'fail',
-				text: `Denied: dropping ${ns} needs the modifier rung (can_delete).`,
+				text: `Denied: dropping ${ns} needs the modify access level (can_delete).`,
 			});
 		else if (status === 0)
-			onresult({ tone: 'fail', text: 'Catalog unreachable — the drop was not applied.' });
+			onresult({
+				tone: 'fail',
+				text: 'The catalog could not be reached, so the drop was not made.',
+			});
 		else onresult({ tone: 'fail', text: detail });
 	}
 
@@ -79,16 +81,16 @@
 	<AlertDialog.Content>
 		<AlertDialog.Title>Drop namespace {ns}</AlertDialog.Title>
 		<AlertDialog.Description>
-			This drops <span class="mono">{ns}</span> from the catalog (owner-gated: can_delete). The
-			default Restrict behavior refuses a non-empty namespace, and removes an empty one permanently:
-			there is nothing in it to recover. Tick Cascade to also drop everything inside it.
+			This drops <span class="font-mono">{ns}</span> from the catalog. By default a namespace that
+			still holds something is refused, and an empty one is removed for good: there is nothing in it
+			to recover. Tick Cascade to also drop everything inside it.
 			{#if cascade}
 				A cascade drops it and its tables
 				{#if recovery.current}{dropRecoveryText(recovery.current)}.{:else}(reading how long they
 					stay recoverable…).{/if}
 			{/if}
 		</AlertDialog.Description>
-		<label class="text-muted-foreground flex items-center gap-2 text-[13px]">
+		<label class="text-foreground flex items-center gap-2 text-sm">
 			<Checkbox bind:checked={cascade} disabled={busy} />
 			Cascade — also drop the {count} table{count === 1 ? '' : 's'} inside
 		</label>

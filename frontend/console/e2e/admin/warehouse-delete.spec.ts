@@ -154,7 +154,7 @@ test('the cascade delete sends exactly ?cascade=true and the toast reports the R
 	// was KEPT, which is what `bucket_purged: false` states.
 	await expect(
 		page.getByText(
-			'Deleted warehouse acme-wh: dropped 2 namespaces (acme-wh$bronze, acme-wh$silver); revoked 7 tuples; bucket acme-bucket kept.',
+			'Deleted warehouse acme-wh: dropped 2 namespaces (acme-wh$bronze, acme-wh$silver); revoked 7 grants; bucket acme-bucket kept.',
 		),
 	).toBeVisible();
 
@@ -204,7 +204,7 @@ test('the purge stays inert until the bucket name is typed, and disarms when it 
 	await submit.click();
 	await expect(
 		page.getByText(
-			'Deleted warehouse acme-wh: no namespaces dropped; revoked 3 tuples; purged bucket acme-bucket — 413 objects destroyed.',
+			'Deleted warehouse acme-wh: no namespaces dropped; revoked 3 grants; purged bucket acme-bucket — 413 objects destroyed.',
 		),
 	).toBeVisible();
 
@@ -243,7 +243,7 @@ test('force is offered only after a protection refusal, and says what it does NO
 	await dialog.getByRole('button', { name: 'Delete warehouse' }).click();
 	await expect(
 		page.getByText(
-			'Deleted warehouse acme-wh: no namespaces dropped; revoked 1 tuple; bucket acme-bucket kept.',
+			'Deleted warehouse acme-wh: no namespaces dropped; revoked 1 grant; bucket acme-bucket kept.',
 		),
 	).toBeVisible();
 
@@ -289,7 +289,7 @@ test('a DISARMED purge sends no purge_bucket, and the toast still reports the bu
 	// straight after the click races the round trip.)
 	await expect(
 		page.getByText(
-			'Deleted warehouse acme-wh: no namespaces dropped; revoked 2 tuples; bucket acme-bucket kept.',
+			'Deleted warehouse acme-wh: no namespaces dropped; revoked 2 grants; bucket acme-bucket kept.',
 		),
 	).toBeVisible();
 	expect(await deletePaths(page)).toEqual(['/management/v1/warehouses/acme-wh']);

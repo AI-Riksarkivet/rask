@@ -73,7 +73,7 @@ test('the drawer Preview action lands on the detail preview tab with rows', asyn
 	await drawer.getByRole('link', { name: 'Preview' }).click();
 	// the deep link selects the preview tab, and the existing query machinery renders the rows
 	await expect(page.getByRole('tab', { name: 'preview' })).toHaveAttribute('aria-selected', 'true');
-	const section = page.locator('section', { hasText: 'Preview' });
+	const section = page.getByRole('region', { name: 'Preview' });
 	await expect(section.getByRole('cell', { name: 'alpha' })).toBeVisible();
 	await expect(section.getByRole('cell', { name: 'beta' })).toBeVisible();
 });

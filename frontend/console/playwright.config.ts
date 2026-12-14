@@ -99,7 +99,7 @@ export default defineConfig({
 		},
 		{
 			name: 'estate',
-			testMatch: /\/e2e\/(projects|settings|activity)\/.*\.spec\.ts$/,
+			testMatch: /\/e2e\/(projects|settings|activity|home)\/.*\.spec\.ts$/,
 			use: { ...devices['Desktop Chrome'], baseURL: AUTH_ON },
 		},
 		{

@@ -1,23 +1,28 @@
 <script lang="ts">
-	// The commit log's selected commit (#113): the run the catalog recorded behind it (`VersionRun`), its
-	// raw transaction fields, uninterpreted, and the two
-	// actions that act on THIS version, tag it and restore it. Its drafts and the armed restore are its
-	// own; the log mounts it keyed by version, so selecting another commit starts it afresh.
+	// The commit log's selected commit (#113): the run the catalog recorded behind it (`VersionRun`), its raw
+	// transaction fields, uninterpreted, and the two actions that act on THIS version, tag it and restore it. Each
+	// action opens a dialog of its own; the log mounts this panel keyed by version, so selecting another commit
+	// starts it afresh.
 	//
 	// Restore MINTS A FRESH VERSION pointing at the old data, so nothing is orphaned and no branch becomes
-	// unreachable. It does move the table's tip, so it asks for the version to be typed, and it refuses
-	// when the tip moved under the page.
+	// unreachable. It does move the table's tip, so it asks for the version to be typed, and it refuses when the
+	// tip moved under the page.
 	import { Button } from '@riksarkivet/ui/button';
-	import { Input } from '@riksarkivet/ui/input';
+	import { ConfirmByName } from '@riksarkivet/ui/confirm-by-name';
+	import * as Table from '@riksarkivet/ui/table';
+	import { formatZoned } from '@riksarkivet/ui/utils';
+	import { History, Tag, X } from '@lucide/svelte';
 	import { fetchTableHistory } from './catalog';
-	import { fmtEpoch, rawFields, type LogRow } from './history';
-	import { createTableTag, restoreTableVersion } from './remote/catalog.api';
+	import { rawFields, type LogRow } from './history';
+	import { restoreTableVersion } from './remote/catalog.api';
+	import RefDialog from './RefDialog.svelte';
 	import VersionRun from './VersionRun.svelte';
 
 	let {
 		table,
 		row,
 		currentVersion,
+		versionOptions,
 		onclose,
 		onrestored,
 		onnote,
@@ -27,6 +32,8 @@
 		row: LogRow;
 		/** The version the page believes is current, for the restore staleness check. */
 		currentVersion: number | null;
+		/** The versions the log lists, for the tag dialog. */
+		versionOptions: { value: string; label: string }[];
 		onclose: () => void;
 		/** A restore landed: the log closes this panel and reads itself and the page again. */
 		onrestored: () => Promise<void>;
@@ -36,15 +43,11 @@
 		onchange: () => void;
 	} = $props();
 
-	let restoreArmed = $state(false);
-	let restoreTyped = $state('');
+	let tagOpen = $state(false);
+	let restoreOpen = $state(false);
 	let restoreBusy = $state(false);
 	let restoreError = $state<string | null>(null);
-
-	const restoreTypedOk = $derived(
-		restoreArmed &&
-			[String(row.version), `v${row.version}`].includes(restoreTyped.trim().toLowerCase()),
-	);
+	const fields = $derived(rawFields(row.txn));
 
 	async function runRestore(): Promise<void> {
 		if (restoreBusy) return;
@@ -70,13 +73,12 @@
 			}
 			const res = await restoreTableVersion({ table, version: row.version });
 			if (res.ok) {
-				restoreArmed = false;
-				restoreTyped = '';
+				restoreOpen = false;
 				await onrestored();
 			} else if (res.status === 401) {
 				restoreError = 'Sign in to restore a version.';
 			} else if (res.status === 403) {
-				restoreError = 'Denied: restoring a version needs the modifier rung (can_restore).';
+				restoreError = 'You may not restore a version of this table: that is its modifier’s.';
 			} else {
 				restoreError = res.detail;
 			}
@@ -84,203 +86,92 @@
 			restoreBusy = false;
 		}
 	}
-
-	// Tag THIS version (the pin-this affordance, instead of picking a version out of a dropdown).
-	let tagName = $state('');
-	let tagBusy = $state(false);
-	let tagError = $state<string | null>(null);
-
-	async function runTag(): Promise<void> {
-		const name = tagName.trim();
-		if (tagBusy || !name) return;
-		tagBusy = true;
-		tagError = null;
-		try {
-			const res = await createTableTag({ table, tag: name, version: row.version });
-			if (res.ok) {
-				tagName = '';
-				onchange();
-			} else if (res.status === 401) {
-				tagError = 'Sign in to tag a version.';
-			} else if (res.status === 403) {
-				tagError = 'Denied: tagging a version needs writer access (can_create_tag).';
-			} else {
-				tagError = res.detail;
-			}
-		} finally {
-			tagBusy = false;
-		}
-	}
 </script>
 
-<div class="panel" data-testid="commit-panel">
-	<div class="phead">
-		<span class="mono strong">v{row.version}</span>
-		<span class="mut">{row.operation ?? 'operation not recorded'}</span>
-		<Button variant="ghost" size="xs" onclick={onclose}>close</Button>
+<div class="bg-card mt-3 flex flex-col gap-3 p-4" data-testid="commit-panel">
+	<div class="flex items-center gap-2">
+		<span class="font-mono text-sm">v{row.version}</span>
+		<span class="text-muted-foreground text-[0.8125rem]"
+			>{row.operation ?? 'operation not recorded'}</span
+		>
+		<Button
+			variant="ghost"
+			size="icon-xs"
+			class="ml-auto"
+			aria-label="Close version {row.version}"
+			onclick={onclose}><X aria-hidden="true" /></Button
+		>
 	</div>
-
 	<VersionRun {table} version={row.version} />
-
-	<dl class="kv">
-		<dt>committed</dt>
-		<dd class="mono">
-			{row.committed != null ? fmtEpoch(row.committed, 'ms') : '—'}
+	<dl class="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-0.5 text-[0.8125rem]">
+		<dt class="text-muted-foreground">Committed</dt>
+		<dd class="font-mono [overflow-wrap:anywhere]">
+			{row.committed != null ? formatZoned(row.committed) : '—'}
 			{#if row.naive && row.committed == null}
-				<span class="mut">· wire value <code>{row.naive}</code> (no offset)</span>
+				<span class="text-muted-foreground"
+					>· as written, with no offset: <code>{row.naive}</code></span
+				>
 			{/if}
 		</dd>
 	</dl>
-
-	<h3>Raw transaction fields</h3>
-	{#if rawFields(row.txn).length === 0}
-		<p class="mut">The transaction carried no detail fields beyond its operation.</p>
+	<h3 class="text-muted-foreground text-[0.6875rem] tracking-[0.07em] uppercase">
+		Raw transaction fields
+	</h3>
+	{#if fields.length === 0}
+		<p class="text-muted-foreground text-[0.8125rem]">
+			The transaction carried no detail fields beyond its operation.
+		</p>
 	{:else}
-		<table class="raw">
-			<tbody>
-				{#each rawFields(row.txn) as field (field.key)}
-					<tr><td class="mono k">{field.key}</td><td class="mono">{field.value}</td></tr>
+		<Table.Root aria-label="Raw transaction fields of version {row.version}">
+			<Table.Body>
+				{#each fields as field (field.key)}
+					<Table.Row>
+						<Table.Head scope="row" class="w-2/5 font-mono normal-case tracking-normal"
+							>{field.key}</Table.Head
+						>
+						<Table.Cell class="font-mono whitespace-normal [overflow-wrap:anywhere]"
+							>{field.value}</Table.Cell
+						>
+					</Table.Row>
 				{/each}
-			</tbody>
-		</table>
+			</Table.Body>
+		</Table.Root>
 	{/if}
-
-	<h3>Actions</h3>
-	<div class="acts">
-		<div class="act">
-			<Input
-				class="h-7 w-56 font-mono text-xs"
-				bind:value={tagName}
-				placeholder="tag name (e.g. blessed)"
-				aria-label="Tag name"
-			/>
-			<Button variant="outline" size="xs" disabled={tagBusy || !tagName.trim()} onclick={runTag}>
-				{tagBusy ? '…' : `Tag v${row.version}`}
-			</Button>
-		</div>
-		<div class="act">
-			{#if restoreArmed}
-				<span class="mut">type <code>v{row.version}</code> to confirm</span>
-				<Input
-					class="h-7 w-28 font-mono text-xs"
-					bind:value={restoreTyped}
-					aria-label="Type the version to confirm the restore"
-					placeholder="v{row.version}"
-				/>
-				<Button
-					variant="destructive"
-					size="xs"
-					disabled={restoreBusy || !restoreTypedOk}
-					onclick={runRestore}
-				>
-					{restoreBusy ? '…' : 'Confirm restore'}
-				</Button>
-				<Button
-					variant="ghost"
-					size="xs"
-					onclick={() => {
-						restoreArmed = false;
-						restoreTyped = '';
-					}}>cancel</Button
-				>
-			{:else}
-				<Button
-					variant="ghost"
-					size="xs"
-					onclick={() => {
-						restoreArmed = true;
-						restoreTyped = '';
-						restoreError = null;
-						onnote(null);
-					}}
-				>
-					Restore v{row.version} (creates a new version)
-				</Button>
-			{/if}
-		</div>
+	<div class="flex flex-wrap gap-2">
+		<Button variant="outline" size="sm" onclick={() => (tagOpen = true)}>
+			<Tag aria-hidden="true" /> Tag v{row.version}
+		</Button>
+		<Button
+			variant="outline"
+			size="sm"
+			onclick={() => {
+				restoreError = null;
+				onnote(null);
+				restoreOpen = true;
+			}}
+		>
+			<History aria-hidden="true" /> Restore v{row.version}
+		</Button>
 	</div>
-	{#if tagError}<p class="error">{tagError}</p>{/if}
-	{#if restoreError}<p class="error">{restoreError}</p>{/if}
 </div>
 
-<style>
-	h3 {
-		font-size: 11px;
-		font-weight: 600;
-		margin: 16px 0 6px;
-		text-transform: uppercase;
-		letter-spacing: 0.04em;
-	}
-	.mut {
-		color: var(--muted-foreground);
-		font-size: 12px;
-		margin: 0 0 8px;
-	}
-	.panel {
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		margin-top: 12px;
-		padding: 12px;
-	}
-	.phead {
-		align-items: center;
-		display: flex;
-		gap: 8px;
-		margin-bottom: 8px;
-	}
-	.strong {
-		font-weight: 600;
-	}
-	.kv {
-		display: grid;
-		gap: 2px 12px;
-		grid-template-columns: max-content 1fr;
-		margin: 0;
-	}
-	.kv dt {
-		color: var(--muted-foreground);
-		font-size: 11px;
-	}
-	.kv dd {
-		font-size: 12px;
-		margin: 0;
-		overflow-wrap: anywhere;
-	}
-	table.raw {
-		border-collapse: collapse;
-		font-size: 12px;
-		width: 100%;
-	}
-	table.raw td {
-		border-bottom: 1px solid var(--border);
-		padding: 3px 8px 3px 0;
-		overflow-wrap: anywhere;
-	}
-	table.raw td.k {
-		color: var(--muted-foreground);
-		width: 40%;
-	}
-	.acts {
-		display: flex;
-		flex-direction: column;
-		gap: 6px;
-	}
-	.act {
-		align-items: center;
-		display: flex;
-		flex-wrap: wrap;
-		gap: 6px;
-	}
-	.error {
-		color: var(--destructive);
-		font-size: 12px;
-		margin-top: 8px;
-	}
-	.mono {
-		font-family: var(--font-mono, ui-monospace, monospace);
-	}
-	code {
-		font-family: var(--font-mono, ui-monospace, monospace);
-		font-size: 11px;
-	}
-</style>
+<RefDialog
+	bind:open={tagOpen}
+	mode={{ kind: 'tag', version: row.version }}
+	{table}
+	{versionOptions}
+	{onchange}
+/>
+
+<ConfirmByName
+	bind:open={restoreOpen}
+	title="Restore version {row.version}"
+	name="v{row.version}"
+	actionLabel="Restore"
+	busy={restoreBusy}
+	error={restoreError}
+	onconfirm={runRestore}
+>
+	A new version is written holding the data of v{row.version}; every version after it stays, so
+	nothing is lost. It becomes the table’s latest version.
+</ConfirmByName>

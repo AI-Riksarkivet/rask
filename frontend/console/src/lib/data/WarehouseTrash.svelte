@@ -5,7 +5,10 @@
 	 * the only act offered: ending a record or releasing its bytes is maintenance's, past the deadline.
 	 */
 	import { Undo2 } from '@lucide/svelte';
+	import * as Alert from '@riksarkivet/ui/alert';
 	import { Badge } from '@riksarkivet/ui/badge';
+	import * as Empty from '@riksarkivet/ui/empty';
+	import { Spinner } from '@riksarkivet/ui/spinner';
 	import { Button } from '@riksarkivet/ui/button';
 	import * as Table from '@riksarkivet/ui/table';
 	import { formatZoned } from '@riksarkivet/ui/utils';
@@ -55,21 +58,23 @@
 </script>
 
 <section class="mb-6" aria-labelledby="trash-heading">
-	<h2 id="trash-heading" class="mb-2 text-sm font-bold">Trash</h2>
+	<h2 id="trash-heading" class="mb-2 text-sm">Trash</h2>
 	{#if answer === undefined}
-		<p class="text-muted-foreground text-xs">Loading…</p>
+		<Spinner label="Reading the trash…" showLabel />
 	{:else if !answer.ok && answer.status === 403}
-		<p class="text-muted-foreground text-xs" data-testid="trash-refused">
-			You may not see this warehouse’s trash.
-		</p>
+		<Empty.Root size="sm" align="start" data-testid="trash-refused">
+			<Empty.Title>You may not see this warehouse’s trash.</Empty.Title>
+		</Empty.Root>
 	{:else if !answer.ok}
-		<p class="text-muted-foreground text-xs" data-testid="trash-failed">{answer.detail}</p>
+		<Alert.Root variant="destructive" size="sm" class="text-sm" data-testid="trash-failed">
+			<Alert.Title>The trash could not be read: {answer.detail}</Alert.Title>
+		</Alert.Root>
 	{:else if answer.data.objects.length === 0}
-		<p class="text-muted-foreground text-xs">
-			Nothing dropped from this warehouse is in its trash.
-		</p>
+		<Empty.Root size="sm" align="start">
+			<Empty.Title>Nothing dropped from this warehouse is in its trash.</Empty.Title>
+		</Empty.Root>
 	{:else}
-		<Table.Root class="text-xs" aria-label="Dropped from this warehouse">
+		<Table.Root class="text-sm" aria-label="Dropped from this warehouse">
 			<Table.Header>
 				<Table.Row>
 					<Table.Head>kind</Table.Head>
@@ -104,9 +109,14 @@
 								</Button>
 							{/if}
 							{#if refusals[row]}
-								<p class="text-destructive mt-1 text-xs whitespace-normal" role="alert">
-									{refusals[row]}
-								</p>
+								<Alert.Root
+									live="assertive"
+									variant="destructive"
+									size="sm"
+									class="mt-1 whitespace-normal text-sm"
+								>
+									<Alert.Title>{refusals[row]}</Alert.Title>
+								</Alert.Root>
 							{/if}
 						</Table.Cell>
 					</Table.Row>

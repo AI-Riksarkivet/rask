@@ -1,15 +1,19 @@
 <script lang="ts">
-	// #85 danger zone — rename (navigates to the renamed id), drop + deregister behind an
-	// AlertDialog confirm (NamespaceRegistry's pattern, incl. the always-close-in-finally fix).
-	// The dialog travels WITH this section: its open/action state is this workflow's own.
+	// #85 the table's last settings: rename (navigates to the renamed id), its deletion protection, and deregister
+	// and drop, each of which asks for the table's name, typed, as does clearing the protection (turning it on is
+	// one press: it only refuses more). The confirm travels WITH this section: its open and
+	// action state is this workflow's own. Shown in the table's Settings menu.
 	//
 	// Split out of TableDetail.svelte (#98). Mounted under the parent's `{#key table}`, so the
 	// instance never survives a navigation — an armed confirm dies with it. No `onchanged` prop:
 	// every success here leaves the page (the id no longer names this table).
-	import { AlertDialog } from '@riksarkivet/ui/alert-dialog';
-	import { Button, buttonVariants } from '@riksarkivet/ui/button';
+	import * as Alert from '@riksarkivet/ui/alert';
+	import { Button } from '@riksarkivet/ui/button';
+	import { ConfirmByName } from '@riksarkivet/ui/confirm-by-name';
+	import * as Field from '@riksarkivet/ui/field';
 	import { Input } from '@riksarkivet/ui/input';
-	import { namespacePrefix, warehouseOf } from '#lib/api/identifiers.ts';
+	import { Switch } from '@riksarkivet/ui/switch';
+	import { leafSegment, namespacePrefix, warehouseOf } from '#lib/api/identifiers.ts';
 	import { projectHref, tableHref, warehouseHref, type Scope } from '#lib/scope.ts';
 	import { Trash2 } from '@lucide/svelte';
 	import { goto } from '$app/navigation';
@@ -19,6 +23,7 @@
 	import { parentNamespace } from '#lib/api/identifiers.ts';
 	import { gateOf, judge } from '#lib/remote/my-permissions.svelte.ts';
 	import WriteGateNote from '#lib/people/WriteGateNote.svelte';
+	import { fetchTableProtection, setTableProtection } from '../remote/table-health.api';
 
 	let { table, scope }: { table: string; scope: Scope } = $props();
 
@@ -28,7 +33,7 @@
 	const namespace = $derived(parentNamespace(table));
 	$effect(() => {
 		judge([
-			{ kind: 'table', id: table, relations: ['can_drop', 'can_deregister'] },
+			{ kind: 'table', id: table, relations: ['can_drop', 'can_deregister', 'can_set_protection'] },
 			{ kind: 'namespace', id: namespace, relations: ['can_create_table'] },
 		]);
 	});
@@ -38,8 +43,54 @@
 	});
 	const deregisterGate = $derived(gateOf('table', table, ['can_deregister']));
 	const dropGate = $derived(gateOf('table', table, ['can_drop']));
+	const protectGate = $derived(gateOf('table', table, ['can_set_protection']));
+	// The flag is read only by whoever may set it, so it is asked for only once the verdict allows it.
+	const protectionRead = $derived(
+		protectGate.state === 'allowed' ? fetchTableProtection(table) : null,
+	);
+	const protection = $derived(protectionRead?.current);
+	let protectBusy = $state(false);
+	let protectError = $state<string | null>(null);
+	/** The flag a write's answer reported, which the switch shows until the page reads the table again. */
+	let answered = $state<boolean | null>(null);
+	const isProtected = $derived(answered ?? (protection?.ok === true && protection.data.protected));
+	let clearOpen = $state(false);
+	/** The table's own name, typed to confirm a deregister or a drop. */
+	const shortName = $derived(leafSegment(table));
+
+	async function setProtected(next: boolean): Promise<void> {
+		if (protectBusy) return;
+		protectBusy = true;
+		protectError = null;
+		try {
+			const res = await setTableProtection({ table, protect: next });
+			if (res.ok) {
+				answered = res.data.protected;
+				clearOpen = false;
+			} else {
+				protectError =
+					res.status === 403
+						? 'You may not change this table’s protection: that is its owner’s.'
+						: res.detail;
+				// a refusal changed nothing: the switch shows the table's state, read again
+				answered = null;
+				await protectionRead?.refresh();
+			}
+		} finally {
+			protectBusy = false;
+		}
+	}
+
+	/** The switch is bound to the table's state: a press asks for a change and never moves it on its own. */
+	function pressProtection(next: boolean): void {
+		if (next) void setProtected(true);
+		else {
+			protectError = null;
+			clearOpen = true;
+		}
+	}
 	const anyAllowed = $derived(
-		[renameGate, deregisterGate, dropGate].some((g) => g.state === 'allowed'),
+		[renameGate, deregisterGate, dropGate, protectGate].some((g) => g.state === 'allowed'),
 	);
 
 	let renameTableTo = $state('');
@@ -63,13 +114,13 @@
 	}
 
 	function dangerFail(action: string, status: number, detail: string): void {
-		if (status === 401) dangerError = `Sign in — ${action} is a per-user action.`;
+		if (status === 401) dangerError = `Sign in to ${action} this table.`;
 		else if (status === 403)
-			dangerError =
-				action === 'deregister'
-					? 'Denied: deregistering needs the modifier rung (can_deregister).'
-					: `Denied: ${action} needs the modifier rung (can_drop).`;
-		else if (status === 0) dangerError = `Catalog unreachable — the ${action} was not applied.`;
+			dangerError = `You may not ${action} this table: that is its modifier’s.`;
+		else if (status === 409 && action !== 'rename')
+			dangerError = `The table is protected: clear its protection above before you ${action} it.`;
+		else if (status === 0)
+			dangerError = `The catalog did not answer: the ${action} was not applied.`;
 		else dangerError = detail;
 	}
 
@@ -93,13 +144,11 @@
 			}
 		} catch (err) {
 			// the parse boundary throws on a wire-contract drift — surface it, never render from a lie
-			dangerError = `${action} response drifted from the contract: ${String(err)}`;
+			dangerError = `The ${action} answer was not understood: ${String(err)}`;
 		} finally {
-			// ALWAYS close + disarm: bits-ui's AlertDialog.Action does not auto-close, so leaving the dialog
-			// open would keep the destructive action armed for a second, confirm-free fire (audit: major).
+			// A refusal leaves the dialog open with the name still typed, beside the reason, so the reader can read it
+			// and try again; any close clears what was typed, so the next opening waits for the name once more.
 			dangerBusy = false;
-			dangerOpen = false;
-			dangerAction = null;
 		}
 	}
 
@@ -117,143 +166,146 @@
 				// eslint-disable-next-line svelte/no-navigation-without-resolve -- an href #lib/scope.ts resolved
 				await goto(tableHref(scope, newId));
 			} else if (res.status === 409) {
-				dangerError = `Denied: a table named ${newId} already exists.`;
+				dangerError = `A table named ${newId} already exists.`;
 			} else {
 				dangerFail('rename', res.status, res.detail);
 			}
 		} catch (err) {
-			dangerError = `rename response drifted from the contract: ${String(err)}`;
+			dangerError = `The rename answer was not understood: ${String(err)}`;
 		} finally {
 			dangerBusy = false;
 		}
 	}
 </script>
 
-<section class="dangerzone">
-	<h2>Danger zone</h2>
-	<WriteGateNote gates={[renameGate, deregisterGate, dropGate]} />
+<section class="flex flex-col gap-6" data-testid="table-danger">
+	<WriteGateNote gates={[renameGate, deregisterGate, dropGate, protectGate]} />
 	{#if renameGate.state === 'allowed'}
 		<form
-			class="row"
+			class="flex flex-col gap-2"
 			onsubmit={(e) => {
 				e.preventDefault();
 				runRenameTable();
 			}}
 		>
-			<Input
-				class="h-7 w-56 font-mono text-xs"
-				bind:value={renameTableTo}
-				placeholder="new table name"
-				aria-label="Rename table to"
-			/>
-			<Button size="sm" type="submit" disabled={dangerBusy || !renameTableTo.trim()}>Rename</Button>
+			<Field.Root
+				label="Rename table to"
+				description="The table moves within its namespace, and this page follows it to its new name."
+			>
+				{#snippet children(control)}
+					<Input {...control} class="font-mono" autocomplete="off" bind:value={renameTableTo} />
+				{/snippet}
+			</Field.Root>
+			<Button
+				size="sm"
+				type="submit"
+				class="self-start"
+				disabled={dangerBusy || !renameTableTo.trim()}>Rename</Button
+			>
 		</form>
-		<p class="mut">
-			Rename relocates the table within its namespace and navigates to the new id (owner-gated:
-			can_drop on the source + can_create_table on the destination).
-		</p>
+	{/if}
+	{#if protectGate.state === 'allowed'}
+		<div class="flex flex-col gap-1.5" data-testid="table-protection">
+			<Field.Root label="Protected from a drop" inline>
+				{#snippet children(control)}
+					<Switch
+						{...control}
+						bind:checked={() => isProtected, pressProtection}
+						disabled={protectBusy || protection?.ok !== true}
+					/>
+				{/snippet}
+			</Field.Root>
+			<p class="text-muted-foreground text-[0.8125rem]">
+				{#if protection === undefined}
+					Reading whether the table is protected…
+				{:else if !protection.ok}
+					Whether the table is protected could not be read (HTTP {protection.status}).
+				{:else if isProtected}
+					A drop is refused until the protection is cleared{answered === null &&
+					protection.data.set_by
+						? `; set by ${protection.data.set_by}`
+						: ''}.
+				{:else}
+					Turn it on and a drop is refused until someone clears it.
+				{/if}
+			</p>
+			{#if protectError && !clearOpen}
+				<Alert.Root live="assertive" variant="destructive" size="sm"
+					><Alert.Title>{protectError}</Alert.Title></Alert.Root
+				>
+			{/if}
+		</div>
 	{/if}
 	{#if deregisterGate.state === 'allowed' || dropGate.state === 'allowed'}
-		<div class="row">
-			{#if deregisterGate.state === 'allowed'}
-				<Button
-					variant="destructive"
-					size="sm"
-					disabled={dangerBusy}
-					onclick={() => openDanger('deregister')}
-				>
-					Deregister
-				</Button>
-			{/if}
-			{#if dropGate.state === 'allowed'}
-				<Button
-					variant="destructive"
-					size="sm"
-					disabled={dangerBusy}
-					onclick={() => openDanger('drop')}
-				>
-					<Trash2 size={12} /> Drop table
-				</Button>
-			{/if}
+		<div class="flex flex-col gap-2">
+			<div class="flex flex-wrap gap-2">
+				{#if deregisterGate.state === 'allowed'}
+					<Button
+						variant="destructive"
+						size="sm"
+						disabled={dangerBusy}
+						onclick={() => openDanger('deregister')}
+					>
+						Deregister
+					</Button>
+				{/if}
+				{#if dropGate.state === 'allowed'}
+					<Button
+						variant="destructive"
+						size="sm"
+						disabled={dangerBusy}
+						onclick={() => openDanger('drop')}
+					>
+						<Trash2 aria-hidden="true" /> Drop table
+					</Button>
+				{/if}
+			</div>
+			<p class="text-muted-foreground text-[0.8125rem]">
+				Deregister detaches the table from the catalog and leaves its data where it is; drop deletes
+				it, and its warehouse decides for how long it can be brought back.
+			</p>
 		</div>
-		<p class="mut">
-			Deregister detaches the table from the catalog (data stays on storage); drop deletes it, and
-			its warehouse decides for how long it stays recoverable.
+	{/if}
+	{#if !anyAllowed && [renameGate, deregisterGate, dropGate, protectGate].every((g) => g.state === 'refused')}
+		<p class="text-muted-foreground text-[0.8125rem]" data-testid="danger-none">
+			You may not rename, protect, deregister or drop this table: that is its modifier’s.
 		</p>
 	{/if}
-	{#if !anyAllowed && [renameGate, deregisterGate, dropGate].every((g) => g.state === 'refused')}
-		<p class="mut" data-testid="danger-none">
-			You may not rename, deregister or drop this table: that is its modifier's.
-		</p>
+	{#if dangerError && !dangerOpen}
+		<Alert.Root live="assertive" variant="destructive" size="sm"
+			><Alert.Title>{dangerError}</Alert.Title></Alert.Root
+		>
 	{/if}
-	{#if dangerError}<p class="error">{dangerError}</p>{/if}
 </section>
 
-<AlertDialog.Root bind:open={dangerOpen}>
-	<AlertDialog.Content>
-		<AlertDialog.Title>
-			{dangerAction === 'deregister' ? 'Deregister' : 'Drop'} table {table}
-		</AlertDialog.Title>
-		<AlertDialog.Description>
-			{#if dangerAction === 'deregister'}
-				This detaches <span class="mono">{table}</span> from the catalog (owner-gated: can_deregister).
-				The data stays on storage, but the catalog forgets the id and its grants are revoked.
-			{:else}
-				This drops <span class="mono">{table}</span> with every version, tag and branch
-				(owner-gated: can_drop):
-				{#if recovery.current}{dropRecoveryText(recovery.current)}.{:else}reading how long it stays
-					recoverable…{/if}
-			{/if}
-		</AlertDialog.Description>
-		<div class="dialog-actions">
-			<AlertDialog.Cancel disabled={dangerBusy}>Cancel</AlertDialog.Cancel>
-			<AlertDialog.Action
-				class={buttonVariants({ variant: 'destructive' })}
-				disabled={dangerBusy}
-				onclick={confirmDanger}
-			>
-				{dangerAction === 'deregister' ? 'Deregister' : 'Drop'}
-			</AlertDialog.Action>
-		</div>
-	</AlertDialog.Content>
-</AlertDialog.Root>
+<ConfirmByName
+	bind:open={clearOpen}
+	title="Clear the drop protection of {shortName}"
+	name={shortName}
+	actionLabel="Clear protection"
+	busy={protectBusy}
+	error={protectError}
+	onconfirm={() => setProtected(false)}
+>
+	Once cleared, whoever may drop <span class="font-mono">{table}</span> can drop it, and nothing asks
+	again.
+</ConfirmByName>
 
-<style>
-	section {
-		margin-bottom: 22px;
-	}
-	h2 {
-		font-size: 13px;
-		text-transform: uppercase;
-		letter-spacing: 0.06em;
-		color: var(--muted-foreground);
-		margin: 0 0 8px;
-	}
-	.mut {
-		color: var(--muted-foreground);
-		font-size: 12px;
-	}
-	.error {
-		color: var(--destructive);
-		font-size: 12px;
-	}
-	.row {
-		display: flex;
-		gap: 8px;
-	}
-	.dangerzone {
-		border-top: 1px solid color-mix(in srgb, var(--destructive) 30%, var(--border));
-		padding-top: 12px;
-	}
-	.dangerzone form {
-		margin-bottom: 4px;
-	}
-	.dangerzone .row {
-		margin: 8px 0 4px;
-	}
-	.dialog-actions {
-		display: flex;
-		justify-content: flex-end;
-		gap: 8px;
-	}
-</style>
+<ConfirmByName
+	bind:open={dangerOpen}
+	title="{dangerAction === 'deregister' ? 'Deregister' : 'Drop'} table {shortName}"
+	name={shortName}
+	actionLabel={dangerAction === 'deregister' ? 'Deregister' : 'Drop table'}
+	busy={dangerBusy}
+	error={dangerError}
+	onconfirm={confirmDanger}
+>
+	{#if dangerAction === 'deregister'}
+		This detaches <span class="font-mono">{table}</span> from the catalog. Its data stays where it is,
+		but the catalog forgets the name and every grant on it is revoked.
+	{:else}
+		This drops <span class="font-mono">{table}</span> with every version, tag and branch:
+		{#if recovery.current}{dropRecoveryText(recovery.current)}.{:else}reading how long it stays
+			recoverable…{/if}
+	{/if}
+</ConfirmByName>

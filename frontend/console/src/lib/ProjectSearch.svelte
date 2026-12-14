@@ -6,6 +6,9 @@
 	// table is found through the table's path too, nested ones included.
 	import { Search } from '@lucide/svelte';
 	import { Input } from '@riksarkivet/ui/input';
+	import * as Alert from '@riksarkivet/ui/alert';
+	import * as Empty from '@riksarkivet/ui/empty';
+	import { Spinner } from '@riksarkivet/ui/spinner';
 	import { warehouseOf } from '#lib/api/identifiers.ts';
 	import { catalogPath } from '#lib/catalog-trail.ts';
 	import { fetchTables } from '#lib/data/remote/catalog.api.ts';
@@ -59,7 +62,7 @@
 </script>
 
 <section class="flex flex-col gap-2" aria-labelledby="project-search">
-	<h2 id="project-search" class="text-sm font-semibold">Find a namespace or table</h2>
+	<h2 id="project-search" class="text-sm">Find a namespace or table</h2>
 	<label class="relative block max-w-md">
 		<span class="sr-only">Search this project’s namespaces and tables by name</span>
 		<Search
@@ -69,22 +72,24 @@
 		<Input type="search" class="pl-8" placeholder="Search by name…" bind:value={term} />
 	</label>
 	{#if hits === null && needle}
-		<p class="text-muted-foreground text-xs">Searching…</p>
+		<Spinner label="Searching…" showLabel />
 	{:else if hits !== null}
 		{#if failed}
-			<p class="text-muted-foreground text-xs">
-				The tables could not be read, so only namespaces are searched.
-			</p>
+			<Alert.Root variant="warning" size="sm" class="text-[0.8125rem]">
+				<Alert.Title>The tables could not be read, so only namespaces are searched.</Alert.Title>
+			</Alert.Root>
 		{/if}
 		{#if hits.length === 0}
-			<p class="text-muted-foreground text-sm">
-				No namespace or table you can see in {project} has “{term.trim()}” in its name.
-			</p>
+			<Empty.Root size="sm" align="start" class="py-1">
+				<Empty.Title>
+					No namespace or table you can see in {project} has “{term.trim()}” in its name.
+				</Empty.Title>
+			</Empty.Root>
 		{:else}
 			<ul class="flex flex-col gap-1 text-sm" data-testid="project-search-results">
 				{#each hits.slice(0, SHOWN) as hit (`${hit.kind}:${hit.id}`)}
 					<li class="flex items-baseline gap-2">
-						<span class="text-muted-foreground w-20 shrink-0 text-xs">{hit.kind}</span>
+						<span class="text-muted-foreground w-20 shrink-0 text-[0.8125rem]">{hit.kind}</span>
 						<Link
 							class="font-mono underline-offset-2 hover:underline"
 							href={hit.kind === 'table'
@@ -95,7 +100,7 @@
 				{/each}
 			</ul>
 			{#if hits.length > SHOWN}
-				<p class="text-muted-foreground text-xs">
+				<p class="text-muted-foreground text-[0.8125rem]">
 					and {hits.length - SHOWN} more: type more of the name.
 				</p>
 			{/if}

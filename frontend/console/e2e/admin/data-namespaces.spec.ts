@@ -88,8 +88,9 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 /** A namespace's row link, by its whole id, which the list names by its path inside its warehouse:
  *  the warehouse column beside it names the warehouse. */
 const nsLink = (page: Page, id: string) =>
-	page.locator('a.ns-name', {
-		hasText: new RegExp(`^${id.split('$').slice(1).join(' › ')}$`),
+	page.getByRole('cell').getByRole('link', {
+		name: id.split('$').slice(1).join(' › '),
+		exact: true,
 	});
 
 test('lists one sortable row per namespace with table counts and the labels each carries', async ({
@@ -152,7 +153,8 @@ test('New namespace creates one in the chosen warehouse through the spec door, a
 	await form.getByLabel('Warehouse').click();
 	await page.getByRole('option', { name: 'acme-wh', exact: true }).click();
 	await form.getByRole('textbox', { name: 'Name' }).fill('a$b');
-	await expect(form.locator('#create-hint')).toContainText('A name holds no $');
+	await expect(form.getByRole('textbox', { name: 'Name' })).toHaveAttribute('aria-invalid', 'true');
+	await expect(form.getByRole('alert')).toContainText('A name holds no $');
 	await form.getByRole('textbox', { name: 'Name' }).fill('raw');
 	await seed(page, {
 		'GET /v1/namespace/acme-wh/list': { namespaces: ['bronze', 'gold', 'raw', 'silver'] },
@@ -162,7 +164,10 @@ test('New namespace creates one in the chosen warehouse through the spec door, a
 	await expect
 		.poll(async () => await callTo(page, '/v1/namespace/acme-wh%24raw/create'))
 		.toMatchObject({ method: 'POST', body: { mode: 'Create' } });
-	await expect(page.locator('.banner.ok')).toContainText('namespace acme-wh$raw created');
+	await expect(page.getByRole('dialog')).toHaveCount(0);
+	await expect(page.getByRole('status').filter({ hasText: 'created' })).toContainText(
+		'namespace acme-wh$raw created',
+	);
 	await expect(nsLink(page, 'acme-wh$raw')).toBeVisible();
 });
 
@@ -193,7 +198,7 @@ test('drop confirms via the AlertDialog, posts the cascade behavior, and the row
 	// The success re-load renders the post-drop catalog: bronze gone, gold intact.
 	await expect(nsLink(page, 'acme-wh$bronze')).toHaveCount(0);
 	await expect(nsLink(page, 'acme-wh$gold')).toBeVisible();
-	await expect(page.locator('.banner.ok')).toContainText(
+	await expect(page.getByRole('status').filter({ hasText: 'dropped' })).toContainText(
 		'namespace acme-wh$bronze dropped (cascade)',
 	);
 });
@@ -256,15 +261,15 @@ test('a row offers its drop, and the header New namespace, only where the reader
 });
 
 test('a 403 drop surfaces the forbidden state and keeps the namespace listed', async ({ page }) => {
-	// Deny the drop like the catalog's FGA gate (the modifier rung's can_delete) does for a non-owner.
+	// Deny the drop like the catalog's FGA gate (the modify level's can_delete) does for a non-owner.
 	await seed(page, {
 		'POST /v1/namespace/acme-wh%24gold/drop': { status: 403, body: { detail: 'forbidden' } },
 	});
 	await page.goto('/projects/acme?tab=namespaces');
 	await page.getByRole('button', { name: 'Drop namespace acme-wh$gold', exact: true }).click();
 	await page.getByRole('alertdialog').getByRole('button', { name: 'Drop', exact: true }).click();
-	await expect(page.locator('.banner.fail')).toContainText(
-		'Denied: dropping acme-wh$gold needs the modifier rung (can_delete).',
+	await expect(page.getByRole('alert').filter({ hasText: 'Denied' })).toContainText(
+		'Denied: dropping acme-wh$gold needs the modify access level (can_delete).',
 	);
 	await expect(nsLink(page, 'acme-wh$gold')).toBeVisible();
 });

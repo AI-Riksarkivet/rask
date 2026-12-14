@@ -12,6 +12,7 @@
 	import { onMount } from 'svelte';
 	import type { LayoutConfig } from 'horizon-layout';
 	import { Button } from '@riksarkivet/ui/button';
+	import * as Alert from '@riksarkivet/ui/alert';
 	import { auth } from '#lib/auth.svelte.ts';
 	import Dock from '#lib/dock/Dock.svelte';
 	import ViewSidebar from '#lib/dock/ViewSidebar.svelte';
@@ -111,68 +112,35 @@
 <!-- The page's own heading: the dock's panels head themselves one level under it. Not drawn, since
      the breadcrumb already names the page and the dock needs the height. -->
 <h1 class="sr-only">Workbench</h1>
-<div class="wrap">
+<!-- Below a tablet's width the views rail moves above the dock, so the panels keep the full width
+     rather than a sliver beside a fixed-width rail. -->
+<div class="flex min-h-0 w-full flex-[1_1_0] max-md:flex-col">
 	{#if views}
 		<ViewSidebar {views} onselect={applyView} />
 	{/if}
-	<div class="dock">
+	<!-- The dock fills a sized flex item; `min-h-0` lets it shrink below its content. The stacking
+	     context keeps anything the dock positions from painting over the shared navbar's dropdowns. -->
+	<div class="relative isolate z-0 flex min-h-0 min-w-0 flex-[1_1_0] flex-col">
 		{#if unreadable}
-			<p class="note problem" role="status">
-				<span>
+			<Alert.Root variant="destructive" size="sm" class="text-[0.8125rem]">
+				<Alert.Title>
 					Your saved layout could not be read ({unreadable}). It has not been changed; the default
 					is shown and changes are not saved.
-				</span>
-				<Button variant="outline" size="xs" onclick={resetLayout}>Reset layout</Button>
-			</p>
+				</Alert.Title>
+				<Alert.Description>
+					<Button variant="outline" size="xs" onclick={resetLayout}>Reset layout</Button>
+				</Alert.Description>
+			</Alert.Root>
 		{:else if store && !store.persistent}
-			<p class="note" role="status">
-				This browser keeps no storage for this site: the layout and views last until the tab closes.
-			</p>
+			<Alert.Root variant="info" size="sm" class="text-[0.8125rem]">
+				<Alert.Title>
+					This browser keeps no storage for this site: the layout and views last until the tab
+					closes.
+				</Alert.Title>
+			</Alert.Root>
 		{/if}
 		{#if layout}
 			<Dock bind:layout />
 		{/if}
 	</div>
 </div>
-
-<style>
-	.wrap {
-		display: flex;
-		flex: 1 1 0;
-		min-height: 0;
-		width: 100%;
-	}
-	/* Below a tablet's width the views rail moves above the dock, so the panels keep the full width
-	   rather than a sliver beside a fixed-width rail. */
-	@media (width < 768px) {
-		.wrap {
-			flex-direction: column;
-		}
-	}
-	/* The dock fills a sized flex item; `min-height: 0` lets it shrink below its content. The stacking
-	   context keeps anything the dock positions from painting over the shared navbar's dropdowns. */
-	.dock {
-		display: flex;
-		flex: 1 1 0;
-		flex-direction: column;
-		min-height: 0;
-		min-width: 0;
-		position: relative;
-		z-index: 0;
-		isolation: isolate;
-	}
-	.note {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 0.75rem;
-		margin: 0;
-		padding: 0.375rem 0.75rem;
-		border-bottom: 1px solid var(--border);
-		color: var(--muted-foreground);
-		font-size: 0.75rem;
-	}
-	.note.problem {
-		color: var(--destructive);
-	}
-</style>

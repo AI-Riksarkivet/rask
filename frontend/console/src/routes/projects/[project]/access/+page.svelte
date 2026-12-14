@@ -13,14 +13,14 @@
 
 <svelte:head><title>{PROJECT_PAGE_NAMES.access} · {project} · rask</title></svelte:head>
 
-<div class="mx-auto flex w-full max-w-[960px] flex-col gap-4 px-5 pt-10 pb-10">
+<div class="flex w-full flex-col gap-4 px-6 py-6">
 	<header class="flex items-center gap-2">
 		<ShieldCheck class="text-muted-foreground size-4" aria-hidden="true" />
-		<h1 class="text-xl font-semibold">{PROJECT_PAGE_NAMES.access}</h1>
+		<h1 class="text-xl">{PROJECT_PAGE_NAMES.access}</h1>
 	</header>
-	<p class="text-muted-foreground text-sm">
-		Who holds which rung on project <span class="font-mono">{project}</span>. Each warehouse,
-		namespace and table lists its own on its page.
+	<p class="text-muted-foreground max-w-[78ch] text-sm">
+		Who holds which access level on project <span class="font-mono">{project}</span>. Each
+		warehouse, namespace and table lists its own on its page.
 	</p>
 	{#key project}
 		<GrantsPanel kind="project" id={project} />

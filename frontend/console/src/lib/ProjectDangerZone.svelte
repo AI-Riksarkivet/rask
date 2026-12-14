@@ -17,7 +17,7 @@
 		declared,
 	}: {
 		project: string;
-		/** How many warehouses still claim the project: each is retired on its own rung first. */
+		/** How many warehouses still claim the project: each is retired on its own first. */
 		warehouses: number;
 		/** Git declares the project, so its delete door answers 403. */
 		declared: boolean;
@@ -28,18 +28,20 @@
 	let deletingFor = $state<string | null>(null);
 </script>
 
-<section class="danger">
-	<h2>Danger zone</h2>
-	<p class="mut">
-		Retiring <code class="mono">{project}</code> revokes every grant on it and drops its registry
-		record. No bytes are touched: there is deliberately no cascade here, so its
+<section class="border-border mb-6 flex flex-col items-start gap-2 border-t pt-4">
+	<h2 class="text-destructive-ink text-sm">Danger zone</h2>
+	<p class="text-muted-foreground max-w-[78ch] text-[0.8125rem]">
+		Retiring <code class="font-mono">{project}</code> revokes every grant on it and removes its
+		record. No data is touched: there is deliberately no cascade here, so its
 		{warehouses === 1 ? 'warehouse' : 'warehouses'} — and the buckets behind
-		{warehouses === 1 ? 'it' : 'them'} — have to be retired one rung at a time first.
+		{warehouses === 1 ? 'it' : 'them'} — have to be retired one level at a time first.
 	</p>
 	{#if declared}
-		<!-- Its delete door answers 403 for a project git declares, so the control stays on screen,
+		<!-- Its delete answers 403 for a project git declares, so the control stays on screen,
 		     disabled, with the reason beside it. -->
-		<p class="mut" id="project-git-reason">{DECLARED_IN_GIT_REASON}</p>
+		<p class="text-muted-foreground text-[0.8125rem]" id="project-git-reason">
+			{DECLARED_IN_GIT_REASON}
+		</p>
 	{/if}
 	<Button
 		variant="destructive"
@@ -63,22 +65,3 @@
 		}}
 	/>
 {/key}
-
-<style>
-	.danger {
-		border-top: 1px solid var(--border);
-		padding-top: 16px;
-		margin-bottom: 26px;
-	}
-	h2 {
-		font-size: 14px;
-		margin: 0 0 8px;
-		color: var(--destructive);
-	}
-	.mut {
-		color: var(--muted-foreground);
-		font-size: 12px;
-		margin: 4px 0 10px;
-		max-width: 62ch;
-	}
-</style>

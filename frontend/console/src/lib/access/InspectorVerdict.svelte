@@ -1,7 +1,8 @@
 <script lang="ts">
 	// The inspector's answer: the verdict of a "why" query, its export as a committable `.fga.yaml`
 	// test, and the derivation (or the result of a "what can" / "who can" query) hop by hop.
-	import { CopyButton } from '@riksarkivet/ui/copy-button';
+	import * as Alert from '@riksarkivet/ui/alert';
+	import * as CodeBlock from '@riksarkivet/ui/code-block';
 	import { CircleCheck, CircleX } from '@lucide/svelte';
 	import { assertionName, toFgaYaml } from './assertion';
 	import type { Tuple } from '../access';
@@ -36,46 +37,43 @@
 </script>
 
 {#if verdict}
-	<section
-		class="flex flex-col gap-2 rounded-md border p-3 {verdict.allowed
-			? 'border-success/50 bg-success/10'
-			: 'border-destructive/50 bg-destructive/10'}"
-	>
-		<div class="flex items-center gap-2">
-			{#if verdict.allowed}
-				<CircleCheck size={20} class="text-success" />
-				<span class="text-lg font-bold tracking-wide text-success">ALLOWED</span>
-			{:else}
-				<CircleX size={20} class="text-destructive" />
-				<span class="text-lg font-bold tracking-wide text-destructive">DENIED</span>
-			{/if}
-		</div>
-		<p class="font-mono text-[11px] text-muted-foreground">
-			({verdict.user}, {verdict.relation}, {verdict.object})
-		</p>
-		{#if chain.length === 0}
-			<p class="text-[11px] text-muted-foreground">
-				{verdict.allowed
-					? 'Allowed, but the store returned no derivation — the grant is direct.'
-					: 'Denied, and nothing in the model derives it.'}
-			</p>
+	<Alert.Root variant={verdict.allowed ? 'success' : 'destructive'} role="status">
+		{#if verdict.allowed}
+			<CircleCheck aria-hidden="true" />
+			<Alert.Title class="text-lg tracking-wide">ALLOWED</Alert.Title>
+		{:else}
+			<CircleX aria-hidden="true" />
+			<Alert.Title class="text-lg tracking-wide">DENIED</Alert.Title>
 		{/if}
-	</section>
+		<Alert.Description class="flex flex-col gap-1">
+			<span class="text-muted-foreground font-mono text-[0.8125rem]">
+				({verdict.user}, {verdict.relation}, {verdict.object})
+			</span>
+			{#if chain.length === 0}
+				<span class="text-muted-foreground text-[0.8125rem]">
+					{verdict.allowed
+						? 'Allowed, but the store returned no derivation — the grant is direct.'
+						: 'Denied, and nothing in the model derives it.'}
+				</span>
+			{/if}
+		</Alert.Description>
+	</Alert.Root>
 
 	<section class="flex flex-col gap-1.5">
-		<div class="flex items-center justify-between gap-2">
-			<h3 class="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-				Commit as a test
-			</h3>
-			<!-- A refused copy is said on the control; the <pre> below stays selectable either way. -->
-			<CopyButton value={assertionYaml} label="the test as .fga.yaml" />
-		</div>
-		<p class="text-[11px] text-muted-foreground">
+		<p class="text-muted-foreground text-[0.8125rem]">
 			This verdict is true <em>now</em>. Paste into
 			<span class="font-mono">model.fga.yaml</span> and CI enforces it on every change.
 		</p>
-		<pre
-			class="overflow-x-auto rounded border border-border bg-muted p-2 font-mono text-[10px] leading-relaxed">{assertionYaml}</pre>
+		<!-- Plain text, no highlighter: a highlighter would bring runtime code the strict CSP refuses. -->
+		<CodeBlock.Root size="sm">
+			<CodeBlock.Header>
+				<CodeBlock.Title>Commit as a test</CodeBlock.Title>
+				<CodeBlock.Actions>
+					<CodeBlock.CopyButton value={assertionYaml} label="the test as .fga.yaml" />
+				</CodeBlock.Actions>
+			</CodeBlock.Header>
+			<CodeBlock.Content code={assertionYaml} aria-label="The verdict as an .fga.yaml test" />
+		</CodeBlock.Root>
 	</section>
 {/if}
 
@@ -84,16 +82,16 @@
      summary inside `{#if verdict}` would display nothing at all for those two queries. -->
 {#if chain.length}
 	<section class="flex flex-col gap-1">
-		<h3 class="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+		<h3 class="text-muted-foreground text-[0.6875rem] tracking-wider uppercase">
 			{verdict ? 'Derivation' : 'Result'}
 		</h3>
 		<!-- Hop by hop. A permission that resolves through three objects looks identical to a direct
 		     grant in a tuple table, and they are not the same thing to revoke. -->
 		<ol class="flex flex-col gap-0.5">
 			{#each chain as step, i (step)}
-				<li class="flex gap-1.5 font-mono text-[11px]">
-					{#if verdict}<span class="tabular-nums text-muted-foreground">{i + 1}.</span>{/if}
-					<span class={step.includes('EXCLUDED') ? 'text-destructive' : ''}>{step}</span>
+				<li class="flex gap-1.5 font-mono text-[0.8125rem]">
+					{#if verdict}<span class="text-muted-foreground tabular-nums">{i + 1}.</span>{/if}
+					<span class={step.includes('EXCLUDED') ? 'text-destructive-ink' : ''}>{step}</span>
 				</li>
 			{/each}
 		</ol>

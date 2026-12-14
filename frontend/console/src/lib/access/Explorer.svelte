@@ -4,6 +4,7 @@
 	// or a person, role or object they name — drawn with its first hop, and each node the reader opens
 	// adds its own: the store is never read whole.
 	import { parentNamespaceOrNull } from '#lib/api/identifiers.ts';
+	import * as Alert from '@riksarkivet/ui/alert';
 	import { Badge } from '@riksarkivet/ui/badge';
 	import { Button, buttonVariants } from '@riksarkivet/ui/button';
 	import * as Collapsible from '@riksarkivet/ui/collapsible';
@@ -483,7 +484,7 @@
 			<Button size="sm" variant="ghost" onclick={clearAll}>
 				<RotateCcw size={12} /> Clear query
 			</Button>
-			<span class="text-xs text-muted-foreground">back to the graph from its start</span>
+			<span class="text-muted-foreground text-[0.8125rem]">back to the graph from its start</span>
 		</div>
 	{/if}
 
@@ -551,9 +552,9 @@
 		>
 			Model schema
 		</Button>
-		<span class="text-xs text-muted-foreground">
+		<span class="text-muted-foreground text-[0.8125rem]">
 			{view === 'model'
-				? 'the types and relations themselves — no tuples involved'
+				? 'the types and the permissions they define — no stored grants involved'
 				: 'who holds what in the live store right now'}
 		</span>
 	</div>
@@ -561,7 +562,7 @@
 	<!-- The graph starts from one node: the reader, or a person, role or object they name, by its
 	     tuple-store id. A click on a node opens its first hop. -->
 	<form
-		class="flex flex-wrap items-center gap-2 text-xs"
+		class="flex flex-wrap items-center gap-2 text-[0.8125rem]"
 		aria-label="Start the graph from"
 		onsubmit={(e) => {
 			e.preventDefault();
@@ -582,15 +583,20 @@
 		<Button size="sm" type="submit" disabled={!fromDraft.trim()}>Start here</Button>
 		<span class="text-muted-foreground">Click a node to open what it holds and who holds it.</span>
 		{#if startProblem}
-			<span class="text-destructive" role="status" data-testid="graph-start-problem"
-				>{startProblem}</span
+			<Alert.Root
+				variant="destructive"
+				size="sm"
+				class="basis-full"
+				data-testid="graph-start-problem"
 			>
+				<Alert.Title>{startProblem}</Alert.Title>
+			</Alert.Root>
 		{/if}
 	</form>
 
 	<!-- One-click entry points, so the way in does not depend on already knowing that a person is
 	     `dex~08a8684b-…` and an object is `table:bronze$pages`. -->
-	<div class="flex flex-wrap items-center gap-1.5 text-xs">
+	<div class="flex flex-wrap items-center gap-1.5 text-[0.8125rem]">
 		<span class="text-muted-foreground">Or start from:</span>
 		{#if me}
 			<Button
@@ -631,19 +637,24 @@
 	</div>
 
 	{#if truncated}
-		<p class="text-xs text-warning">
-			A node holds more tuples than this view loads — the graph is PARTIAL. Narrow it with the
-			facets, or query for what you need.
-		</p>
+		<Alert.Root variant="warning" size="sm">
+			<Alert.Title>
+				A node holds more tuples than this view loads — the graph is PARTIAL. Narrow it with the
+				filter, or query for what you need.
+			</Alert.Title>
+		</Alert.Root>
 	{/if}
 
 	{#if denied}
-		<div class="flex items-center gap-2 rounded-md border border-border p-3 text-sm">
-			<ShieldAlert size={16} /> The authorization store is estate-admin only.
-		</div>
+		<Alert.Root variant="info">
+			<ShieldAlert aria-hidden="true" />
+			<Alert.Title>The authorization store is estate-admin only.</Alert.Title>
+		</Alert.Root>
 	{:else}
 		{#if failure}
-			<p class="text-xs text-destructive">{failure}</p>
+			<Alert.Root live="assertive" variant="destructive" size="sm"
+				><Alert.Title>{failure}</Alert.Title></Alert.Root
+			>
 		{/if}
 
 		<!-- The filter is a POPOVER, not a resident column. The rail used to hold 208px of the viewport
@@ -659,7 +670,7 @@
 							<Filter size={13} />
 							Filter
 							{#if activeFacets}
-								<Badge variant="secondary" class="ml-1 px-1.5 font-mono text-[10px]">
+								<Badge variant="secondary" class="ml-1 font-mono">
 									{filtered.nodes.length}/{composed.nodes.length}
 								</Badge>
 							{/if}
@@ -683,7 +694,7 @@
 				</Popover.Content>
 			</Popover.Root>
 			{#if activeFacets}
-				<span class="text-xs text-muted-foreground">
+				<span class="text-muted-foreground text-[0.8125rem]">
 					{filtered.nodes.length} of {composed.nodes.length} nodes shown
 				</span>
 			{/if}

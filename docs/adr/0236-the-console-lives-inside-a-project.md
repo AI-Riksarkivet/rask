@@ -43,10 +43,10 @@ Measured 2026-12-10 on the deployed console (`web-console:e844db23e`), signed in
   that warehouse is an estate admin's.
   The `/catalog/**` routes, the estate-wide Warehouses, Namespaces and Tables lists, the project filter and the
   `?project=` parameter are deleted, with no redirect (the estate is pre-production).
-- **Which project is open is the URL alone.** Nothing about it is stored in a cookie or browser storage. `/` opens the
-  one project the reader can reach when there is one, and the project picker when there are several or the reader may
-  create one; it decides only once every listing it reads answered, says which listing failed and why with a retry
-  when one did not, and tells a reader "No project yet" only when every listing answered and none places them in one.
+- **Which project is open is the URL alone.** Nothing about it is stored in a cookie or browser storage. `/` is Home for
+  every reader (see the amendment below) and lists the projects the reader can reach; it says which listing failed and
+  why with a retry when one did not, and tells a reader "No project yet" only when every listing answered and none
+  places them in one.
 - **One answer for the projects a reader can reach**, read by `/`, the picker and the switcher alike: those
   `GET /management/v1/projects` answers (memberships, or all to an estate observer), the memberships `/management/v1/me`
   names, and the project of every warehouse `GET /management/v1/warehouses` lists for the reader, which is how a reader
@@ -104,3 +104,13 @@ Measured 2026-12-10 on the deployed console (`web-console:e844db23e`), signed in
   field already names.
 - The Playwright suite's routes move with the pages; its specs of the estate-wide lists and the project filter are
   deleted with them.
+
+## Amendment (2026-12-13): `/` is Home for every reader
+
+Source: the owner, 2026-12-13, deciding #901 (FE-026): "/" always shows Home. #901 gives Home its own content, the
+product's wordmark, a "needs attention" summary (maintenance due or failed, trash about to expire, refused events) and
+the reader's recent tables, and a Home the console skips for every reader holding one project is a Home most readers
+never see. So `/` opens no project on its own: it is Home for every reader, with the projects the reader can reach
+listed on it. A reader with one project reaches it from Home's list or from the sidebar's project switcher, one press
+either way. Nothing else in this ADR changes: which project is open is still the URL alone, and nothing about it is
+kept in the browser.

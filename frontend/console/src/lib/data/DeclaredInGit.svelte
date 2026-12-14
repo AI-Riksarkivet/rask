@@ -20,12 +20,23 @@
 
 <script lang="ts">
 	// The plain marker of a git-declared project or warehouse. Its `id` lets a disabled control name it
-	// as its description, so the reason reaches a keyboard and a screen reader, not only a hover.
+	// as its description, so the reason reaches a keyboard and a screen reader, not only a hover. The
+	// reason is also its tooltip, which a keyboard reaches by focusing the badge.
 	import { Badge } from '@riksarkivet/ui/badge';
+	import * as Tooltip from '@riksarkivet/ui/tooltip';
 
 	let { id, reason = DECLARED_IN_GIT_REASON }: { id?: string; reason?: string } = $props();
 </script>
 
-<Badge variant="outline" {id} title={`Declared in git. ${reason}`}
-	>Declared in git<span class="sr-only">. {reason}</span></Badge
->
+<Tooltip.Provider>
+	<Tooltip.Root>
+		<Tooltip.Trigger>
+			{#snippet child({ props })}
+				<Badge variant="outline" {...props} {...id ? { id } : {}} tabindex={0}
+					>Declared in git<span class="sr-only">. {reason}</span></Badge
+				>
+			{/snippet}
+		</Tooltip.Trigger>
+		<Tooltip.Content>{reason}</Tooltip.Content>
+	</Tooltip.Root>
+</Tooltip.Provider>

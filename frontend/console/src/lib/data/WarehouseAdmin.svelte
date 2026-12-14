@@ -20,7 +20,9 @@
 		type SortingState,
 		sortableHeader,
 	} from '@riksarkivet/ui/data-table';
-	import { RefreshCw, ShieldAlert, Warehouse as WarehouseIcon } from '@lucide/svelte';
+	import { Warehouse as WarehouseIcon } from '@lucide/svelte';
+	import * as Alert from '@riksarkivet/ui/alert';
+	import { Badge } from '@riksarkivet/ui/badge';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import type { Warehouse } from './catalog';
@@ -67,15 +69,14 @@
 	liveRead(controlTick, () => load());
 
 	function fail(status: number, detail: string): void {
-		if (status === 401)
-			banner = { tone: 'fail', text: 'Sign in — warehouse admin is a per-user action.' };
+		if (status === 401) banner = { tone: 'fail', text: 'Sign in to change a warehouse.' };
 		else if (status === 403 || status === 404)
 			// The lifecycle ops hide existence from non-admins (a denied deactivate is a 404, not a 403),
 			// so both map to the same admin-required message; the catalog's own words follow, as a 403
 			// for a git-declared warehouse names git.
 			banner = {
 				tone: 'fail',
-				text: `Denied: warehouse admin needs the project-admin rung. ${detail}`.trim(),
+				text: `Denied: changing a warehouse needs the project admin role. ${detail}`.trim(),
 			};
 		else banner = { tone: 'fail', text: detail };
 	}
@@ -190,8 +191,11 @@
 </script>
 
 {#snippet idCell(w: Row)}
-	<span class="idcell">
-		<Link class="whlink mono" href={warehouseHref(project, w.id)}>{w.id}</Link>
+	<span class="inline-flex items-center gap-1.5">
+		<Link
+			class="text-foreground font-mono no-underline hover:underline"
+			href={warehouseHref(project, w.id)}>{w.id}</Link
+		>
 		{#if declaredInGit(w)}
 			<DeclaredInGit id={`git-${w.id}`} />
 		{/if}
@@ -201,11 +205,11 @@
 	{w.bucket}
 {/snippet}
 {#snippet statusCell(w: Row)}
-	<span class={['chip mono', { off: w.status !== 'active' }]}>{w.status}</span>
+	<Badge variant={w.status === 'active' ? 'success' : 'warning'}>{w.status}</Badge>
 {/snippet}
 {#snippet actionsCell(w: Row)}
 	<!-- A git-declared warehouse keeps its controls on screen, disabled, with the reason as their
-	     description: its doors answer 403, and offering what will be refused is the defect. -->
+	     description: the catalog refuses them, and offering what will be refused is the defect. -->
 	{@const git = declaredInGit(w)}
 	<Button
 		variant="ghost"
@@ -231,44 +235,50 @@
 	</Button>
 {/snippet}
 
-<div class="page">
-	<header>
-		<WarehouseIcon size={16} />
-		<h2>Warehouses</h2>
-		<span class="sub mono"
-			>the warehouses your grants allow in this project · bucket-per-warehouse tenancy ·
-			project-admin gated</span
+<div class="min-w-0">
+	<header class="mb-4 flex flex-wrap items-baseline gap-2.5">
+		<WarehouseIcon size={16} class="self-center" />
+		<h2 class="text-xl">Warehouses</h2>
+		<span class="text-muted-foreground text-sm"
+			>The warehouses you may see in this project, one bucket each. A project admin provisions them.</span
 		>
 	</header>
 
 	{#if banner}
-		<div class={['banner', { ok: banner.tone === 'ok', fail: banner.tone === 'fail' }]}>
-			{banner.text}
-		</div>
+		<Alert.Root
+			live={banner.tone === 'ok' ? 'polite' : 'assertive'}
+			variant={banner.tone === 'ok' ? 'success' : 'destructive'}
+			size="sm"
+			class="mb-3 text-sm"
+		>
+			<Alert.Title>{banner.text}</Alert.Title>
+		</Alert.Root>
 	{/if}
 
 	{#if unauthorized}
-		<div class="empty">
-			<ShieldAlert size={16} />
-			<p>
-				This stack is governed — <a
-					href={resolve(`auth/login?redirect=${encodeURIComponent(page.url.pathname)}`)}>sign in</a
-				> to view warehouses.
-			</p>
-		</div>
+		<Alert.Root variant="warning" size="sm" class="text-sm">
+			<Alert.Title>
+				You are signed out. <a
+					class="underline"
+					href={resolve(`auth/login?redirect=${encodeURIComponent(page.url.pathname)}`)}>Sign in</a
+				> to see the warehouses.
+			</Alert.Title>
+		</Alert.Root>
 	{:else if offline}
-		<div class="empty">
-			<RefreshCw size={16} />
-			<p>Catalog unreachable (HTTP {lastStatus}) — retrying.</p>
-		</div>
+		<Alert.Root variant="destructive" size="sm" class="text-sm">
+			<Alert.Title
+				>The catalog could not be reached{lastStatus === 0 ? '' : ` (HTTP ${lastStatus})`}. Trying
+				again.</Alert.Title
+			>
+		</Alert.Root>
 	{:else}
-		<div class="toolbar">
+		<div class="mb-2.5 flex items-center gap-2">
 			<DataTableTextFilter bind:value={globalFilter} placeholder="Search warehouses…" />
 		</div>
 		<DataTable
 			table={whTable}
 			loading={warehouses === null}
-			emptyMessage="No warehouses visible to you in this project. The list holds only the warehouses your grants reach: ask a project admin for access, or provision one below."
+			emptyMessage="No warehouses visible to you in this project. The list holds only the warehouses you have access to: ask a project admin for access, or provision one below."
 			onrowclick={openDrawer}
 		/>
 
@@ -285,37 +295,38 @@
 <RowDrawer
 	bind:open={drawerOpen}
 	title={drawerRow?.id ?? ''}
-	description="The full warehouse registry record."
+	description="This warehouse’s entry in the catalog."
 >
 	{#if drawerRow}
-		<dl class="rec">
-			<dt>warehouse id</dt>
-			<dd class="mono">{drawerRow.id}</dd>
-			<dt>project</dt>
-			<dd>
+		<dl class="m-0 grid grid-cols-[max-content_1fr] gap-x-3.5 gap-y-1.5 text-sm">
+			<dt class="text-muted-foreground">warehouse id</dt>
+			<dd class="m-0 font-mono break-all">{drawerRow.id}</dd>
+			<dt class="text-muted-foreground">project</dt>
+			<dd class="m-0">
 				<a
-					class="mono jump"
+					class="text-foreground font-mono"
 					href={resolve('/projects/[project]', { project: encodeURIComponent(drawerRow.project) })}
 					>{drawerRow.project}</a
 				>
 			</dd>
-			<dt>bucket</dt>
-			<dd class="mono">{drawerRow.bucket}</dd>
-			<dt>root uri</dt>
-			<dd class="mono">{drawerRow.root_uri}</dd>
-			<dt>status</dt>
-			<dd>
-				<span class={['chip mono', { off: drawerRow.status !== 'active' }]}>{drawerRow.status}</span
+			<dt class="text-muted-foreground">bucket</dt>
+			<dd class="m-0 font-mono break-all">{drawerRow.bucket}</dd>
+			<dt class="text-muted-foreground">root uri</dt>
+			<dd class="m-0 font-mono break-all">{drawerRow.root_uri}</dd>
+			<dt class="text-muted-foreground">status</dt>
+			<dd class="m-0">
+				<Badge variant={drawerRow.status === 'active' ? 'success' : 'warning'}
+					>{drawerRow.status}</Badge
 				>
 			</dd>
-			<dt>created</dt>
-			<dd class="mono">{drawerRow.created_at}</dd>
+			<dt class="text-muted-foreground">created</dt>
+			<dd class="m-0 font-mono">{drawerRow.created_at}</dd>
 			{#if declaredInGit(drawerRow)}
-				<dt>managed by</dt>
-				<dd><DeclaredInGit /></dd>
+				<dt class="text-muted-foreground">managed by</dt>
+				<dd class="m-0"><DeclaredInGit /></dd>
 			{/if}
 		</dl>
-		<div class="jumps">
+		<div class="flex gap-2">
 			<Button variant="outline" size="sm" href={warehouseHref(project, drawerRow.id)}
 				>Open detail</Button
 			>
@@ -326,97 +337,3 @@
 {#key deleteOpening}
 	<WarehouseDeleteDialog bind:open={deleteOpen} warehouse={deleteRow} ondeleted={() => load()} />
 {/key}
-
-<style>
-	.page {
-		min-width: 0;
-	}
-	header {
-		display: flex;
-		align-items: baseline;
-		gap: 10px;
-		margin-bottom: 18px;
-	}
-	h2 {
-		font-size: var(--text-xl);
-		line-height: var(--text-xl--line-height);
-		letter-spacing: var(--text-xl--letter-spacing);
-		margin: 0;
-	}
-	.sub {
-		color: var(--muted-foreground);
-		font-size: 12px;
-	}
-	.banner {
-		padding: 8px 12px;
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--border);
-		margin-bottom: 12px;
-		font-size: 13px;
-	}
-	.banner.ok {
-		border-color: color-mix(in srgb, var(--success) 45%, var(--border));
-		color: var(--success);
-	}
-	.banner.fail {
-		border-color: color-mix(in srgb, var(--destructive) 45%, var(--border));
-		color: var(--destructive);
-	}
-	.chip {
-		background: var(--muted);
-		border: 1px solid color-mix(in srgb, var(--success) 45%, var(--border));
-		border-radius: var(--radius-sm);
-		padding: 0 7px;
-	}
-	.chip.off {
-		border-color: color-mix(in srgb, var(--warning) 55%, var(--border));
-	}
-	.empty {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		color: var(--muted-foreground);
-		padding: 32px 0;
-	}
-	.toolbar {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		margin-bottom: 10px;
-	}
-	.idcell {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-	}
-	.idcell :global(.whlink) {
-		color: var(--foreground);
-		text-decoration: none;
-	}
-	.idcell :global(.whlink:hover) {
-		text-decoration: underline;
-	}
-	/* drawer record + jump links */
-	.rec {
-		display: grid;
-		grid-template-columns: max-content 1fr;
-		gap: 6px 14px;
-		margin: 0;
-		font-size: 12px;
-	}
-	.rec dt {
-		color: var(--muted-foreground);
-	}
-	.rec dd {
-		margin: 0;
-		color: var(--foreground);
-		word-break: break-all;
-	}
-	.jump {
-		color: var(--foreground);
-	}
-	.jumps {
-		display: flex;
-		gap: 8px;
-	}
-</style>

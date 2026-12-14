@@ -5,6 +5,9 @@
 	// the project's warehouses (every table id opens with its warehouse, ADR 0206). The reader sees
 	// only what the feed shows them, so two readers see two different lists.
 	import { formatZoned } from '@riksarkivet/ui/utils';
+	import * as Alert from '@riksarkivet/ui/alert';
+	import * as Empty from '@riksarkivet/ui/empty';
+	import { Spinner } from '@riksarkivet/ui/spinner';
 	import { Subject } from '#lib/access/identity/index.ts';
 	import { warehouseOf } from '#lib/api/identifiers.ts';
 	import { RECENT_WINDOW } from '#lib/api/commit-feed.ts';
@@ -36,23 +39,27 @@
 
 <div data-testid="project-commits">
 	{#if answer !== undefined && !answer.ok}
-		<p class="text-muted-foreground text-sm">
-			The commit feed could not be read: {answer.status === 0
-				? 'the catalog could not be reached'
-				: `HTTP ${answer.status}: ${answer.detail}`}.
-		</p>
+		<Alert.Root variant="destructive" size="sm" class="text-[0.8125rem]">
+			<Alert.Title>
+				The commit feed could not be read: {answer.status === 0
+					? 'the catalog could not be reached'
+					: `HTTP ${answer.status}: ${answer.detail}`}.
+			</Alert.Title>
+		</Alert.Root>
 	{:else if commits === null}
-		<p class="text-muted-foreground text-sm">Loading…</p>
+		<Spinner label="Loading commits…" showLabel />
 	{:else if commits.length === 0}
-		<p class="text-muted-foreground text-sm">
-			None of the newest {RECENT_WINDOW} commits you may see wrote a table of this project.
-		</p>
+		<Empty.Root size="sm" align="start" class="py-1">
+			<Empty.Title>
+				None of the newest {RECENT_WINDOW} commits you may see wrote a table of this project.
+			</Empty.Title>
+		</Empty.Root>
 	{:else}
 		<ul class="flex flex-col gap-2 text-sm">
 			{#each commits as commit (commit.seq)}
 				<li class="flex flex-col gap-0.5">
 					<span class="flex flex-wrap items-baseline gap-x-2">
-						<span class="font-medium">{commit.operation.replaceAll('_', ' ')}</span>
+						<span>{commit.operation.replaceAll('_', ' ')}</span>
 						{#each commit.tables.filter((t) => own.has(warehouseOf(t))) as table (table)}
 							<Link class="underline-offset-2 hover:underline" href={tableHref(project, table)}
 								>{catalogPath(table)}</Link

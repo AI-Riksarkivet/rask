@@ -10,6 +10,8 @@
 	import PrincipalField from '#lib/people/PrincipalField.svelte';
 	import Subject from '../identity/subject.svelte';
 	import { refusalReason, type Level } from '../levels.ts';
+	import * as Alert from '@riksarkivet/ui/alert';
+	import { Spinner } from '@riksarkivet/ui/spinner';
 
 	let {
 		levels,
@@ -54,20 +56,21 @@
 		</Button>
 	</div>
 	{#if asked && answer === undefined}
-		<p class="text-muted-foreground m-0 text-xs">Asking the catalog…</p>
+		<Spinner label="Asking the catalog…" showLabel />
 	{:else if answer && !answer.ok}
-		<p class="text-muted-foreground m-0 text-xs">
-			The check was refused: {refusalReason(answer.status, answer.detail)}.
-		</p>
+		<Alert.Root variant="destructive" size="sm">
+			<Alert.Title
+				>The check was refused: {refusalReason(answer.status, answer.detail)}.</Alert.Title
+			>
+		</Alert.Root>
 	{:else if answer?.ok}
-		<p
-			class={['m-0 text-xs', answer.data.allowed ? 'text-success' : 'text-destructive']}
-			data-testid="access-verdict"
-		>
-			<Subject value={answer.data.user} />
-			{answer.data.allowed ? 'can' : 'cannot'}
-			<span class="font-mono">{answer.data.relation}</span> on this {focus?.kind}.
-		</p>
+		<Alert.Root variant={answer.data.allowed ? 'success' : 'warning'} size="sm" role="status">
+			<Alert.Title data-testid="access-verdict">
+				<Subject value={answer.data.user} />
+				{answer.data.allowed ? 'can' : 'cannot'}
+				<span class="font-mono">{answer.data.relation}</span> on this {focus?.kind}.
+			</Alert.Title>
+		</Alert.Root>
 		<AccessGraph {levels} {project} subject={answer.data.user} />
 	{/if}
 </div>

@@ -5,35 +5,22 @@
 	import AppSidebar from './app-sidebar.svelte';
 	import NavbarUser from './navbar-user.svelte';
 	import ActivityCenter from './activity-center.svelte';
-	import { Button } from '@riksarkivet/ui/button';
 	import * as DropdownMenu from '@riksarkivet/ui/dropdown-menu';
 	import { IsMobile, SHELL_COLLAPSE_BREAKPOINT } from '@riksarkivet/ui/sidebar';
-	import { ChevronRight, MoreHorizontal } from '@lucide/svelte';
-	import { gsap } from 'gsap';
+	import * as Breadcrumb from '@riksarkivet/ui/breadcrumb';
+	import { enter } from '@riksarkivet/ui/motion';
 	import type { ActivityFeed, NavUser, PageNav } from './nav-config.ts';
-	import { collapseCrumbs, pathCrumbs, type ShellCrumb } from './breadcrumb.ts';
+	import { pathCrumbs, type ShellCrumb } from './breadcrumb.ts';
 
-	// Subtle content settle-in. Runs once when the shell MOUNTS — i.e. on a fresh
-	// document load, which is every full-page landing — so the page gently
-	// rises + fades in instead of snapping after the hard nav. Only the content area
-	// animates; the sidebar/shell stay put. In-app soft navs don't remount the shell, so
-	// this does NOT replay on every click (kept subtle, not annoying); those keep each
-	// app's onNavigate view transition. browser-only: the wrapper starts at opacity:0 (CSS
-	// below) so the first paint never shows content pre-animation (no flash); GSAP fades
-	// it in and clears the transform so nothing lingers (no containing block for fixed/
-	// portaled children). Reduced-motion: no animation, just reveal.
-	function contentEnter(el: HTMLElement) {
-		if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-			el.style.opacity = '1';
-			return;
-		}
-		const tween = gsap.fromTo(
-			el,
-			{ y: 8 },
-			{ opacity: 1, y: 0, duration: 0.32, ease: 'power2.out', clearProps: 'transform' },
-		);
-		return () => tween.kill();
-	}
+	// The content settles in once, when the shell MOUNTS: a fresh document load, so the page rises
+	// and fades in instead of snapping after a hard navigation. Only the content area moves; soft
+	// navigations do not remount the shell, so it does not replay on every click (those keep the
+	// root layout's view transition). `keepVisible` fades opacity alone, so the content stays in the
+	// accessibility tree from the first frame (a `visibility: hidden` fade would hide it until the
+	// tween ends, and for good while a page's clock stands still); the tween starts on mount, before
+	// the first paint, and clears its transform so nothing lingers as a containing block for portaled
+	// children. Reduced motion: no tween.
+	const contentEnter = enter({ y: 8, duration: 0.32, keepVisible: true });
 
 	// The application shell: the console's one navigation, a sidebar of every page's routes,
 	// beside a content inset headed by one slim row — the rail's toggle, the breadcrumb, the bell and
@@ -109,7 +96,7 @@
 	// rather than squeezing every crumb into illegibility — and the current page, the one crumb worth
 	// keeping, is never the thing that disappears. Same breakpoint the rest of the shell folds on.
 	const narrow = new IsMobile(SHELL_COLLAPSE_BREAKPOINT);
-	const folded = $derived(collapseCrumbs(crumbs, narrow.current ? 2 : 4));
+	const folded = $derived(Breadcrumb.foldTrail(crumbs, narrow.current ? 2 : 4));
 	// Every crumb but the last is a link back up its own path; the last IS the current page, so it
 	// renders as text and carries aria-current instead.
 	const lastCrumbId = $derived(folded.tail.at(-1)?.id);
@@ -122,15 +109,11 @@
 
 {#snippet ancestor(crumb: ShellCrumb)}
 	{#if crumb.page === false}
-		<!-- A path that is no page of its own (a group such as Catalog): naming it places the reader,
+		<!-- A path that is no page of its own (a group such as Estate): naming it places the reader,
 		     linking it would send them somewhere else. -->
-		<span class="text-muted-foreground truncate" data-slot="breadcrumb-group">{crumb.label}</span>
+		<Breadcrumb.Text>{crumb.label}</Breadcrumb.Text>
 	{:else}
-		<a
-			href={crumb.href}
-			class="text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 truncate rounded-sm transition-colors outline-none focus-visible:ring-3"
-			>{crumb.label}</a
-		>
+		<Breadcrumb.Link href={crumb.href}>{crumb.label}</Breadcrumb.Link>
 	{/if}
 {/snippet}
 
@@ -154,35 +137,24 @@
 			<Sidebar.Trigger class="text-muted-foreground hover:text-foreground -ml-1 shrink-0" />
 			<Separator orientation="vertical" class="data-[orientation=vertical]:h-4" />
 			<!-- The breadcrumb takes the row's free width; a trail too long to fit folds its MIDDLE
-			     behind the ellipsis menu (`collapseCrumbs`) instead of shrinking the current page. -->
-			<nav aria-label="Breadcrumb" class="flex min-w-0 flex-1 items-center overflow-hidden text-sm">
-				<ol class="flex min-w-0 items-center gap-1.5">
+			     behind the ellipsis menu (`foldTrail`) instead of shrinking the current page. -->
+			<Breadcrumb.Root class="flex min-w-0 flex-1 items-center overflow-hidden">
+				<Breadcrumb.List class="flex-nowrap">
 					{#each folded.lead as crumb (crumb.id)}
-						<li class="flex min-w-0 shrink-0 items-center gap-1.5">
-							{@render ancestor(crumb)}
-						</li>
+						<Breadcrumb.Item class="shrink-0">{@render ancestor(crumb)}</Breadcrumb.Item>
 					{/each}
 					{#if folded.hidden.length > 0}
 						<!-- The folded middle: an affordance, not a deletion — every skipped ancestor is one
-					     click away, so the trail stays navigable at any width. -->
-						<li class="flex shrink-0 items-center gap-1.5">
-							<ChevronRight class="text-muted-foreground/40 size-3.5 shrink-0" />
+						     click away, so the trail stays navigable at any width. -->
+						<Breadcrumb.Separator />
+						<Breadcrumb.Item class="shrink-0">
 							<DropdownMenu.Root>
 								<DropdownMenu.Trigger>
 									{#snippet child({ props })}
-										<Button
-											{...props}
-											variant="ghost"
-											size="icon-xs"
-											data-slot="breadcrumb-ellipsis"
-											aria-label="Show hidden breadcrumbs"
-											class="text-muted-foreground size-5"
-										>
-											<MoreHorizontal class="size-3.5" />
-										</Button>
+										<Breadcrumb.Ellipsis {...props} />
 									{/snippet}
 								</DropdownMenu.Trigger>
-								<DropdownMenu.Content class="min-w-40 rounded-lg" side="bottom" align="start">
+								<DropdownMenu.Content class="min-w-40" side="bottom" align="start">
 									{#each folded.hidden as crumb (crumb.id)}
 										{#if crumb.page === false}
 											<DropdownMenu.Item disabled>{crumb.label}</DropdownMenu.Item>
@@ -199,27 +171,23 @@
 									{/each}
 								</DropdownMenu.Content>
 							</DropdownMenu.Root>
-						</li>
+						</Breadcrumb.Item>
 					{/if}
 					{#each folded.tail as crumb (crumb.id)}
-						<li class="flex min-w-0 items-center gap-1.5">
-							{#if crumb.id !== firstCrumbId}
-								<ChevronRight class="text-muted-foreground/40 size-3.5 shrink-0" />
-							{/if}
+						{#if crumb.id !== firstCrumbId}
+							<Breadcrumb.Separator />
+						{/if}
+						<Breadcrumb.Item>
 							{#if crumb.id === lastCrumbId}
-								<span
-									aria-current="page"
-									class="text-foreground truncate font-medium"
-									data-slot="breadcrumb-page">{crumb.label}</span
-								>
+								<Breadcrumb.Page>{crumb.label}</Breadcrumb.Page>
 							{:else}
-								<!-- An ancestor: `collapseCrumbs` puts the whole trail in `tail` when it fits. -->
+								<!-- An ancestor: `foldTrail` puts the whole trail in `tail` when it fits. -->
 								{@render ancestor(crumb)}
 							{/if}
-						</li>
+						</Breadcrumb.Item>
 					{/each}
-				</ol>
-			</nav>
+				</Breadcrumb.List>
+			</Breadcrumb.Root>
 			<div class="ml-auto flex shrink-0 items-center">
 				{@render headerActions?.()}
 				{#if activity}
@@ -237,25 +205,10 @@
 		<div
 			id="main-content"
 			tabindex="-1"
-			class="content-enter flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden outline-none"
+			class="flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden outline-none"
 			{@attach contentEnter}
 		>
 			{@render children()}
 		</div>
 	</Sidebar.Inset>
 </Sidebar.Provider>
-
-<style>
-	/* Start hidden so a fresh-document first paint never shows content before the GSAP
-	   contentEnter fades it in (no flash). The app renders in the browser only, so an
-	   initial opacity:0 is safe; GSAP sets inline opacity:1 once it runs, which
-	   overrides this. Reduced-motion users get it visible immediately. */
-	.content-enter {
-		opacity: 0;
-	}
-	@media (prefers-reduced-motion: reduce) {
-		.content-enter {
-			opacity: 1;
-		}
-	}
-</style>

@@ -60,7 +60,7 @@ test('renders recent control-plane events on load', async ({ page }) => {
 		}),
 	).toBeVisible();
 	await expect(grant).not.toContainText('user:');
-	const actor = grant.locator('.by [data-slot="subject"]');
+	const actor = grant.locator('[data-slot="control-event-actor"] [data-slot="subject"]');
 	await expect(actor).toContainText('dex~08a8684b-db88-4b73-90a9-3cd1661f5466');
 	await expect(actor.getByRole('button')).toBeVisible();
 	// How each piece is drawn: the lines its text takes, and whether it is cut short. The joining
@@ -86,7 +86,9 @@ test('renders recent control-plane events on load', async ({ page }) => {
 					rects[0]!.width >= canvas.measureText(text.textContent!.trim()).width - 1,
 			};
 		};
-		const id = li.querySelector<HTMLElement>('.by [data-slot="subject"] .id')!;
+		const id = li.querySelector<HTMLElement>(
+			'[data-slot="control-event-actor"] [data-slot="subject-id"]',
+		)!;
 		return {
 			from: measure(textOf('from')),
 			by: measure(textOf('by')),

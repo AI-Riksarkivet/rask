@@ -11,6 +11,12 @@
 	// nothing.
 	import { Trash2 } from '@lucide/svelte';
 	import { Button } from '@riksarkivet/ui/button';
+	import * as Alert from '@riksarkivet/ui/alert';
+	import * as Empty from '@riksarkivet/ui/empty';
+	import * as Table from '@riksarkivet/ui/table';
+	import { Badge } from '@riksarkivet/ui/badge';
+	import { Chip } from '@riksarkivet/ui/chip';
+	import { Spinner } from '@riksarkivet/ui/spinner';
 	import { namespaceHref, tableHref } from '#lib/scope.ts';
 	import PolicyFields from '#lib/data/PolicyFields.svelte';
 	import { policyRequestFrom, type PolicyDraft } from '#lib/policies.ts';
@@ -124,165 +130,132 @@
 	}
 </script>
 
-<section>
-	<h2>Maintenance</h2>
-	<p class="mut">
+<section class="mb-6 flex flex-col gap-2">
+	<h2 class="text-sm">Maintenance</h2>
+	<p class="text-muted-foreground max-w-[78ch] text-[0.8125rem]">
 		A project policy is the sweep's fallback for this tenant's data. Resolution is
 		<strong>winner-takes-all</strong>: a table record shadows a namespace record shadows this one,
 		and the winning record supplies <em>every</em> field — a value it leaves unset falls to the
 		sweep's global default, not to the record it shadowed. Tag-pinned versions (e.g.
-		<code class="mono">blessed</code>) are never cleaned up, whatever any policy says.
+		<code class="font-mono">blessed</code>) are never cleaned up, whatever any policy says.
 	</p>
 
 	{#if part === 'loading'}
-		<p class="mut">Loading policies…</p>
+		<Spinner label="Loading policies…" showLabel />
 	{:else if part === 'denied'}
-		<p class="mut">{denied}</p>
+		<Alert.Root variant="info" size="sm" class="text-[0.8125rem]"
+			><Alert.Title>{denied}</Alert.Title></Alert.Root
+		>
 	{:else if part === 'unavailable'}
-		<p class="mut">
-			Policies unavailable right now — not shown, to avoid an overwriting edit against a stale read.
-		</p>
+		<Alert.Root variant="warning" size="sm" class="text-[0.8125rem]">
+			<Alert.Title>
+				Policies unavailable right now — not shown, to avoid an overwriting edit against a stale
+				read.
+			</Alert.Title>
+		</Alert.Root>
 	{:else if policies}
 		{#if editing}
 			<PolicyFields bind:draft {busy} onsave={save} oncancel={() => (editing = false)}>
-				<p class="mut">
+				<p class="text-muted-foreground text-[0.8125rem]">
 					An empty field means <em>inherit</em> — it is left out of the request, not sent as a cleared
-					value, so the knobs this form has no control for (the compaction scan batch, auto-cleanup ownership)
-					keep whatever the record already carries.
+					value, so the settings this form has no control for (the compaction scan batch, auto-cleanup
+					ownership) keep whatever the record already carries.
 				</p>
 			</PolicyFields>
 		{:else if ownPolicy}
-			<div class="refs">
-				{#if ownPolicy.retention_days}<span class="chip mono"
-						>retention {ownPolicy.retention_days}d</span
-					>{/if}
-				{#if ownPolicy.retain_versions}<span class="chip mono"
-						>keep last {ownPolicy.retain_versions}</span
-					>{/if}
-				{#if ownPolicy.compact_interval_hours}<span class="chip mono"
-						>every {ownPolicy.compact_interval_hours}h</span
-					>{/if}
-				{#if ownPolicy.target_rows_per_fragment}<span class="chip mono">target {ownPolicy.target_rows_per_fragment}
-				rows/frag</span>{/if}
-				{#if !ownPolicy.compact_enabled}<span class="chip off mono">maintenance off</span>{/if}
+			<div class="flex flex-wrap items-center gap-1.5">
+				{#if ownPolicy.retention_days}<Chip
+						class="font-mono"
+						label="retention {ownPolicy.retention_days}d"
+					/>{/if}
+				{#if ownPolicy.retain_versions}<Chip
+						class="font-mono"
+						label="keep last {ownPolicy.retain_versions}"
+					/>{/if}
+				{#if ownPolicy.compact_interval_hours}<Chip
+						class="font-mono"
+						label="every {ownPolicy.compact_interval_hours}h"
+					/>{/if}
+				{#if ownPolicy.target_rows_per_fragment}<Chip
+						class="font-mono"
+						label="target {ownPolicy.target_rows_per_fragment} rows/frag"
+					/>{/if}
+				{#if !ownPolicy.compact_enabled}<Badge variant="warning">maintenance off</Badge>{/if}
 				<Button variant="ghost" size="sm" onclick={startEdit}>Edit</Button>
 				<Button variant="destructive" size="sm" disabled={busy} onclick={remove}>
 					<Trash2 size={12} /> Remove
 				</Button>
 			</div>
 			{#if ownPolicy.buckets && ownPolicy.buckets.length > 0}
-				<p class="mut">
-					Covers <span class="mono">{ownPolicy.buckets.join(
+				<p class="text-muted-foreground text-[0.8125rem]">
+					Covers <span class="font-mono">{ownPolicy.buckets.join(
 						', ',
-					)}</span> — the warehouse buckets resolved
-					when the policy was set. A warehouse provisioned since is not covered until the policy is set
-					again.
+					)}</span> — the warehouse buckets
+					resolved when the policy was set. A warehouse provisioned since is not covered until the policy
+					is set again.
 				</p>
 			{/if}
 		{:else}
-			<p class="mut">
-				No project policy — the sweep applies its global defaults to anything no table or namespace
-				record claims.
-				<Button variant="ghost" size="sm" class="ml-1.5" onclick={startEdit}>Set policy</Button>
-			</p>
+			<Empty.Root size="sm" align="start" layout="horizontal" class="py-1">
+				<Empty.Title>
+					No project policy — the sweep applies its global defaults to anything no table or
+					namespace record claims.
+				</Empty.Title>
+				<Empty.Content>
+					<Button variant="ghost" size="sm" onclick={startEdit}>Set policy</Button>
+				</Empty.Content>
+			</Empty.Root>
 		{/if}
-		{#if shownError}<p class="error">{shownError}</p>{/if}
+		{#if shownError}
+			<Alert.Root live="assertive" variant="destructive" size="sm" class="text-[0.8125rem]"
+				><Alert.Title>{shownError}</Alert.Title></Alert.Root
+			>
+		{/if}
 
-		<h3>Records inside this project</h3>
+		<h3 class="text-muted-foreground mt-3 text-xs">Records inside this project</h3>
 		{#if scopedPolicies.length === 0}
-			<p class="mut">
-				No table or namespace policy in this project{policies.warehouses.length === 0
-					? ' (it has no warehouses yet)'
-					: ''}.
-			</p>
+			<Empty.Root size="sm" align="start" class="py-1">
+				<Empty.Title>
+					No table or namespace policy in this project{policies.warehouses.length === 0
+						? ' (it has no warehouses yet)'
+						: ''}.
+				</Empty.Title>
+			</Empty.Root>
 		{:else}
-			<table>
-				<thead><tr><th>kind</th><th>object</th><th>retention</th><th>state</th></tr></thead>
-				<tbody>
+			<Table.Root>
+				<Table.Header>
+					<Table.Row>
+						<Table.Head>Kind</Table.Head>
+						<Table.Head>Object</Table.Head>
+						<Table.Head>Retention</Table.Head>
+						<Table.Head>State</Table.Head>
+					</Table.Row>
+				</Table.Header>
+				<Table.Body>
 					{#each scopedPolicies as p (`${p.kind}:${p.id}`)}
-						<tr>
-							<td class="mono">{p.kind}</td>
-							<td>
-								<!-- DOWN a rung: the namespace's or table's own catalog page. -->
+						<Table.Row>
+							<Table.Cell class="font-mono">{p.kind}</Table.Cell>
+							<Table.Cell>
+								<!-- One level down: the namespace's or table's own catalog page. -->
 								<Link
-									class="mono whlink"
+									class="text-foreground font-mono hover:underline"
 									href={p.kind === 'table'
 										? tableHref(project, p.id)
 										: namespaceHref(project, p.id)}>{p.id}</Link
 								>
-							</td>
-							<td class="mono">{p.retention_days ? `${p.retention_days}d` : '—'}</td>
-							<td>
-								<span class="chip mono" class:off={!p.compact_enabled}
-									>{p.compact_enabled ? 'on' : 'off'}</span
+							</Table.Cell>
+							<Table.Cell class="font-mono"
+								>{p.retention_days ? `${p.retention_days}d` : '—'}</Table.Cell
+							>
+							<Table.Cell>
+								<Badge variant={p.compact_enabled ? 'success' : 'warning'}
+									>{p.compact_enabled ? 'on' : 'off'}</Badge
 								>
-							</td>
-						</tr>
+							</Table.Cell>
+						</Table.Row>
 					{/each}
-				</tbody>
-			</table>
+				</Table.Body>
+			</Table.Root>
 		{/if}
 	{/if}
 </section>
-
-<style>
-	section {
-		margin-bottom: 26px;
-	}
-	h2 {
-		font-size: 14px;
-		margin: 0 0 8px;
-	}
-	h3 {
-		font-size: 12px;
-		margin: 18px 0 6px;
-		color: var(--muted-foreground);
-	}
-	.mut {
-		color: var(--muted-foreground);
-		font-size: 12px;
-		margin: 4px 0;
-	}
-	.error {
-		font-size: 12px;
-		color: var(--destructive);
-		margin: 6px 0 0;
-	}
-	table {
-		border-collapse: collapse;
-		font-size: 12px;
-		width: 100%;
-	}
-	th {
-		text-align: left;
-		color: var(--muted-foreground);
-		font-weight: 500;
-		padding: 3px 14px 3px 0;
-		border-bottom: 1px solid var(--border);
-	}
-	td {
-		padding: 5px 14px 5px 0;
-		border-bottom: 1px solid color-mix(in srgb, var(--border) 45%, transparent);
-	}
-	td :global(.whlink) {
-		color: var(--foreground);
-		text-decoration: none;
-	}
-	td :global(.whlink:hover) {
-		text-decoration: underline;
-	}
-	.chip {
-		background: var(--muted);
-		border: 1px solid color-mix(in srgb, var(--success) 45%, var(--border));
-		border-radius: var(--radius-sm);
-		padding: 0 7px;
-	}
-	.chip.off {
-		border-color: color-mix(in srgb, var(--warning) 55%, var(--border));
-	}
-	.refs {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 6px;
-	}
-</style>

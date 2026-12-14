@@ -36,36 +36,25 @@
 	const title = $derived(label?.title ?? (truncate ? shown : undefined));
 </script>
 
-<span data-slot="subject" data-key={key} class={['subject', { truncate, named }, className]}>
-	<span class="id" {title}>{shown}</span>
+<!-- A key is an identifier: monospace, selected whole with one click. A name is words, in the page's own face. -->
+<span
+	data-slot="subject"
+	data-key={key}
+	class={[
+		'inline-flex max-w-full min-w-0 items-center gap-0.5 align-middle',
+		{ truncate },
+		className,
+	]}
+>
+	<span
+		data-slot="subject-id"
+		class={[
+			named ? 'select-text' : 'font-mono select-all',
+			truncate ? 'min-w-0 truncate' : '[overflow-wrap:anywhere]',
+		]}
+		{title}>{shown}</span
+	>
 	{#if key}
 		<CopyButton value={key} label={key} class="nodrag" />
 	{/if}
 </span>
-
-<style>
-	.subject {
-		display: inline-flex;
-		align-items: center;
-		gap: 2px;
-		min-width: 0;
-		max-width: 100%;
-		vertical-align: middle;
-	}
-	.id {
-		font-family: ui-monospace, monospace;
-		overflow-wrap: anywhere;
-		user-select: all;
-	}
-	/* A name is words, not an identifier: it reads in the page's own face. */
-	.named .id {
-		font-family: inherit;
-		user-select: text;
-	}
-	.truncate .id {
-		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-</style>

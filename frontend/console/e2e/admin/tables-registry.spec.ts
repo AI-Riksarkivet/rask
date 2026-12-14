@@ -92,7 +92,7 @@ test('declare-table posts a JSON body (no Arrow) and the registry re-lists the n
 	await expect
 		.poll(() => callTo(page, '/v1/table/db1%24fresh/declare'))
 		.toEqual({ method: 'POST', path: '/v1/table/db1%24fresh/declare', body: {} });
-	await expect(page.locator('.banner.ok')).toContainText(
+	await expect(page.getByRole('status').filter({ hasText: 'declared db1$fresh' })).toContainText(
 		'declared db1$fresh @ s3://lance-catalog/db1$fresh',
 	);
 	// the success re-load renders the post-declare registry: the reserved row is listed
@@ -131,7 +131,7 @@ test('a 403 declare renders the create-denied state and adds no row (#85)', asyn
 	await page.getByLabel('Namespace').fill('db1');
 	await page.getByLabel('Table name').fill('fresh');
 	await page.getByRole('button', { name: 'Declare', exact: true }).click();
-	await expect(page.locator('.banner.fail')).toContainText(
+	await expect(page.getByRole('dialog').getByRole('alert')).toContainText(
 		'Denied: declaring in db1 needs create access (can_create_table).',
 	);
 	await expect(page.getByRole('link', { name: 'fresh', exact: true })).toHaveCount(0);
@@ -176,7 +176,9 @@ test('rows in the form send the CREATE door an Arrow body, not the declare door'
 		.poll(() => callTo(page, '/v1/table/db1%24fresh/create'))
 		.toEqual({ method: 'POST', path: '/v1/table/db1%24fresh/create', body: null });
 	await expect(await callTo(page, '/v1/table/db1%24fresh/declare')).toBeUndefined();
-	await expect(page.locator('.banner.ok')).toContainText('Created db1$fresh with 1 row.');
+	await expect(page.getByRole('status').filter({ hasText: 'Created db1$fresh' })).toContainText(
+		'Created db1$fresh with 1 row.',
+	);
 	// The re-list, and it is load-bearing: this write sends Arrow bytes outside the `command` builder, so
 	// nothing refreshes the `fetchTables` query the way the declare COMMAND does. Without the explicit
 	// refresh in the component this assertion fails until the live cursor happens to tick, which reads
@@ -195,8 +197,9 @@ test('a bare declare says the reserved id holds no data yet', async ({ page }) =
 	await page.getByLabel('Table name').fill('fresh');
 	await page.getByRole('button', { name: 'Declare', exact: true }).click();
 
-	await expect(page.locator('.banner.ok')).toContainText('no data yet');
-	await expect(page.locator('.banner.ok')).toContainText('appending rows to it is refused');
+	const declared = page.getByRole('status').filter({ hasText: 'declared db1$fresh' });
+	await expect(declared).toContainText('no data yet');
+	await expect(declared).toContainText('appending rows to it is refused');
 });
 
 test('a namespace named like a route group links to its own page, not the list', async ({
@@ -291,9 +294,11 @@ test('the label filter narrows the tables to those carrying it, in the URL, and 
 	await page.goto('/projects/acme?tab=tables');
 	const row = (name: string) => page.getByRole('link', { name, exact: true });
 	// Each cell says its thing once: the table column the table's own name, the namespace column its
-	// path.
+	// path inside the warehouse, which every row shares and the list names once above the rows.
 	await expect(await cellUnder(page, row('a'), 'table')).not.toContainText('›');
-	await expect(await cellUnder(page, row('a'), 'namespace')).toHaveText('acme › raw');
+	await expect(await cellUnder(page, row('a'), 'namespace')).toHaveText('raw');
+	await expect(page.getByTestId('tables-warehouse')).toHaveText('In warehouse acme');
+	await expect(page.locator('tbody')).not.toContainText('acme ›');
 	// Each row's labels, as chips: a marker by its name, a valued label as name=value.
 	await expect(await cellUnder(page, row('a'), 'labels')).toHaveText(/owner=data-eng\s*pii/);
 	await expect(await cellUnder(page, row('c'), 'labels')).toHaveText('owner=research');
@@ -320,14 +325,116 @@ test('the label filter narrows the tables to those carrying it, in the URL, and 
 	await expect(page.getByRole('link', { name: 'b', exact: true })).toBeVisible();
 });
 
-test('the declare form takes the focus it was opened for, and Escape closes it back to its toggle', async ({
+test('the declare form is a dialog with labelled fields: it takes the focus, flags rows it cannot read, and Escape closes it back to its toggle', async ({
 	page,
 }) => {
 	await page.goto('/projects/acme?tab=tables');
 	const toggle = page.getByRole('button', { name: 'Declare table' });
 	await toggle.click();
-	await expect(page.getByLabel('Namespace')).toBeFocused();
+	const dialog = page.getByRole('dialog', { name: 'Declare table' });
+	await expect(dialog.getByLabel('Namespace')).toBeFocused();
+	// Rows that cannot be read are said on their own field, which is marked invalid.
+	await dialog.getByLabel('Namespace').fill('db1');
+	await dialog.getByLabel('Table name').fill('fresh');
+	await dialog.getByLabel('Initial rows').fill('not json');
+	await dialog.getByRole('button', { name: 'Create with rows' }).click();
+	await expect(dialog.getByLabel('Initial rows')).toHaveAttribute('aria-invalid', 'true');
+	await expect(dialog.getByRole('alert')).toContainText('These rows cannot be read');
 	await page.keyboard.press('Escape');
-	await expect(page.getByLabel('Namespace')).toHaveCount(0);
+	await expect(page.getByRole('dialog')).toHaveCount(0);
 	await expect(toggle).toBeFocused();
+});
+
+/** `count` tables in `db1`, each with its stats and its newest commit seeded: table `t<i>` holds
+ *  `i * 10` rows and `i * 1024` bytes. */
+const figureRoutes = (count: number): Record<string, unknown> => {
+	const routes: Record<string, unknown> = {};
+	for (let i = 1; i <= count; i += 1) {
+		const id = `db1%24t${String(i).padStart(2, '0')}`;
+		routes[`POST /v1/table/${id}/stats`] = { num_rows: i * 10, total_bytes: i * 1024 };
+		routes[`GET /management/v1/table/${id}/history?limit=1`] = {
+			versions: [
+				{ version: i, timestamp: `2026-12-${String(i % 28 || 1).padStart(2, '0')}T10:00:00Z` },
+			],
+		};
+	}
+	return routes;
+};
+
+test('the list shows each table’s rows, size and last change, 25 a page, read for the page shown and sortable by each', async ({
+	page,
+}) => {
+	const ids = Array.from({ length: 30 }, (_, i) => `db1$t${String(i + 1).padStart(2, '0')}`);
+	await seed(page, { 'GET /v1/table': { tables: ids }, ...figureRoutes(30) });
+	await page.goto('/projects/acme?tab=tables');
+	const first = page.getByRole('link', { name: 't01', exact: true });
+	await expect(await cellUnder(page, first, 'rows')).toHaveText('10');
+	await expect(await cellUnder(page, first, 'size')).toHaveText('1 KiB');
+	await expect(await cellUnder(page, first, 'last modified')).toContainText('2026-12-01');
+	// 25 a page, and only the page's tables are read: no figure of t26..t30 was asked.
+	await expect(page.locator('tbody tr')).toHaveCount(25);
+	await expect(page.getByText('Page 1 of 2')).toBeVisible();
+	const statsRead = async () =>
+		(await calls(page)).filter((c) => String(c.path).endsWith('/stats')).map((c) => c.path);
+	await expect.poll(async () => (await statsRead()).length).toBe(25);
+	expect(await statsRead()).not.toContain('/v1/table/db1%24t26/stats');
+
+	// A sort by size reads the rest (the figures are no listing's) and puts the largest first.
+	await page.getByRole('button', { name: 'size', exact: true }).click();
+	await page.getByRole('button', { name: 'size', exact: true }).click();
+	await expect(page.locator('tbody tr').first()).toContainText('t30');
+	await expect(page.locator('tbody tr').first()).toContainText('30 KiB');
+	expect(new Set(await statsRead()).size).toBe(30);
+});
+
+test('a figure sort over more tables than it reads says so, and the tables it did not read say not read', async ({
+	page,
+}) => {
+	const routes: Record<string, unknown> = {};
+	const ids: string[] = [];
+	for (let i = 1; i <= 230; i += 1) {
+		const name = `t${String(i).padStart(3, '0')}`;
+		ids.push(`db1$${name}`);
+		routes[`POST /v1/table/db1%24${name}/stats`] = { num_rows: i * 10, total_bytes: i * 1024 };
+		routes[`GET /management/v1/table/db1%24${name}/history?limit=1`] = {
+			versions: [{ version: i, timestamp: '2026-12-01T10:00:00Z' }],
+		};
+	}
+	await seed(page, { 'GET /v1/table': { tables: ids }, ...routes });
+	// The figures past t150 are held, so the reader pages while the sort's reads are still out.
+	let release = (): void => {};
+	const held = new Promise<void>((resolve) => (release = resolve));
+	await page.route(/\/v1\/table\/db1%24t(\d{3})\/stats$/, async (route) => {
+		const n = Number(/t(\d{3})\/stats$/.exec(route.request().url())?.[1]);
+		if (n > 150) await held;
+		await route.continue();
+	});
+	await page.goto('/projects/acme?tab=tables');
+	await page.getByRole('button', { name: 'size', exact: true }).click();
+	await expect(page.getByTestId('figure-sort-bound')).toContainText(
+		'Sorted by the figures of the first 200 of 230 tables, in name order',
+	);
+	// the bound is the list's own: the 30 past it are never asked, and they sort last
+	for (let p = 1; p < 10; p += 1) await page.getByRole('button', { name: 'Next page' }).click();
+	await expect(page.getByText('Page 10 of 10')).toBeVisible();
+	await expect(page.getByTestId('figure-sort-reading')).toBeVisible();
+	// the answers landing re-sort the list, and the reader stays on the page they chose
+	release();
+	await expect(page.getByTestId('figure-sort-reading')).toHaveCount(0);
+	await expect(page.getByText('Page 10 of 10')).toBeVisible();
+	const last = page.getByRole('link', { name: 't230', exact: true });
+	await expect(await cellUnder(page, last, 'size')).toHaveText('not read');
+	await expect(await cellUnder(page, last, 'rows')).toHaveText('not read');
+	expect((await calls(page)).map((c) => c.path)).not.toContain('/v1/table/db1%24t230/stats');
+});
+
+test('a search from a later page shows what it found, on its first page', async ({ page }) => {
+	const ids = Array.from({ length: 30 }, (_, i) => `db1$t${String(i + 1).padStart(2, '0')}`);
+	await seed(page, { 'GET /v1/table': { tables: ids }, ...figureRoutes(30) });
+	await page.goto('/projects/acme?tab=tables');
+	await page.getByRole('button', { name: 'Next page' }).click();
+	await expect(page.getByText('Page 2 of 2')).toBeVisible();
+	await page.getByPlaceholder('Search tables…').fill('t01');
+	await expect(page.getByRole('link', { name: 't01', exact: true })).toBeVisible();
+	await expect(page.getByText('Page 1 of 1')).toBeVisible();
 });
