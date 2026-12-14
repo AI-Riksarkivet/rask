@@ -25,10 +25,18 @@ export const CommitPageSchema = mirrors<components['schemas']['CommitEvents']>()
 export type CommitPage = v.InferOutput<typeof CommitPageSchema>;
 export type CommitEntry = CommitPage['events'][number];
 
-/** A facet bag: rask's own two facets, each read for the one field the console shows. */
+/** A facet bag: rask's own two facets, each read for the one field the console shows, and the
+ *  standard lifecycle facet a rename carries. */
 const FacetsSchema = v.looseObject({
 	rask_lance: v.optional(v.looseObject({ operation: v.optional(v.string()) })),
 	rask_author: v.optional(v.looseObject({ sub: v.optional(v.string()) })),
+	// A rename is a dataset change on the new name whose standard facet names the old one.
+	lifecycleStateChange: v.optional(
+		v.looseObject({
+			lifecycleStateChange: v.optional(v.string()),
+			previousIdentifier: v.optional(v.looseObject({ name: v.string() })),
+		}),
+	),
 });
 
 /** A dataset as an OpenLineage event names it. */
@@ -73,6 +81,9 @@ export interface Commit {
 	tables: string[];
 	/** The verified author, the `rask_author` facet's `sub`; null when it names none. */
 	author: string | null;
+	/** The name a rename moved the table away from, its `lifecycleStateChange` facet's `previousIdentifier`;
+	 *  null for any other change. */
+	renamedFrom: string | null;
 }
 
 /**
@@ -92,6 +103,7 @@ export function readCommit(entry: CommitEntry): Commit {
 			operation: 'event',
 			tables: [],
 			author: null,
+			renamedFrom: null,
 		};
 	}
 	const { id, time, data } = read.output;
@@ -106,6 +118,10 @@ export function readCommit(entry: CommitEntry): Commit {
 		operation: facets?.rask_lance?.operation ?? state ?? 'event',
 		tables: data.outputs?.map((output) => output.name) ?? (data.dataset ? [data.dataset.name] : []),
 		author: facets?.rask_author?.sub ?? null,
+		renamedFrom:
+			facets?.lifecycleStateChange?.lifecycleStateChange === 'RENAME'
+				? (facets.lifecycleStateChange.previousIdentifier?.name ?? null)
+				: null,
 	};
 }
 

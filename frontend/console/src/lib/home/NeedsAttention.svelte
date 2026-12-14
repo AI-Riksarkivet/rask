@@ -69,11 +69,12 @@
 
 	const recent = $derived.by(() => {
 		const commits = commitsRead.current;
-		return commits?.ok ? recentTables(commits.data).map((r) => r.table) : null;
+		return commits?.ok ? recentTables(commits.data) : null;
 	});
-	const passReads = $derived(
-		(recent ?? []).map((table) => ({ table, read: fetchLastPass(table) })),
-	);
+	/** The recent tables that still stand: one a drop, a deregister or a rename ended has no pass to read, and
+	 *  asking for it only draws the catalog's refusal. */
+	const standing = $derived((recent ?? []).filter((r) => !r.ended).map((r) => r.table));
+	const passReads = $derived(standing.map((table) => ({ table, read: fetchLastPass(table) })));
 	const failedPasses = $derived.by((): Answer => {
 		const commits = commitsRead.current;
 		if (commits !== undefined && !commits.ok)
@@ -84,6 +85,11 @@
 		if (recent === null) return { kind: 'reading' };
 		if (recent.length === 0)
 			return { kind: 'clear', text: 'You have no recently changed tables to check.' };
+		if (standing.length === 0)
+			return {
+				kind: 'clear',
+				text: 'Every recently changed table was dropped, detached or renamed: none has a pass to check.',
+			};
 		const passes = passReads.map(({ table, read }) => ({ table, answer: read.current }));
 		if (passes.some((p) => p.answer === undefined)) return { kind: 'reading' };
 		const failed = passes.filter((p) => p.answer?.ok && p.answer.data?.outcome === 'failed');
@@ -92,13 +98,13 @@
 		return failed.length === 0
 			? {
 					kind: 'clear',
-					text: `No failed pass among your ${recent.length} recently changed tables.${unreadNote}`,
+					text: `No failed pass among your ${standing.length} recently changed tables.${unreadNote}`,
 				}
 			: {
 					kind: 'needs',
 					count: failed.length,
 					badge: String(failed.length),
-					text: `${failed.length} of your ${recent.length} recently changed tables failed its last pass: ${failed.map((p) => p.table.replaceAll('$', ' › ')).join(', ')}.${unreadNote}`,
+					text: `${failed.length} of your ${standing.length} recently changed tables failed its last pass: ${failed.map((p) => p.table.replaceAll('$', ' › ')).join(', ')}.${unreadNote}`,
 				};
 	});
 

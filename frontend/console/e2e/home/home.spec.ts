@@ -98,7 +98,12 @@ async function seedHome(page: Page): Promise<void> {
 		},
 		[`GET /management/v1/table/${notes}/tasks`]: {
 			trash: [],
-			maintenance: { attempted_at: '2026-12-12T07:00:00Z', outcome: 'ok' },
+			maintenance: {
+				attempted_at: '2026-12-12T07:00:00Z',
+				outcome: 'ok',
+				summary: 'compacted',
+				consecutive_failures: 0,
+			},
 		},
 		'GET /management/v1/warehouses/acme-wh/trash': {
 			objects: [
@@ -264,6 +269,38 @@ test('a summary whose first page was full says it counts at least that page, nev
 	const refusedItem = attention.getByTestId('attention-refused');
 	await expect(refusedItem.getByRole('heading')).toHaveText(/\s50\+$/);
 	await expect(refusedItem).toContainText('The bus refused 50 or more events');
+});
+
+test('a table whose newest change ended it is not asked for its last pass, and is named without a link', async ({
+	page,
+}) => {
+	await seedHome(page);
+	await seed(page, {
+		'GET /management/v1/commit-events?limit=500': {
+			events: [
+				commit(1, 'acme-wh$raw$notes', 'dex~b2', 'create_table', '2026-12-10T09:00:00Z'),
+				commit(2, 'acme-wh$raw$gone', 'dex~a1', 'insert', '2026-12-11T09:00:00Z'),
+				commit(3, 'acme-wh$raw$pages', 'dex~a1', 'insert', '2026-12-12T09:00:00Z'),
+				commit(4, 'acme-wh$raw$gone', 'dex~a1', 'drop_table', '2026-12-13T09:00:00Z'),
+			],
+			cursor: 4,
+			reset: false,
+		},
+	});
+	const asked: string[] = [];
+	page.on('request', (r) => asked.push(new URL(r.url()).pathname));
+	await page.goto('/');
+	await expect(page.getByTestId('attention-failed')).toContainText(
+		'1 of your 2 recently changed tables failed its last pass: acme-wh › raw › pages.',
+	);
+	await expect(page.getByTestId('attention-failed')).not.toContainText('could not be read');
+	const gone = page
+		.getByTestId('recent-tables')
+		.getByRole('row')
+		.filter({ hasText: 'acme-wh › raw › gone' });
+	await expect(gone).toContainText('drop table');
+	await expect(gone.getByRole('link')).toHaveCount(0);
+	expect(asked.filter((path) => path.includes('acme-wh%24raw%24gone'))).toEqual([]);
 });
 
 test('Home and the Tables list are walked by keyboard alone', async ({ page }) => {

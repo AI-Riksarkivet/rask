@@ -121,10 +121,11 @@ describe('a commit read off the feed', () => {
 			operation: 'insert',
 			tables: ['acme$silver$orders'],
 			author: 'dex~alice',
+			renamedFrom: null,
 		});
 	});
 
-	it('reads a dataset change off its dataset, with no run and no job', () => {
+	it('reads a dataset change off its dataset, with no run and no job, and a rename’s old name', () => {
 		expect(readCommit(RENAME)).toEqual({
 			seq: 7102,
 			id: 'cc84d2fc-9a11-517d-a972-6864f63b8e96@COMPLETE',
@@ -134,6 +135,7 @@ describe('a commit read off the feed', () => {
 			operation: 'rename_table',
 			tables: ['acme$silver$orders_v2'],
 			author: 'dex~alice',
+			renamedFrom: 'acme$silver$orders',
 		});
 	});
 
@@ -147,6 +149,7 @@ describe('a commit read off the feed', () => {
 			operation: 'event',
 			tables: [],
 			author: null,
+			renamedFrom: null,
 		});
 	});
 });

@@ -68,12 +68,14 @@
 				</Table.Row>
 			</Table.Header>
 			<Table.Body>
-				{#each recent as { table, commit } (table)}
+				{#each recent as { table, commit, ended } (table)}
 					<Table.Row>
 						<Table.Cell>
-							<Link class="font-mono" href={tableHref(scopeOf(table), table)}
-								>{catalogPath(table)}</Link
-							>
+							<!-- A table its newest change ended has no page to open: its name is said, not linked. -->
+							{#if ended}<span class="font-mono">{catalogPath(table)}</span>{:else}<Link
+									class="font-mono"
+									href={tableHref(scopeOf(table), table)}>{catalogPath(table)}</Link
+								>{/if}
 						</Table.Cell>
 						<Table.Cell>{commit.operation.replaceAll('_', ' ')}</Table.Cell>
 						<Table.Cell>
