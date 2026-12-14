@@ -3,8 +3,8 @@
 	// full record + metadata + jump links. The content snippet is authored by the owning registry, so
 	// its scoped styles apply; closing is Esc / overlay / the explicit button (bits-ui handles focus
 	// trap + restore). The sheet's own corner close is off, so the drawer has one control named Close.
-	import { buttonVariants } from '@riksarkivet/ui/button';
-	import * as Sheet from '@riksarkivet/ui/sheet';
+	import { buttonVariants } from '@ui-kit/core/button';
+	import * as Sheet from '@ui-kit/core/sheet';
 	import type { Snippet } from 'svelte';
 
 	let {

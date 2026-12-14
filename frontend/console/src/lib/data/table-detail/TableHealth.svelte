@@ -2,10 +2,10 @@
 	// The table's maintenance, read: its last pass (the table's tasks door), what is due on it (the estate's due
 	// list, read in part, see `fetchTableDue`), and the policy in force. Changing the policy is behind the Settings
 	// menu; compaction and index rebuilds are the reader's own compute, which the due list steers.
-	import * as Alert from '@riksarkivet/ui/alert';
-	import { Badge } from '@riksarkivet/ui/badge';
-	import { Spinner } from '@riksarkivet/ui/spinner';
-	import { formatZoned } from '@riksarkivet/ui/utils';
+	import * as Alert from '@ui-kit/core/alert';
+	import { Badge } from '@ui-kit/core/badge';
+	import { Spinner } from '@ui-kit/core/spinner';
+	import { formatZoned } from '@ui-kit/core/utils';
 	import type { Policy } from '#lib/policies.ts';
 	import {
 		DUE_PAGE_LIMIT,

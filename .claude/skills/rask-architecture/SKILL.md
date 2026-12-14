@@ -37,7 +37,7 @@ the globs safe (see the invariants).
 | **Python services** | `services/<name>` | runnable Python: the lakehouse's HTTP services | Yes |
 | **JS/TS frontend** | `frontend/` | its own **bun workspace root** (own `package.json`, `bun.lock`, `knip.json`, `.oxlintrc.json`, `.oxfmtrc.json`, `patches/`, `assets/`); no Turborepo, plain bun scripts | — |
 | ↳ the app | `frontend/console` | the console, the lakehouse's own UI: one SvelteKit single-page app (`rask-frontend`) | Yes |
-| ↳ the design system | `@riksarkivet/ui`, a dependency from the `AI-Riksarkivet/ui` repository pinned to a commit (ADR 0223) | changed in that repository, never here | **No** |
+| ↳ the design system | `@ui-kit/core`, a dependency from the `AI-Riksarkivet/ui` repository pinned to a commit (ADR 0223) | changed in that repository, never here | **No** |
 | **scripts** | `scripts/` | ALL dev/ops scripts, shell **and** python, flat | one-shot, **not** a workspace member |
 
 **Python packages** (1): `lakehouse` (`packages/lakehouse`, ADR 0195), the lakehouse's one library, which only its
@@ -57,7 +57,7 @@ service, and `.importlinter` forbids the library from importing any service (ADR
 wait` (each catalog pod's init step). This repository hosts no client: the notifications inbox
 is retired (ADR 0193), and every other client left with XC-192.
 
-**JS workspace members** (1): the console. Its design system, `@riksarkivet/ui` (`rask-styling`), is a dependency read
+**JS workspace members** (1): the console. Its design system, `@ui-kit/core` (`rask-styling`), is a dependency read
 from source, not a member. Code with one consumer lives in that consumer (ADR 0201): the console holds its shell
 (`console/src/lib/shell`), its typed `/api/*` client with the bearer provider, the generated OpenAPI
 types and the live-cursor reader (`console/src/lib/api`), its Svelte Flow binding and project
@@ -157,4 +157,4 @@ correlation layer (docs/adr/0047-the-python-estate-audit-2026-08-07-2026-09-05.m
 ## Sibling skills
 
 `rask-services-fleet` (the Gateway routes + the services behind them) · `rask-frontend` (the console: routes, data,
-sign-in, gates) · `rask-styling` (`@riksarkivet/ui`) · `rask-lance-catalog` (the catalog, governance, maintenance).
+sign-in, gates) · `rask-styling` (`@ui-kit/core`) · `rask-lance-catalog` (the catalog, governance, maintenance).

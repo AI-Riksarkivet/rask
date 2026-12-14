@@ -2,10 +2,10 @@
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { FolderX } from '@lucide/svelte';
-	import * as Alert from '@riksarkivet/ui/alert';
-	import { Button } from '@riksarkivet/ui/button';
-	import { Card } from '@riksarkivet/ui/card';
-	import { Spinner } from '@riksarkivet/ui/spinner';
+	import * as Alert from '@ui-kit/core/alert';
+	import { Button } from '@ui-kit/core/button';
+	import { Card } from '@ui-kit/core/card';
+	import { Spinner } from '@ui-kit/core/spinner';
 	import { Subject } from '#lib/access/identity/index.ts';
 	import DotPattern from '#lib/hero/DotPattern.svelte';
 	import MediaBetweenText from '#lib/hero/MediaBetweenText.svelte';

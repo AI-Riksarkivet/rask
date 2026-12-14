@@ -4,8 +4,8 @@
 	// here, with the PKCE verifier this browser kept, and the person lands on the page they asked for.
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
-	import * as Alert from '@riksarkivet/ui/alert';
-	import { Spinner } from '@riksarkivet/ui/spinner';
+	import * as Alert from '@ui-kit/core/alert';
+	import { Spinner } from '@ui-kit/core/spinner';
 	import { completeLogin } from '#lib/auth.svelte.ts';
 
 	let failure = $state<string | null>(null);

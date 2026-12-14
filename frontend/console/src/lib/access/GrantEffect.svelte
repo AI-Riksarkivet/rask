@@ -3,8 +3,8 @@
 	// the tuple as a hypothesis and answers with the delta. Offered rather than forced, because a
 	// required round trip before every write turns a two-field dialog into a wizard. The dialog keys
 	// this box by the grant it describes, so an answer never outlives the inputs it was asked about.
-	import * as Alert from '@riksarkivet/ui/alert';
-	import { Button } from '@riksarkivet/ui/button';
+	import * as Alert from '@ui-kit/core/alert';
+	import { Button } from '@ui-kit/core/button';
 	import { simulate } from '../remote/access.api';
 
 	type Props = {

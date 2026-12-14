@@ -1,8 +1,8 @@
 <script lang="ts">
 	import { ChevronRight } from '@lucide/svelte';
-	import * as Collapsible from '@riksarkivet/ui/collapsible';
-	import * as Sidebar from '@riksarkivet/ui/sidebar';
-	import { useSidebar } from '@riksarkivet/ui/sidebar';
+	import * as Collapsible from '@ui-kit/core/collapsible';
+	import * as Sidebar from '@ui-kit/core/sidebar';
+	import { useSidebar } from '@ui-kit/core/sidebar';
 	import { mergeProps } from 'bits-ui';
 	import type { PageNav, PageNavGroup, PageNavLeaf } from './nav-config.ts';
 

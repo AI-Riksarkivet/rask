@@ -2,7 +2,7 @@
 	// The one line a page prints where its write controls would be when the catalog did not answer what
 	// the reader may do there: no control is offered on a verdict nobody read, and the reader is told
 	// why, rather than shown a page that looks read-only by design.
-	import * as Alert from '@riksarkivet/ui/alert';
+	import * as Alert from '@ui-kit/core/alert';
 	import type { Gate } from '#lib/remote/my-permissions.svelte.ts';
 
 	let { gates }: { gates: readonly Gate[] } = $props();

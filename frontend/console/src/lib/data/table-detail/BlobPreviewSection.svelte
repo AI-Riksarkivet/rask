@@ -6,12 +6,12 @@
 	//
 	// Split out of TableDetail.svelte (#98). Mounted under the parent's `{#key table}`, so the
 	// instance never survives a navigation.
-	import * as Alert from '@riksarkivet/ui/alert';
-	import { Button } from '@riksarkivet/ui/button';
-	import * as Empty from '@riksarkivet/ui/empty';
-	import * as Field from '@riksarkivet/ui/field';
-	import { Input } from '@riksarkivet/ui/input';
-	import { Select } from '@riksarkivet/ui/select';
+	import * as Alert from '@ui-kit/core/alert';
+	import { Button } from '@ui-kit/core/button';
+	import * as Empty from '@ui-kit/core/empty';
+	import * as Field from '@ui-kit/core/field';
+	import { Input } from '@ui-kit/core/input';
+	import { Select } from '@ui-kit/core/select';
 	import { requestBinary } from '#lib/http.ts';
 	import { CATALOG_API } from '#lib/upstreams.ts';
 	import { typeName, type SchemaField } from './type-name';

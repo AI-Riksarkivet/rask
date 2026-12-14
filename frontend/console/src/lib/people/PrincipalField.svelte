@@ -1,6 +1,6 @@
 <script lang="ts">
 	// Who a member, an assignment, a grant or a check is about: the console's one person picker, the
-	// design system's combobox (`@riksarkivet/ui/combobox`). It offers, as the caller asks, the project's
+	// design system's combobox (`@ui-kit/core/combobox`). It offers, as the caller asks, the project's
 	// roles and members as the catalog names them, and the principal directory for a reader the catalog
 	// lets search it (whoever may grant): by name, email or key. Whatever is typed is offered as itself
 	// too, so a principal key pasted (`dex~<sub>`, `kubernetes~…`) or a userset (`role:<id>#assignee`) is
@@ -9,8 +9,8 @@
 	// `role:<id>#assignee`, a found principal's key, or the text typed. A read or search the catalog
 	// refuses offers nothing of its own, and a refused people read says why on one line.
 	import { onDestroy } from 'svelte';
-	import * as Combobox from '@riksarkivet/ui/combobox';
-	import { Input } from '@riksarkivet/ui/input';
+	import * as Combobox from '@ui-kit/core/combobox';
+	import { Input } from '@ui-kit/core/input';
 	import {
 		fetchProjectMembers,
 		fetchProjectRoles,

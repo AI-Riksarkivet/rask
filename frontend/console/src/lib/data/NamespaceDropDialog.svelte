@@ -3,9 +3,9 @@
 	// refused; an empty one goes for good, with nothing in it to recover), Cascade opt-in. The page mounts
 	// one per opening, so the cascade choice and the recovery read belong to that opening alone.
 	import { untrack } from 'svelte';
-	import { AlertDialog } from '@riksarkivet/ui/alert-dialog';
-	import { buttonVariants } from '@riksarkivet/ui/button';
-	import { Checkbox } from '@riksarkivet/ui/checkbox';
+	import { AlertDialog } from '@ui-kit/core/alert-dialog';
+	import { buttonVariants } from '@ui-kit/core/button';
+	import { Checkbox } from '@ui-kit/core/checkbox';
 	import { dropRecoveryText } from './drop-recovery';
 	import { DropRecoveryRead } from './drop-recovery-read.svelte.ts';
 	import type { Banner } from './NamespaceCreateForm.svelte';

@@ -14,9 +14,9 @@
 	import { HorizonLayout, type Id, type LayoutConfig, type View } from 'horizon-layout';
 	import { SvelteMap } from 'svelte/reactivity';
 	import { ExternalLink, Maximize2, Minimize2, Plus, X } from '@lucide/svelte';
-	import { Button } from '@riksarkivet/ui/button';
-	import * as DropdownMenu from '@riksarkivet/ui/dropdown-menu';
-	import * as Empty from '@riksarkivet/ui/empty';
+	import { Button } from '@ui-kit/core/button';
+	import * as DropdownMenu from '@ui-kit/core/dropdown-menu';
+	import * as Empty from '@ui-kit/core/empty';
 	import EventsPanel from './panels/EventsPanel.svelte';
 	import TablesPanel from './panels/TablesPanel.svelte';
 	import {

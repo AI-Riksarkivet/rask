@@ -20,7 +20,7 @@
 	// vars, no literal hex — so it themes in both modes without a second source of truth.
 	import { Handle, Position } from '@xyflow/svelte';
 	import { Boxes, Database, Folder, Package, ShieldCheck, User, Warehouse } from '@lucide/svelte';
-	import { cn } from '@riksarkivet/ui/utils';
+	import { cn } from '@ui-kit/core/utils';
 
 	let { data }: NodeProps<AccessNodeType> = $props();
 

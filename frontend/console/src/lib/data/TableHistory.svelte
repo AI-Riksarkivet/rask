@@ -20,11 +20,11 @@
 	//
 	// This file holds the read, the filters and the selection; the table view is `CommitLogTable`, the
 	// selected commit's fields and actions `CommitPanel`, and the branches and tags `TableRefs`.
-	import * as Alert from '@riksarkivet/ui/alert';
-	import { Button } from '@riksarkivet/ui/button';
-	import { Checkbox } from '@riksarkivet/ui/checkbox';
-	import { Input } from '@riksarkivet/ui/input';
-	import { StateStrip } from '@riksarkivet/ui/state-strip';
+	import * as Alert from '@ui-kit/core/alert';
+	import { Button } from '@ui-kit/core/button';
+	import { Checkbox } from '@ui-kit/core/checkbox';
+	import { Input } from '@ui-kit/core/input';
+	import { StateStrip } from '@ui-kit/core/state-strip';
 	import { RefreshCw, X } from '@lucide/svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';

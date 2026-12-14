@@ -15,7 +15,7 @@ version: 0.3.0
 appVersion: "0.3.0"
 home: https://github.com/AI-Riksarkivet/rask
 maintainers:
-  - name: Riksarkivet
+  - name: rask maintainers
   - name: Gabriel Borg
 
 # Cluster infra is unified into this chart as conditional subchart dependencies

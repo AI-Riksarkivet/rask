@@ -3,9 +3,9 @@
 	// history or index to show, and the routes that read a dataset answer it 404. The one thing to do
 	// here is its first write, which the catalog's create route lands into the declared location
 	// (`POST /v1/table/{id}/create` with an Arrow body); appending is refused until then.
-	import { Button } from '@riksarkivet/ui/button';
-	import * as Field from '@riksarkivet/ui/field';
-	import { Textarea } from '@riksarkivet/ui/textarea';
+	import { Button } from '@ui-kit/core/button';
+	import * as Field from '@ui-kit/core/field';
+	import { Textarea } from '@ui-kit/core/textarea';
 	import { createTableWithRows } from '../catalog';
 	import { parseJsonRows, rowsToArrow } from '../json-rows';
 	import { WriteKey } from '../write-key.svelte';

@@ -4,10 +4,10 @@
 	//
 	// Split out of TableDetail.svelte (#98). Mounted under the parent's `{#key table}`, so the
 	// instance never survives a navigation — a draft typed on table A cannot land on B.
-	import * as Alert from '@riksarkivet/ui/alert';
-	import { Button } from '@riksarkivet/ui/button';
-	import * as Field from '@riksarkivet/ui/field';
-	import { Textarea } from '@riksarkivet/ui/textarea';
+	import * as Alert from '@ui-kit/core/alert';
+	import { Button } from '@ui-kit/core/button';
+	import * as Field from '@ui-kit/core/field';
+	import { Textarea } from '@ui-kit/core/textarea';
 	import { insertRows } from '../catalog';
 	import { parseJsonRows, rowsToArrow } from '../json-rows';
 	import { WriteKey } from '../write-key.svelte';

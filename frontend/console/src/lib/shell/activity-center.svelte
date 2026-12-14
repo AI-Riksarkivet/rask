@@ -44,10 +44,10 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import { Bell, CircleCheck, CircleX } from '@lucide/svelte';
-	import { Button } from '@riksarkivet/ui/button';
-	import * as Popover from '@riksarkivet/ui/popover';
-	import * as Empty from '@riksarkivet/ui/empty';
-	import { cn, formatZoned } from '@riksarkivet/ui/utils';
+	import { Button } from '@ui-kit/core/button';
+	import * as Popover from '@ui-kit/core/popover';
+	import * as Empty from '@ui-kit/core/empty';
+	import { cn, formatZoned } from '@ui-kit/core/utils';
 
 	// The bell: the reader's OWN activity, the outcome of every write the console sent for them, kept
 	// in their browser by the console. It does not fetch and does not store: the console hands the

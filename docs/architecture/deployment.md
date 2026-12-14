@@ -291,7 +291,7 @@ locally and in CI.
 | `lance-rest-catalog` | `rest-catalog.dockerfile` | The lakehouse image, one image for several deployments: `catalog` and `maintenance`, plus the chart's Jobs and hooks. It installs no client, so deleting a client changes nothing it builds. |
 | `web-console` | `frontend.dockerfile` | The console: the single-page app built to static files, served by its own small Bun server (`frontend/console/serve.ts`) with the runtime `config.json` the product chart mounts (`chart/templates/console.yaml`). No server-side rendering, no backend of its own; tini as PID 1, non-root `USER 10001`. |
 
-The console's topology (one route tree, its own shell on the `@riksarkivet/ui` design system, browser sign-in with PKCE) is documented in the
+The console's topology (one route tree, its own shell on the `@ui-kit/core` design system, browser sign-in with PKCE) is documented in the
 `rask-frontend` project skill (`.claude/skills/rask-frontend`).
 
 ## The engine is the user's

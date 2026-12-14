@@ -9,14 +9,14 @@
 	 * valid; the catalog refuses anything else (400) and a delete while any object carries it (409).
 	 */
 	import { Trash2 } from '@lucide/svelte';
-	import { Button } from '@riksarkivet/ui/button';
-	import { Checkbox } from '@riksarkivet/ui/checkbox';
-	import { Input } from '@riksarkivet/ui/input';
-	import { Select } from '@riksarkivet/ui/select';
-	import * as Table from '@riksarkivet/ui/table';
-	import * as Alert from '@riksarkivet/ui/alert';
-	import * as Empty from '@riksarkivet/ui/empty';
-	import { Spinner } from '@riksarkivet/ui/spinner';
+	import { Button } from '@ui-kit/core/button';
+	import { Checkbox } from '@ui-kit/core/checkbox';
+	import { Input } from '@ui-kit/core/input';
+	import { Select } from '@ui-kit/core/select';
+	import * as Table from '@ui-kit/core/table';
+	import * as Alert from '@ui-kit/core/alert';
+	import * as Empty from '@ui-kit/core/empty';
+	import { Spinner } from '@ui-kit/core/spinner';
 	import {
 		KIND_NAMES,
 		LABEL_KINDS,

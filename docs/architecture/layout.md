@@ -23,7 +23,7 @@ flowchart TD
     subgraph js["frontend/ · JS/TS plane · bun workspace"]
         app["console/ · one single-page app"]
     end
-    fpk["@riksarkivet/ui · the design system (AI-Riksarkivet/ui, pinned to a commit)"]
+    fpk["@ui-kit/core · the design system (AI-Riksarkivet/ui, pinned to a commit)"]
     lake --> plh
     app --> fpk
 ```
@@ -31,7 +31,7 @@ flowchart TD
 ## `packages/` — reusable libraries, no entrypoints
 
 `packages/` is the Python plane's. The JS/TS plane has one member, `frontend/console`, and takes its design system,
-`@riksarkivet/ui`, from the `AI-Riksarkivet/ui` repository at a pinned commit ([ADR 0223](../adr/0223-the-console-takes-its-design-system-from-the-ui-repository.md)).
+`@ui-kit/core`, from the `AI-Riksarkivet/ui` repository at a pinned commit ([ADR 0223](../adr/0223-the-console-takes-its-design-system-from-the-ui-repository.md)).
 
 | Package | Language | Purpose |
 |---|---|---|

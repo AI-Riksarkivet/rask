@@ -4,9 +4,9 @@
 	// gated at the catalog, so the page reads it only for an estate admin and hands this section the
 	// read (or none); anyone else sees a quiet denial, not an error.
 	import { resolve } from '$app/paths';
-	import * as Alert from '@riksarkivet/ui/alert';
-	import * as Empty from '@riksarkivet/ui/empty';
-	import { Spinner } from '@riksarkivet/ui/spinner';
+	import * as Alert from '@ui-kit/core/alert';
+	import * as Empty from '@ui-kit/core/empty';
+	import { Spinner } from '@ui-kit/core/spinner';
 	import ControlEventLine from '#lib/admin/ControlEventLine.svelte';
 	import type { projectEvents } from '#lib/remote/warehouses.api.ts';
 

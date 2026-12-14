@@ -553,7 +553,7 @@ func (s releaseSigner) indexChildren(ctx context.Context, ref string) (map[dagge
 }
 
 // dryRunRegistry is the registry path a dry run publishes under: the session's own registry, bound as `rask-registry`.
-const dryRunRegistry = "rask-registry:5000/ai-riksarkivet"
+const dryRunRegistry = "rask-registry:5000/rask"
 
 // ReleaseDryRun runs a release of `version` end to end and publishes nothing ([[XC-202]]): each release image is built
 // for the engine's own platform, held to the scan gate PublishImage holds it to, pushed into a registry that lives only

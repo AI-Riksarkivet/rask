@@ -1,7 +1,7 @@
 @import 'tailwindcss';
 /* The design system's sheet: its fonts, tw-animate-css, the themes and tokens, and its own `@source`
    over the package's components, so their Tailwind classes are generated from node_modules. */
-@import '@riksarkivet/ui/styles.css';
+@import '@ui-kit/core/styles.css';
 /* Svelte Flow's stylesheet, ONCE for the app and under `base` so Tailwind utilities still win over
    it (svelte-flow rule 3 — importing it per component lands it in that component's layer instead). */
 @import '@xyflow/svelte/dist/style.css' layer(base);
@@ -15,4 +15,4 @@
    with win over them. Imported here rather than by the route so a popout window, which copies the
    page's stylesheets when it opens, finds them already loaded. */
 @import 'horizon-layout/horizon-layout.css' layer(base);
-@import '@riksarkivet/ui/styles/horizon-layout.css' layer(base);
+@import '@ui-kit/core/styles/horizon-layout.css' layer(base);

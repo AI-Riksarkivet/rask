@@ -11,12 +11,12 @@
 	// The one dialog the Versions tab creates and moves its refs in: a new branch from a version, a new tag on a
 	// version, or an existing tag moved to another. Nothing here is a form on the page until its action is
 	// pressed; the dialog owns its draft, its one write in flight and its refusal, and closes on success.
-	import { Button } from '@riksarkivet/ui/button';
-	import { Dialog } from '@riksarkivet/ui/dialog';
-	import * as Alert from '@riksarkivet/ui/alert';
-	import * as Field from '@riksarkivet/ui/field';
-	import { Input } from '@riksarkivet/ui/input';
-	import { Select } from '@riksarkivet/ui/select';
+	import { Button } from '@ui-kit/core/button';
+	import { Dialog } from '@ui-kit/core/dialog';
+	import * as Alert from '@ui-kit/core/alert';
+	import * as Field from '@ui-kit/core/field';
+	import { Input } from '@ui-kit/core/input';
+	import { Select } from '@ui-kit/core/select';
 	import type { ApiResult } from '#lib/api/client.ts';
 	import { createTableBranch, createTableTag, moveTableTag } from './remote/catalog.api';
 

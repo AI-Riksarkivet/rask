@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { heldChildren, refusedAsProtected } from '#lib/api/client.ts';
-	import * as Alert from '@riksarkivet/ui/alert';
-	import * as Field from '@riksarkivet/ui/field';
+	import * as Alert from '@ui-kit/core/alert';
+	import * as Field from '@ui-kit/core/field';
 	// The warehouse DESTROY door's confirmation (`DELETE /management/v1/warehouses/{id}`), and the shape of it is
 	// the point: the catalog's three opt-ins never share a default, so neither does this dialog.
 	//
@@ -18,12 +18,12 @@
 	//
 	// Nothing is remembered between opens: the page mounts the dialog afresh for each. Consent given for
 	// one warehouse (or one attempt) is not consent for the next.
-	import { Dialog } from '@riksarkivet/ui/dialog';
-	import { Button } from '@riksarkivet/ui/button';
-	import { Checkbox } from '@riksarkivet/ui/checkbox';
-	import { Input } from '@riksarkivet/ui/input';
+	import { Dialog } from '@ui-kit/core/dialog';
+	import { Button } from '@ui-kit/core/button';
+	import { Checkbox } from '@ui-kit/core/checkbox';
+	import { Input } from '@ui-kit/core/input';
 	import { onDestroy } from 'svelte';
-	import { toast } from '@riksarkivet/ui/toast';
+	import { toast } from '@ui-kit/core/toast';
 	import type { Warehouse } from './catalog';
 	import { deleteWarehouse } from './remote/warehouses.api';
 

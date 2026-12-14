@@ -2,9 +2,9 @@
 	import '../app.css';
 	import { onNavigate } from '$app/navigation';
 	import { page } from '$app/state';
-	import { appearance } from '@riksarkivet/ui/appearance';
+	import { appearance } from '@ui-kit/core/appearance';
 	import { APPEARANCE } from '#lib/appearance-options.ts';
-	import { Toaster } from '@riksarkivet/ui/toast';
+	import { Toaster } from '@ui-kit/core/toast';
 	import { AppShell } from '#lib/shell/index.ts';
 	import SessionEndedNotice from '#lib/session/SessionEndedNotice.svelte';
 	import { intoOpenModal } from '#lib/session/into-open-modal.ts';

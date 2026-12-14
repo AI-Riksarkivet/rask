@@ -29,7 +29,7 @@
 	import type { Snippet } from 'svelte';
 	import FlowAutoFit from './FlowAutoFit.svelte';
 	import FlowFocus from './FlowFocus.svelte';
-	import { appearance } from '@riksarkivet/ui/appearance';
+	import { appearance } from '@ui-kit/core/appearance';
 
 	type Props = {
 		nodes: Node[];

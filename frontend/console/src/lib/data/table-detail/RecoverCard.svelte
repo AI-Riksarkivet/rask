@@ -12,11 +12,11 @@
 	// Split out of TableDetail.svelte (#98). The parent renders it under the 404 branch and passes
 	// `onrecovered` — the undrop bumps the registry, so the parent re-reads the detail.
 	import { Undo2 } from '@lucide/svelte';
-	import * as Alert from '@riksarkivet/ui/alert';
-	import { Button } from '@riksarkivet/ui/button';
-	import * as Empty from '@riksarkivet/ui/empty';
-	import { Spinner } from '@riksarkivet/ui/spinner';
-	import { formatZoned } from '@riksarkivet/ui/utils';
+	import * as Alert from '@ui-kit/core/alert';
+	import { Button } from '@ui-kit/core/button';
+	import * as Empty from '@ui-kit/core/empty';
+	import { Spinner } from '@ui-kit/core/spinner';
+	import { formatZoned } from '@ui-kit/core/utils';
 	import { Subject } from '#lib/access/identity/index.ts';
 	import { fetchTableTasks, undropTable, type TrashEntry } from '../remote/catalog.api';
 

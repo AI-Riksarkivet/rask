@@ -37,7 +37,7 @@ RUN --mount=type=cache,target=/root/.bun/install/cache \
 # just created inside each member survive (.dockerignore strips node_modules/.svelte-kit/build).
 COPY frontend/console console
 
-# The install fetches the design system, @riksarkivet/ui, from GitHub at the commit bun.lock records, and the console
+# The install fetches the design system, @ui-kit/core, from GitHub at the commit bun.lock records, and the console
 # compiles it from its source (its exports name `src/`), so no package builds first.
 # hadolint ignore=DL3059
 RUN bun run --cwd=console build

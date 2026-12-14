@@ -1,7 +1,7 @@
 // The difference between a table's schema at two versions, as rows the design system's diff table draws.
 // Fields are matched by name: Lance keeps a field's id across a rename, but the describe door answers the
 // Arrow schema without ids, so a rename shows as one field removed and one added.
-import type { DiffRow } from '@riksarkivet/ui/diff-table';
+import type { DiffRow } from '@ui-kit/core/diff-table';
 import { typeName, type SchemaField } from './type-name';
 
 /** A field's type as one line: its Arrow type, and "nullable" when it may hold nulls. */

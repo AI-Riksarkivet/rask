@@ -8,10 +8,10 @@
 	 * open a saved arrangement to LOOK at it without destroying it.
 	 */
 	import { Check, Plus, Save, Trash2 } from '@lucide/svelte';
-	import * as Alert from '@riksarkivet/ui/alert';
-	import { Button } from '@riksarkivet/ui/button';
-	import * as Empty from '@riksarkivet/ui/empty';
-	import { Input } from '@riksarkivet/ui/input';
+	import * as Alert from '@ui-kit/core/alert';
+	import { Button } from '@ui-kit/core/button';
+	import * as Empty from '@ui-kit/core/empty';
+	import { Input } from '@ui-kit/core/input';
 	import type { DockViews } from './views.svelte.ts';
 
 	interface Props {

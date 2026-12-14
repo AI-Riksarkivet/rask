@@ -3,18 +3,18 @@
 	// The estate's PROJECT GALLERY, mounted by `/projects`. There is one project concept and it is the
 	// TOP of the hierarchy (project › warehouse › namespace › table), so the estate's list of projects
 	// lives in the main menu, never inside a project-scoped page's catalog.
-	import { enter, stagger } from '@riksarkivet/ui/motion';
+	import { enter, stagger } from '@ui-kit/core/motion';
 	import { LayoutGrid, List, Plus } from '@lucide/svelte';
-	import * as Alert from '@riksarkivet/ui/alert';
-	import { Badge } from '@riksarkivet/ui/badge';
-	import * as Empty from '@riksarkivet/ui/empty';
-	import { Button } from '@riksarkivet/ui/button';
-	import { Card } from '@riksarkivet/ui/card';
-	import { GatedAction } from '@riksarkivet/ui/gated-action';
-	import * as Table from '@riksarkivet/ui/table';
+	import * as Alert from '@ui-kit/core/alert';
+	import { Badge } from '@ui-kit/core/badge';
+	import * as Empty from '@ui-kit/core/empty';
+	import { Button } from '@ui-kit/core/button';
+	import { Card } from '@ui-kit/core/card';
+	import { GatedAction } from '@ui-kit/core/gated-action';
+	import * as Table from '@ui-kit/core/table';
 	import { refreshAll } from '$app/navigation';
 	import ProjectCreateDialog from '#lib/ProjectCreateDialog.svelte';
-	import { Skeleton } from '@riksarkivet/ui/skeleton';
+	import { Skeleton } from '@ui-kit/core/skeleton';
 	import { page } from '$app/state';
 	import { galleryOf } from '#lib/gallery.ts';
 	import { readReachable } from '#lib/projects.ts';

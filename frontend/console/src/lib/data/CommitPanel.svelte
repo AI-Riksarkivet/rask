@@ -7,10 +7,10 @@
 	// Restore MINTS A FRESH VERSION pointing at the old data, so nothing is orphaned and no branch becomes
 	// unreachable. It does move the table's tip, so it asks for the version to be typed, and it refuses when the
 	// tip moved under the page.
-	import { Button } from '@riksarkivet/ui/button';
-	import { ConfirmByName } from '@riksarkivet/ui/confirm-by-name';
-	import * as Table from '@riksarkivet/ui/table';
-	import { formatZoned } from '@riksarkivet/ui/utils';
+	import { Button } from '@ui-kit/core/button';
+	import { ConfirmByName } from '@ui-kit/core/confirm-by-name';
+	import * as Table from '@ui-kit/core/table';
+	import { formatZoned } from '@ui-kit/core/utils';
 	import { History, Tag, X } from '@lucide/svelte';
 	import { fetchTableHistory } from './catalog';
 	import { rawFields, type LogRow } from './history';

@@ -1,8 +1,8 @@
 <script lang="ts">
 	// The inspector's answer: the verdict of a "why" query, its export as a committable `.fga.yaml`
 	// test, and the derivation (or the result of a "what can" / "who can" query) hop by hop.
-	import * as Alert from '@riksarkivet/ui/alert';
-	import * as CodeBlock from '@riksarkivet/ui/code-block';
+	import * as Alert from '@ui-kit/core/alert';
+	import * as CodeBlock from '@ui-kit/core/code-block';
 	import { CircleCheck, CircleX } from '@lucide/svelte';
 	import { assertionName, toFgaYaml } from './assertion';
 	import type { Tuple } from '../access';

@@ -7,13 +7,13 @@
 	//
 	// `description` is RESERVED: it is the table's own prose, rendered on the detail header, so it gets a
 	// dedicated multi-line field here and is filtered out of the raw key/value grid. One editor, one write.
-	import * as Alert from '@riksarkivet/ui/alert';
-	import { Badge } from '@riksarkivet/ui/badge';
-	import { Button } from '@riksarkivet/ui/button';
-	import * as Field from '@riksarkivet/ui/field';
-	import { Input } from '@riksarkivet/ui/input';
-	import { Select } from '@riksarkivet/ui/select';
-	import { Textarea } from '@riksarkivet/ui/textarea';
+	import * as Alert from '@ui-kit/core/alert';
+	import { Badge } from '@ui-kit/core/badge';
+	import { Button } from '@ui-kit/core/button';
+	import * as Field from '@ui-kit/core/field';
+	import { Input } from '@ui-kit/core/input';
+	import { Select } from '@ui-kit/core/select';
+	import { Textarea } from '@ui-kit/core/textarea';
 	import { untrack } from 'svelte';
 	import type { CatalogResult } from './catalog';
 	import { setFieldMetadata, setTableProperties } from './remote/catalog.api';

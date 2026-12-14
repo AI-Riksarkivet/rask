@@ -73,8 +73,8 @@
 	// hierarchy lies. A rung whose read failed renders an "unreadable" node rather than disappearing
 	// (a listing you cannot read hides namespaces you cannot see — the estate's own listing rule).
 	import type { Edge, Node, NodeTypes } from '@xyflow/svelte';
-	import * as Empty from '@riksarkivet/ui/empty';
-	import { Spinner } from '@riksarkivet/ui/spinner';
+	import * as Empty from '@ui-kit/core/empty';
+	import { Spinner } from '@ui-kit/core/spinner';
 	import { GraphCanvas } from '#lib/flow/index.ts';
 	import HierarchyNode, { type HierarchyData } from './hierarchy-node.svelte';
 	import { leafSegment } from '#lib/api/identifiers.ts';

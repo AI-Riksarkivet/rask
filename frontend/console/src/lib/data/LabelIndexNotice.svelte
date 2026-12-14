@@ -5,7 +5,7 @@
 	 * unlabelled. When the projects to ask could not be read at all, it is said while a label filter is
 	 * on, as the project filter says that same failure only while it is on.
 	 */
-	import * as Alert from '@riksarkivet/ui/alert';
+	import * as Alert from '@ui-kit/core/alert';
 	import type { LabelReadFailure } from './label-index.svelte.ts';
 
 	let { failures, filtering }: { failures: readonly LabelReadFailure[]; filtering: boolean } =

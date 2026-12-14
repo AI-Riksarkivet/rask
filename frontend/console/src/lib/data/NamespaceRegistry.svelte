@@ -20,9 +20,9 @@
 		type ColumnDef,
 		type PaginationState,
 		type SortingState,
-	} from '@riksarkivet/ui/data-table';
+	} from '@ui-kit/core/data-table';
 	import { Plus, Trash2 } from '@lucide/svelte';
-	import * as Alert from '@riksarkivet/ui/alert';
+	import * as Alert from '@ui-kit/core/alert';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { fetchTables } from './remote/catalog.api';
@@ -40,9 +40,9 @@
 	import { labelChips, type Labels } from './labels.ts';
 	import { commitTick, liveRead } from '#lib/live/tick.svelte.ts';
 	import { parentNamespace, warehouseOf } from '#lib/api/identifiers.ts';
-	import { Button } from '@riksarkivet/ui/button';
+	import { Button } from '@ui-kit/core/button';
 	import { catalogPath, pathInWarehouse } from '#lib/catalog-trail.ts';
-	import { CopyButton } from '@riksarkivet/ui/copy-button';
+	import { CopyButton } from '@ui-kit/core/copy-button';
 	import { gateOf, judge } from '#lib/remote/my-permissions.svelte.ts';
 	import WriteGateNote from '#lib/people/WriteGateNote.svelte';
 

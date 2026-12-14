@@ -11,8 +11,8 @@
 	 */
 	import { onMount } from 'svelte';
 	import type { LayoutConfig } from 'horizon-layout';
-	import { Button } from '@riksarkivet/ui/button';
-	import * as Alert from '@riksarkivet/ui/alert';
+	import { Button } from '@ui-kit/core/button';
+	import * as Alert from '@ui-kit/core/alert';
 	import { auth } from '#lib/auth.svelte.ts';
 	import Dock from '#lib/dock/Dock.svelte';
 	import ViewSidebar from '#lib/dock/ViewSidebar.svelte';

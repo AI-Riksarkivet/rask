@@ -1,4 +1,4 @@
-import { formatZoned } from '@riksarkivet/ui/utils';
+import { formatZoned } from '@ui-kit/core/utils';
 import type { components } from '#lib/api/generated/catalog.ts';
 
 // What a time-boxed grant's condition says about its window. The compiled model types each of a

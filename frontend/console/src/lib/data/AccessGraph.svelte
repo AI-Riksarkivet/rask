@@ -3,8 +3,8 @@
 	// container edge first (`access/graph`), then, as the reader asks, the container's (namespace,
 	// warehouse, project), and a role's assignees (the project's role door). Subjects on the left, the
 	// objects they hold rungs on to the right, so the path that grants a rung reads left to right.
-	import * as Alert from '@riksarkivet/ui/alert';
-	import { Spinner } from '@riksarkivet/ui/spinner';
+	import * as Alert from '@ui-kit/core/alert';
+	import { Spinner } from '@ui-kit/core/spinner';
 	import AccessNode, { type AccessNodeType } from '#lib/data/AccessNode.svelte';
 	import type { NodeTypes } from '@xyflow/svelte';
 
@@ -13,7 +13,7 @@
 </script>
 
 <script lang="ts">
-	import { Button } from '@riksarkivet/ui/button';
+	import { Button } from '@ui-kit/core/button';
 	import type { Edge } from '@xyflow/svelte';
 	import { GraphCanvas, layout } from '#lib/flow/index.ts';
 	import { levelName, refusalReason, type Level } from '#lib/access/levels.ts';

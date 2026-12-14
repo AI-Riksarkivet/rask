@@ -15,9 +15,9 @@
 	// first. Each item opens its own panel at the page's side, holding the section that owns that write; the last
 	// group is the destructive one (rename, protection, deregister, drop), each destroying action asking for the
 	// table's name, typed. A panel's draft lives while it is open: closing it, or opening another, starts afresh.
-	import * as DropdownMenu from '@riksarkivet/ui/dropdown-menu';
-	import * as Sheet from '@riksarkivet/ui/sheet';
-	import { Button } from '@riksarkivet/ui/button';
+	import * as DropdownMenu from '@ui-kit/core/dropdown-menu';
+	import * as Sheet from '@ui-kit/core/sheet';
+	import { Button } from '@ui-kit/core/button';
 	import { Settings } from '@lucide/svelte';
 	import type { Policy } from '#lib/policies.ts';
 	import type { Scope } from '#lib/scope.ts';

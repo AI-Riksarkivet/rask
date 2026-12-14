@@ -2,14 +2,14 @@
 	// The right-hand drawer: the verdict, the selected node's raw tuples, and the model — the three
 	// things that were separate tabs. They live here BESIDE the canvas, not instead of it, so reading a
 	// tuple never costs you the graph you were reading it about.
-	import { Badge } from '@riksarkivet/ui/badge';
-	import { Button, buttonVariants } from '@riksarkivet/ui/button';
-	import * as Collapsible from '@riksarkivet/ui/collapsible';
-	import * as Alert from '@riksarkivet/ui/alert';
-	import * as CodeBlock from '@riksarkivet/ui/code-block';
-	import * as Empty from '@riksarkivet/ui/empty';
-	import { Spinner } from '@riksarkivet/ui/spinner';
-	import { cn } from '@riksarkivet/ui/utils';
+	import { Badge } from '@ui-kit/core/badge';
+	import { Button, buttonVariants } from '@ui-kit/core/button';
+	import * as Collapsible from '@ui-kit/core/collapsible';
+	import * as Alert from '@ui-kit/core/alert';
+	import * as CodeBlock from '@ui-kit/core/code-block';
+	import * as Empty from '@ui-kit/core/empty';
+	import { Spinner } from '@ui-kit/core/spinner';
+	import { cn } from '@ui-kit/core/utils';
 	import { Plus, ShieldAlert, Trash2 } from '@lucide/svelte';
 	import { Subject } from './identity/index.ts';
 	import { timeBoxLabel } from './time-box.ts';

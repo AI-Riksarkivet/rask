@@ -4,10 +4,10 @@
 	// page, each commit judged per table at the catalog), kept where a table it wrote lies in one of
 	// the project's warehouses (every table id opens with its warehouse, ADR 0206). The reader sees
 	// only what the feed shows them, so two readers see two different lists.
-	import { formatZoned } from '@riksarkivet/ui/utils';
-	import * as Alert from '@riksarkivet/ui/alert';
-	import * as Empty from '@riksarkivet/ui/empty';
-	import { Spinner } from '@riksarkivet/ui/spinner';
+	import { formatZoned } from '@ui-kit/core/utils';
+	import * as Alert from '@ui-kit/core/alert';
+	import * as Empty from '@ui-kit/core/empty';
+	import { Spinner } from '@ui-kit/core/spinner';
 	import { Subject } from '#lib/access/identity/index.ts';
 	import { warehouseOf } from '#lib/api/identifiers.ts';
 	import { RECENT_WINDOW } from '#lib/api/commit-feed.ts';

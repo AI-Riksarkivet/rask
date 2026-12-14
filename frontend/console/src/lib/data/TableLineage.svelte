@@ -19,11 +19,11 @@
 	import { MarkerType, type Edge } from '@xyflow/svelte';
 	import { page } from '$app/state';
 	import { scopeOf, tableHref } from '#lib/scope.ts';
-	import * as Alert from '@riksarkivet/ui/alert';
-	import { Button } from '@riksarkivet/ui/button';
-	import * as Empty from '@riksarkivet/ui/empty';
-	import { Spinner } from '@riksarkivet/ui/spinner';
-	import { Select } from '@riksarkivet/ui/select';
+	import * as Alert from '@ui-kit/core/alert';
+	import { Button } from '@ui-kit/core/button';
+	import * as Empty from '@ui-kit/core/empty';
+	import { Spinner } from '@ui-kit/core/spinner';
+	import { Select } from '@ui-kit/core/select';
 	import { GraphCanvas } from '#lib/flow/index.ts';
 	import type { ApiResult } from '#lib/api/client.ts';
 	import {

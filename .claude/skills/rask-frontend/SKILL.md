@@ -12,7 +12,7 @@ are plain bun (`bun run --filter '*' <task>` or explicit sequences), so a task o
 package declares the script.
 
 The workspace has **one member**, the console (`workspaces = ["console"]`, ADR 0223). Its design system is
-`@riksarkivet/ui`, a dependency from the `AI-Riksarkivet/ui` repository pinned to a full commit sha in
+`@ui-kit/core`, a dependency from the `AI-Riksarkivet/ui` repository pinned to a full commit sha in
 `console/package.json`; its `exports` name its `src/`, so the console compiles it from source and nothing builds
 first. A component is changed in that repository and reaches the console by moving the pin, never by a patch here. Code
 with one consumer lives in that consumer: the console's shell is `#lib/shell`, its API client `#lib/api`, its graph
@@ -87,7 +87,7 @@ followed by ` · rask` (`Events · rask`). A catalog object is named by its PATH
 its own segment, and a list cell says its thing once: the Tables list's table column is the table's own name beside a
 namespace column holding the path, and the Namespaces list's namespace column is the path inside the warehouse beside
 a warehouse column (search and sort still read the full id). The `$` id appears only where it
-is something to copy: beneath the `h1` with a `CopyButton` (`@riksarkivet/ui/copy-button`), in the connect snippets, and in a
+is something to copy: beneath the `h1` with a `CopyButton` (`@ui-kit/core/copy-button`), in the connect snippets, and in a
 door's URL. A catalog object's breadcrumb is its path too: the root layout passes `catalogTrail(route.id, params)` as
 `AppShell`'s `trail`, so a table's crumbs are project › warehouse › namespace(s) › table, each ancestor linking to its
 page under the project (a project's Access and Activity are project › Access, project › Activity; what lies in the
@@ -123,7 +123,7 @@ OpenFGA's ListUsers over every `can_*`, the EFFECTIVE holders after inheritance,
 above it and "this table" would name people who hold nothing on the table. A level whose read is refused or fails is
 one line naming it and why ("not visible to you" for a 403 or a 404, else the status), never folded into empty. **Who
 can do each action** is that effective view, read from the object's own `access/list` alone, and drawn CLOSED under a
-one-line summary (`@riksarkivet/ui/collapsible`: "Who can do each action, inherited access included (N actions)", or
+one-line summary (`@ui-kit/core/collapsible`: "Who can do each action, inherited access included (N actions)", or
 the listing's refusal in words), since it repeats the same principals across every action; its read is made as the
 panel renders all the same, because Why offers its actions and is gated on it. Under them, **Why**: a principal and an action the reader picks, answered by the
 object's `access/check` (all four kinds have it) and drawn as the graph around the object (`#lib/data/AccessGraph.svelte`
@@ -384,7 +384,7 @@ pages, the namespace list's drop and its New namespace (the warehouses' `can_cre
 (`managed_by: git`, or listed by an object's `access/declared`) is marked with `DeclaredInGit` and offers no write.
 
 **A moment prints as
-`YYYY-MM-DD HH:mm:ss UTC+01:00`** (`@riksarkivet/ui/utils`' `formatZoned`) on every list of them, the bell and the events feed
+`YYYY-MM-DD HH:mm:ss UTC+01:00`** (`@ui-kit/core/utils`' `formatZoned`) on every list of them, the bell and the events feed
 included.
 
 **Liveness rides cursors, not timers.** `#lib/live/tick.svelte.ts` wraps the shared `commitFeed`/`controlFeed` streams
@@ -413,7 +413,7 @@ active tab with `aria-activedescendant` and owns its tabs by `aria-owns`, so the
 of the group the tab landed in. Two panels: `EventsPanel` (the catalog's commit feed through the workbench's
 one `EventFeed`, `#lib/dock/bench.svelte.ts`) and `TablesPanel` (the very registry a project's Tables tab renders, every project's rows). A panel
 RENDERS THE PAGE'S COMPONENT: it is not a smaller re-implementation. `Dock.svelte` adds what the library leaves to its
-host, from `@riksarkivet/ui` components: a close button on each tab (`tabControls`), and per group (`tabgroupControls`) the panel
+host, from `@ui-kit/core` components: a close button on each tab (`tabControls`), and per group (`tabgroupControls`) the panel
 picker for closed panels, maximize (with a Restore bar above the dock while one is maximized) and pop out. There are no
 floating groups and no context menu.
 
@@ -436,7 +436,7 @@ floating groups and no context menu.
    the layout and the views and nothing else; memory where storage is refused, said in one line. Sign-out keeps them
    (a preference), unlike the activity log.
 4. **The dock's stylesheets load with the app.** `app.css` imports `horizon-layout/horizon-layout.css` and the
-   design system's `--hl-*` → token mapping (`@riksarkivet/ui/styles/horizon-layout.css`) under `layer(base)`, so a popout copies them when it opens. A dock's
+   design system's `--hl-*` → token mapping (`@ui-kit/core/styles/horizon-layout.css`) under `layer(base)`, so a popout copies them when it opens. A dock's
    parent must be a SIZED flex item (`flex: 1 1 0`, `min-height: 0`), or the split has no height to divide.
 
 ## Develop
@@ -452,14 +452,14 @@ issuer that file names. Under `vite dev` SvelteKit sends that `csp` as a header 
 exactly the issuer's origin, as `serve.ts` does for the image; the built app's own policy is untouched. The Vite origin
 (:5173) is cross-origin to Dex on :8080, which answers CORS for it (the Dex fixture's `console.allowedOrigins`). The image is `.docker/frontend.dockerfile`
 (`make console-image` → an OCI tarball named `web-console:<tag>`, through `dagger call image --name=frontend`): a builder stage builds
-the app (with `@riksarkivet/ui`, fetched from GitHub at the commit `bun.lock` records, compiled from source), the runtime stage holds only `build/` and `serve.ts`, runs as uid 10001 under tini on :3000, and
+the app (with `@ui-kit/core`, fetched from GitHub at the commit `bun.lock` records, compiled from source), the runtime stage holds only `build/` and `serve.ts`, runs as uid 10001 under tini on :3000, and
 fits a read-only root filesystem.
 
 ## Gates
 
 | command | runs |
 |---|---|
-| `bun --cwd=frontend run build` | the app's `vite build`, compiling `@riksarkivet/ui` from source |
+| `bun --cwd=frontend run build` | the app's `vite build`, compiling `@ui-kit/core` from source |
 | `bun --cwd=frontend run check` | `svelte-check` in the console (three times: the app, `tsconfig.tools.json` for `serve.ts` and the e2e code, and `tsconfig.api.json`, which adds `exactOptionalPropertyTypes` to `src/lib/api`) |
 | `bun --cwd=frontend run test` | vitest in the console (its `#lib/api` suites and the shell's breadcrumb included) |
 | `bun --cwd=frontend run lint` / `fmt:check` | oxlint / rsvelte-fmt in the console |
@@ -506,12 +506,12 @@ connects) until it reports clean.
 ## Staying on-stack
 
 Animation → **GSAP** via `{@attach}`. Charts → **LayerChart**. Graph editors → **Svelte Flow** via `#lib/flow`.
-Components → `@riksarkivet/ui`. Validation → **valibot**. Sign-in → **oidc-client-ts**. A dependency that duplicates the stack is
+Components → `@ui-kit/core`. Validation → **valibot**. Sign-in → **oidc-client-ts**. A dependency that duplicates the stack is
 a no; extend the stack instead.
 
 ## Where to go deeper
 
-- `rask-styling` — how the console uses `@riksarkivet/ui`: the stylesheet, tokens, the appearance.
+- `rask-styling` — how the console uses `@ui-kit/core`: the stylesheet, tokens, the appearance.
 - `rask-services-fleet` — the Gateway routes for `/api/*` and the services behind them.
 - `rask-architecture` — workspace planes and membership.
 - `docs/AUTHZ.md` — what the console's guards are and are not.

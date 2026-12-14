@@ -2,12 +2,12 @@
 	// The inspector's grant dialog: one relationship tuple written to the live store, its relation
 	// offered from the model, optionally time-boxed by a model condition, and its effect simulated
 	// before anything is written.
-	import { Button } from '@riksarkivet/ui/button';
-	import { Checkbox } from '@riksarkivet/ui/checkbox';
-	import { Dialog } from '@riksarkivet/ui/dialog';
-	import * as Field from '@riksarkivet/ui/field';
-	import { Input } from '@riksarkivet/ui/input';
-	import { Select } from '@riksarkivet/ui/select';
+	import { Button } from '@ui-kit/core/button';
+	import { Checkbox } from '@ui-kit/core/checkbox';
+	import { Dialog } from '@ui-kit/core/dialog';
+	import * as Field from '@ui-kit/core/field';
+	import { Input } from '@ui-kit/core/input';
+	import { Select } from '@ui-kit/core/select';
 	import { namedObject } from '../access';
 	import { writeTuple } from '../remote/access.api';
 	import GrantEffect from './GrantEffect.svelte';

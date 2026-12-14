@@ -1,5 +1,5 @@
 <script lang="ts">
-	import * as Sidebar from '@riksarkivet/ui/sidebar';
+	import * as Sidebar from '@ui-kit/core/sidebar';
 	import PageNav from './page-nav.svelte';
 	import type { Snippet } from 'svelte';
 	import type { PageNav as PageNavConfig } from './nav-config.ts';

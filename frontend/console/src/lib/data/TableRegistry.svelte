@@ -23,17 +23,17 @@
 		type ColumnDef,
 		type PaginationState,
 		type SortingState,
-	} from '@riksarkivet/ui/data-table';
+	} from '@ui-kit/core/data-table';
 	import { Plus } from '@lucide/svelte';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { untrack } from 'svelte';
 	import { SvelteMap } from 'svelte/reactivity';
-	import * as Alert from '@riksarkivet/ui/alert';
-	import { Button } from '@riksarkivet/ui/button';
-	import { Skeleton } from '@riksarkivet/ui/skeleton';
-	import { Spinner } from '@riksarkivet/ui/spinner';
-	import { formatBytes, formatZoned } from '@riksarkivet/ui/utils';
+	import * as Alert from '@ui-kit/core/alert';
+	import { Button } from '@ui-kit/core/button';
+	import { Skeleton } from '@ui-kit/core/skeleton';
+	import { Spinner } from '@ui-kit/core/spinner';
+	import { formatBytes, formatZoned } from '@ui-kit/core/utils';
 	import type { ApiResult } from '#lib/api/client.ts';
 	import { fetchTables } from './remote/catalog.api';
 	import TableDeclareForm from './TableDeclareForm.svelte';
@@ -48,7 +48,7 @@
 	import LabelIndexNotice from './LabelIndexNotice.svelte';
 	import { labelChips, type Labels } from './labels.ts';
 	import { catalogPath, pathInWarehouse } from '#lib/catalog-trail.ts';
-	import { CopyButton } from '@riksarkivet/ui/copy-button';
+	import { CopyButton } from '@ui-kit/core/copy-button';
 	import { commitTick, liveRead } from '#lib/live/tick.svelte.ts';
 	import { readTableFigures, type TableFigures } from './table-figures.ts';
 

@@ -9,12 +9,12 @@
 	//
 	// Mounted with the registry and opened as a dialog from its header's button, so the draft and the
 	// last outcome survive closing it.
-	import { Button } from '@riksarkivet/ui/button';
-	import { Input } from '@riksarkivet/ui/input';
-	import { Textarea } from '@riksarkivet/ui/textarea';
-	import { Dialog } from '@riksarkivet/ui/dialog';
-	import * as Alert from '@riksarkivet/ui/alert';
-	import * as Field from '@riksarkivet/ui/field';
+	import { Button } from '@ui-kit/core/button';
+	import { Input } from '@ui-kit/core/input';
+	import { Textarea } from '@ui-kit/core/textarea';
+	import { Dialog } from '@ui-kit/core/dialog';
+	import * as Alert from '@ui-kit/core/alert';
+	import * as Field from '@ui-kit/core/field';
 	import { missingFieldsHint } from '#lib/form-hint.ts';
 	import { createTableWithRows } from './catalog';
 	import { parseJsonRows, rowsToArrow } from './json-rows';

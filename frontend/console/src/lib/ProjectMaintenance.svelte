@@ -10,13 +10,13 @@
 	// that reads as an invitation to Save, which would overwrite a live record from a draft built on
 	// nothing.
 	import { Trash2 } from '@lucide/svelte';
-	import { Button } from '@riksarkivet/ui/button';
-	import * as Alert from '@riksarkivet/ui/alert';
-	import * as Empty from '@riksarkivet/ui/empty';
-	import * as Table from '@riksarkivet/ui/table';
-	import { Badge } from '@riksarkivet/ui/badge';
-	import { Chip } from '@riksarkivet/ui/chip';
-	import { Spinner } from '@riksarkivet/ui/spinner';
+	import { Button } from '@ui-kit/core/button';
+	import * as Alert from '@ui-kit/core/alert';
+	import * as Empty from '@ui-kit/core/empty';
+	import * as Table from '@ui-kit/core/table';
+	import { Badge } from '@ui-kit/core/badge';
+	import { Chip } from '@ui-kit/core/chip';
+	import { Spinner } from '@ui-kit/core/spinner';
 	import { namespaceHref, tableHref } from '#lib/scope.ts';
 	import PolicyFields from '#lib/data/PolicyFields.svelte';
 	import { policyRequestFrom, type PolicyDraft } from '#lib/policies.ts';

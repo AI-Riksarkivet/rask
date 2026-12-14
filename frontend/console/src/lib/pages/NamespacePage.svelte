@@ -14,9 +14,9 @@
 	import { GrantsPanel } from '#lib/access/grants-panel/index.ts';
 	import { Subject } from '#lib/access/identity/index.ts';
 	import { Boxes } from '@lucide/svelte';
-	import * as Alert from '@riksarkivet/ui/alert';
-	import * as Empty from '@riksarkivet/ui/empty';
-	import { Spinner } from '@riksarkivet/ui/spinner';
+	import * as Alert from '@ui-kit/core/alert';
+	import * as Empty from '@ui-kit/core/empty';
+	import { Spinner } from '@ui-kit/core/spinner';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { untrack } from 'svelte';
@@ -32,7 +32,7 @@
 		fetchNamespaceTasks,
 	} from '#lib/data/remote/namespace.api.ts';
 	import type { TrashEntry } from '#lib/data/remote/catalog.api.ts';
-	import { formatZoned } from '@riksarkivet/ui/utils';
+	import { formatZoned } from '@ui-kit/core/utils';
 	import CatalogName from '#lib/data/CatalogName.svelte';
 	import { fetchWarehouseNamespaces } from '#lib/data/remote/warehouses.api.ts';
 	import ConnectSnippets from '#lib/data/ConnectSnippets.svelte';

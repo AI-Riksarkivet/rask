@@ -5,8 +5,8 @@
 	// there, and nothing about the choice is kept in a cookie or storage, so a reload, a shared link and
 	// Back all agree with the address.
 	import { Check, ChevronsUpDown, FolderKanban } from '@lucide/svelte';
-	import * as DropdownMenu from '@riksarkivet/ui/dropdown-menu';
-	import * as Sidebar from '@riksarkivet/ui/sidebar';
+	import * as DropdownMenu from '@ui-kit/core/dropdown-menu';
+	import * as Sidebar from '@ui-kit/core/sidebar';
 	import { resolve } from '$app/paths';
 	import type { Me } from '#lib/api/me.ts';
 	import { readReachable } from '#lib/projects.ts';

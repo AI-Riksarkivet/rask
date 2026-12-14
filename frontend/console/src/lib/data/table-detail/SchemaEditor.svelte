@@ -11,14 +11,14 @@
 	//
 	// A rename or a type change is edited in its own row: Escape, or the named cancel button, leaves it with
 	// nothing written and puts focus back on the control that opened it.
-	import * as Alert from '@riksarkivet/ui/alert';
-	import { Button } from '@riksarkivet/ui/button';
-	import { ConfirmByName } from '@riksarkivet/ui/confirm-by-name';
-	import * as Field from '@riksarkivet/ui/field';
-	import { GatedAction } from '@riksarkivet/ui/gated-action';
-	import { Input } from '@riksarkivet/ui/input';
-	import { Select } from '@riksarkivet/ui/select';
-	import * as Table from '@riksarkivet/ui/table';
+	import * as Alert from '@ui-kit/core/alert';
+	import { Button } from '@ui-kit/core/button';
+	import { ConfirmByName } from '@ui-kit/core/confirm-by-name';
+	import * as Field from '@ui-kit/core/field';
+	import { GatedAction } from '@ui-kit/core/gated-action';
+	import { Input } from '@ui-kit/core/input';
+	import { Select } from '@ui-kit/core/select';
+	import * as Table from '@ui-kit/core/table';
 	import { ArrowDownToLine, Check, Pencil, Replace, Trash2, X } from '@lucide/svelte';
 	import { tick } from 'svelte';
 	import { RETYPE_TYPES } from '../catalog';

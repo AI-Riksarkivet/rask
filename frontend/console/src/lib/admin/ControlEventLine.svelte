@@ -2,7 +2,7 @@
 	// One control event, as every list of them prints it: the action, the object by its name, for a
 	// grant the access level and the subject it names, the actor, and the full local date and time with
 	// its zone. Each principal is its key, the form the access doors take back, on one line.
-	import { formatZoned } from '@riksarkivet/ui/utils';
+	import { formatZoned } from '@ui-kit/core/utils';
 	import { Subject } from '#lib/access/identity/index.ts';
 	import { principalKey } from '#lib/access/principal.ts';
 	import { grantDetail, objectLabel, type ControlEvent } from './control.ts';

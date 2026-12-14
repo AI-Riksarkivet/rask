@@ -7,12 +7,12 @@
 	// Split out of TableDetail.svelte (#98). Mounted under the parent's `{#key table}`, so the
 	// instance never survives a navigation — an open editor or an armed GC confirm dies with it.
 	import { Trash2 } from '@lucide/svelte';
-	import * as Alert from '@riksarkivet/ui/alert';
-	import { Badge } from '@riksarkivet/ui/badge';
-	import { Button } from '@riksarkivet/ui/button';
-	import * as Field from '@riksarkivet/ui/field';
-	import { Checkbox } from '@riksarkivet/ui/checkbox';
-	import { Input } from '@riksarkivet/ui/input';
+	import * as Alert from '@ui-kit/core/alert';
+	import { Badge } from '@ui-kit/core/badge';
+	import { Button } from '@ui-kit/core/button';
+	import * as Field from '@ui-kit/core/field';
+	import { Checkbox } from '@ui-kit/core/checkbox';
+	import { Input } from '@ui-kit/core/input';
 	import type { Policy } from '#lib/policies.ts';
 	import { policyRequestFrom } from '../namespace';
 	import { deleteTablePolicy, setTablePolicy } from '../remote/catalog.api';

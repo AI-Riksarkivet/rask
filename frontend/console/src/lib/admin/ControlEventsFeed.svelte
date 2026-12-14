@@ -8,11 +8,11 @@
 	} from '#lib/admin/control.ts';
 	import { principalKey } from '#lib/access/principal.ts';
 	import { Activity, ShieldAlert } from '@lucide/svelte';
-	import * as Alert from '@riksarkivet/ui/alert';
-	import * as Empty from '@riksarkivet/ui/empty';
-	import { Input } from '@riksarkivet/ui/input';
-	import { Spinner } from '@riksarkivet/ui/spinner';
-	import { Select } from '@riksarkivet/ui/select';
+	import * as Alert from '@ui-kit/core/alert';
+	import * as Empty from '@ui-kit/core/empty';
+	import { Input } from '@ui-kit/core/input';
+	import { Spinner } from '@ui-kit/core/spinner';
+	import { Select } from '@ui-kit/core/select';
 	import ControlEventLine from './ControlEventLine.svelte';
 
 	// The page's one control feed (`feeds.api.ts`): the same poller every surface that re-reads on a

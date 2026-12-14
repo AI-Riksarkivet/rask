@@ -36,11 +36,11 @@
 	// THE grant/revoke form every object's Access tab renders, so the rungs offered, the gate each
 	// button names and the subject advisory are decided once. `grant` and `revoke` arrive as props,
 	// bound to the object.
-	import { Button } from '@riksarkivet/ui/button';
+	import { Button } from '@ui-kit/core/button';
 	import PrincipalField from '#lib/people/PrincipalField.svelte';
-	import { Select } from '@riksarkivet/ui/select';
+	import { Select } from '@ui-kit/core/select';
 	import { TriangleAlert } from '@lucide/svelte';
-	import * as Alert from '@riksarkivet/ui/alert';
+	import * as Alert from '@ui-kit/core/alert';
 
 	/** A line of advice across the form's full width. */
 	const ADVICE = 'text-muted-foreground m-0 basis-full text-[0.8125rem]';

@@ -1,18 +1,18 @@
 <script lang="ts">
-	// The open project's warehouses, as a tree the reader expands (`@riksarkivet/ui/file-tree`): each
+	// The open project's warehouses, as a tree the reader expands (`@ui-kit/core/file-tree`): each
 	// warehouse opens into its namespaces, and each namespace into its own namespaces and its tables. Each
 	// level is read when it opens, one listing per expand, from the doors the pages already use (the
 	// project's record, the spec's ListNamespaces and ListTables), so a closed tree costs one read and a
 	// deep project is never walked whole. Every row is a link to its object's page; the page on screen is
 	// the selected row, and every level above it opens by itself until the reader closes it.
 	import { ChevronRight, Database, Folder, FolderOpen, Warehouse } from '@lucide/svelte';
-	import * as Alert from '@riksarkivet/ui/alert';
-	import * as Collapsible from '@riksarkivet/ui/collapsible';
-	import * as Empty from '@riksarkivet/ui/empty';
-	import { Spinner } from '@riksarkivet/ui/spinner';
-	import { FileTree, type FileTreeNode } from '@riksarkivet/ui/file-tree';
-	import * as Sidebar from '@riksarkivet/ui/sidebar';
-	import { useSidebar } from '@riksarkivet/ui/sidebar';
+	import * as Alert from '@ui-kit/core/alert';
+	import * as Collapsible from '@ui-kit/core/collapsible';
+	import * as Empty from '@ui-kit/core/empty';
+	import { Spinner } from '@ui-kit/core/spinner';
+	import { FileTree, type FileTreeNode } from '@ui-kit/core/file-tree';
+	import * as Sidebar from '@ui-kit/core/sidebar';
+	import { useSidebar } from '@ui-kit/core/sidebar';
 	import { page } from '$app/state';
 	import { childId, leafSegment } from '#lib/api/identifiers.ts';
 	import { fetchWarehouseNamespaces } from '#lib/data/remote/warehouses.api.ts';

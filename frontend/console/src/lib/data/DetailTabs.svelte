@@ -6,7 +6,7 @@
 	// State lives in the page (bindable), so a route can reset it on id change. A page that keeps the
 	// active tab in the URL passes `onselect` instead and owns the transition: binding AND writing the
 	// URL from an effect races on entry (the effect order decides whether a `?tab=` deep link survives).
-	import * as Tabs from '@riksarkivet/ui/tabs';
+	import * as Tabs from '@ui-kit/core/tabs';
 
 	let {
 		tabs,

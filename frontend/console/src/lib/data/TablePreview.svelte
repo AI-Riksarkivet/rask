@@ -13,15 +13,15 @@
 		renderSnippet,
 		type ColumnDef,
 		type PaginationState,
-	} from '@riksarkivet/ui/data-table';
+	} from '@ui-kit/core/data-table';
 	import { RefreshCw, ShieldAlert } from '@lucide/svelte';
-	import { Button } from '@riksarkivet/ui/button';
-	import * as Alert from '@riksarkivet/ui/alert';
-	import { Badge } from '@riksarkivet/ui/badge';
-	import * as Empty from '@riksarkivet/ui/empty';
-	import * as Field from '@riksarkivet/ui/field';
-	import { Input } from '@riksarkivet/ui/input';
-	import { formatBytes } from '@riksarkivet/ui/utils';
+	import { Button } from '@ui-kit/core/button';
+	import * as Alert from '@ui-kit/core/alert';
+	import { Badge } from '@ui-kit/core/badge';
+	import * as Empty from '@ui-kit/core/empty';
+	import * as Field from '@ui-kit/core/field';
+	import { Input } from '@ui-kit/core/input';
+	import { formatBytes } from '@ui-kit/core/utils';
 	import { page } from '$app/state';
 	import { tableFromIPC } from 'apache-arrow';
 	import { commitTick, liveRead } from '#lib/live/tick.svelte.ts';

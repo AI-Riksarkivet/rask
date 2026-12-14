@@ -4,12 +4,12 @@
 	// its name, typed. Under the branches it lists the deleted ones the catalog still keeps (ADR 0229), each with a
 	// restore. A landed write asks the page to read its aggregate again, which is where the tags and branches come
 	// from.
-	import * as Alert from '@riksarkivet/ui/alert';
-	import { Badge } from '@riksarkivet/ui/badge';
-	import { Button } from '@riksarkivet/ui/button';
-	import { ConfirmByName } from '@riksarkivet/ui/confirm-by-name';
-	import * as Empty from '@riksarkivet/ui/empty';
-	import { formatBytes, formatZoned } from '@riksarkivet/ui/utils';
+	import * as Alert from '@ui-kit/core/alert';
+	import { Badge } from '@ui-kit/core/badge';
+	import { Button } from '@ui-kit/core/button';
+	import { ConfirmByName } from '@ui-kit/core/confirm-by-name';
+	import * as Empty from '@ui-kit/core/empty';
+	import { formatBytes, formatZoned } from '@ui-kit/core/utils';
 	import { GitBranchPlus, Tag, Trash2, Undo2, MoveRight } from '@lucide/svelte';
 	import type { CatalogResult } from './catalog';
 	import RefDialog, { type RefDialogMode } from './RefDialog.svelte';

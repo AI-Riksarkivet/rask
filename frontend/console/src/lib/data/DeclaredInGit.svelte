@@ -22,8 +22,8 @@
 	// The plain marker of a git-declared project or warehouse. Its `id` lets a disabled control name it
 	// as its description, so the reason reaches a keyboard and a screen reader, not only a hover. The
 	// reason is also its tooltip, which a keyboard reaches by focusing the badge.
-	import { Badge } from '@riksarkivet/ui/badge';
-	import * as Tooltip from '@riksarkivet/ui/tooltip';
+	import { Badge } from '@ui-kit/core/badge';
+	import * as Tooltip from '@ui-kit/core/tooltip';
 
 	let { id, reason = DECLARED_IN_GIT_REASON }: { id?: string; reason?: string } = $props();
 </script>

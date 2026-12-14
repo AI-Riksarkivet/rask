@@ -8,7 +8,7 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { auth, initAuth, login, REAUTHENTICATE } from '#lib/auth.svelte.ts';
-	import { Spinner } from '@riksarkivet/ui/spinner';
+	import { Spinner } from '@ui-kit/core/spinner';
 	import { sameOriginPath } from '#lib/return-path.ts';
 
 	onMount(async () => {

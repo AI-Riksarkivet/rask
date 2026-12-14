@@ -26,14 +26,14 @@
 	import { levelName, levelsOf, refusalReason, type Level } from '../levels.ts';
 	import { fetchProjectRoles, roleIdOf } from '#lib/remote/people.api.ts';
 	import WhyAccess from './why-access.svelte';
-	import * as Collapsible from '@riksarkivet/ui/collapsible';
+	import * as Collapsible from '@ui-kit/core/collapsible';
 	import { ChevronRight } from '@lucide/svelte';
 	import DeclaredInGit, { DECLARED_GRANT_REASON } from '#lib/data/DeclaredInGit.svelte';
-	import * as Alert from '@riksarkivet/ui/alert';
-	import { Badge } from '@riksarkivet/ui/badge';
-	import * as Empty from '@riksarkivet/ui/empty';
-	import { Spinner } from '@riksarkivet/ui/spinner';
-	import * as Table from '@riksarkivet/ui/table';
+	import * as Alert from '@ui-kit/core/alert';
+	import { Badge } from '@ui-kit/core/badge';
+	import * as Empty from '@ui-kit/core/empty';
+	import { Spinner } from '@ui-kit/core/spinner';
+	import * as Table from '@ui-kit/core/table';
 
 	/** A section after the first: a hairline above it. */
 	const SECTION = 'border-border/55 flex flex-col gap-1.5 border-t pt-2';

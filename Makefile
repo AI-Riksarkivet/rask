@@ -107,6 +107,7 @@ lint:
 	uv run ruff check .
 	uv run python scripts/lakehouse_names_no_client.py
 	uv run python scripts/code_names_no_reference_product.py
+	uv run python scripts/the_repository_names_no_institution.py
 	uv run python scripts/the_lakehouse_runs_no_dapr.py
 	uv run python scripts/one_audit_writer.py
 	bun --cwd=frontend run lint
@@ -382,7 +383,7 @@ claude-bootstrap:
 # /config.json: the issuer `http://localhost:8080/dex` (the value DEV_ISSUER defaults to, so the token's `iss` is the one
 # `make k3s-up` gives the estate) and the client `rask-console`. It proxies /api/* to RASK_EDGE_URL (default :8080): one
 # origin on the host that serves both the issuer and the API, as k3s Traefik's Service does. The design system,
-# `@riksarkivet/ui`, is a dependency pinned to a commit and compiled from its source with the app.
+# `@ui-kit/core`, is a dependency pinned to a commit and compiled from its source with the app.
 dev:                  # the console with Vite HMR, /api → RASK_EDGE_URL, signing in at the issuer dev/config.json names
 	bun --cwd=frontend run dev
 

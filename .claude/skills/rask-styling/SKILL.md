@@ -1,23 +1,23 @@
 ---
 name: rask-styling
-description: How the rask console uses its design system, `@riksarkivet/ui` (the `AI-Riksarkivet/ui` repository, pinned to a commit) — the stylesheet `app.css` imports, the tokens and themes, the appearance (the Vite plugin, the boot script, the store, the theme toggle), the legacy `--ink/--line` bridge, subpath imports, the console's own shell, and vendor stylesheets themed through `layer(base)`. Use when the console renders unstyled, when picking a colour or writing `class=`, when a component is missing or needs changing (it is changed in the ui repository, then the pin moves), when the theme or mode misbehaves or flashes, when a vendor sheet out-specifies Tailwind utilities or a dock needs theming (the workbench's horizon-layout `--hl-*`, Svelte Flow), or when touching `app.css` / `app.html` / `appearance-options.ts` / `vite.config.ts`'s plugins.
+description: How the rask console uses its design system, `@ui-kit/core` (the `AI-Riksarkivet/ui` repository, pinned to a commit) — the stylesheet `app.css` imports, the tokens and themes, the appearance (the Vite plugin, the boot script, the store, the theme toggle), the legacy `--ink/--line` bridge, subpath imports, the console's own shell, and vendor stylesheets themed through `layer(base)`. Use when the console renders unstyled, when picking a colour or writing `class=`, when a component is missing or needs changing (it is changed in the ui repository, then the pin moves), when the theme or mode misbehaves or flashes, when a vendor sheet out-specifies Tailwind utilities or a dock needs theming (the workbench's horizon-layout `--hl-*`, Svelte Flow), or when touching `app.css` / `app.html` / `appearance-options.ts` / `vite.config.ts`'s plugins.
 ---
 
-# rask styling (`@riksarkivet/ui`)
+# rask styling (`@ui-kit/core`)
 
-The console's components, tokens and themes come from **`@riksarkivet/ui`**, the design system of the
+The console's components, tokens and themes come from **`@ui-kit/core`**, the design system of the
 `AI-Riksarkivet/ui` repository (ADR 0223). The console supplies routes, data and its own shell; **the design system
 supplies the pixels**. A styled `div` in the console is a component the library is missing.
 
 The library's own documents are the specification, read at the pinned commit: `DESIGN.md` (principles, geometry,
 type, colour, motion, component conventions, accessibility) and `docs/CONSUMING.md` (the contract with an app). In a
-checkout they are under `frontend/console/node_modules/@riksarkivet/ui/`. Generic CSS mechanics live in
+checkout they are under `frontend/console/node_modules/@ui-kit/core/`. Generic CSS mechanics live in
 `svelte-skills:svelte-styling`.
 
 ## The dependency
 
 `frontend/console/package.json` pins the library to a full commit sha, never a branch:
-`"@riksarkivet/ui": "github:AI-Riksarkivet/ui#<sha>"`, and `frontend/bun.lock` records it. Its exports name its
+`"@ui-kit/core": "github:AI-Riksarkivet/ui#<sha>"`, and `frontend/bun.lock` records it. Its exports name its
 `src/`, so the console compiles it from source with its own Vite and svelte-check; there is no build step.
 
 The console owns **one copy of each peer** (`svelte`, `bits-ui`, `tailwindcss`, `vite`, optionally `gsap`): two copies
@@ -25,7 +25,7 @@ of `bits-ui` would each keep their own registry of dismissable layers. `bits-ui`
 library is tested on, with the library's `patches/bits-ui@2.18.1.patch` applied through `patchedDependencies` in
 `frontend/package.json` (`frontend/TOOLING.md` § The bits-ui patch).
 
-**A component is changed in the ui repository, never in rask.** No patch of `@riksarkivet/ui` in `frontend/patches/`
+**A component is changed in the ui repository, never in rask.** No patch of `@ui-kit/core` in `frontend/patches/`
 and no copy of a component in the console: make the change there, then move the pin (`bun --cwd=frontend install`
 after editing the sha) and read the commits in between for anything a consumer must change.
 
@@ -35,11 +35,11 @@ after editing the sha) and read the commits in between for anything a consumer m
 
 ```css
 @import 'tailwindcss';
-@import '@riksarkivet/ui/styles.css';
+@import '@ui-kit/core/styles.css';
 @import '@xyflow/svelte/dist/style.css'                 layer(base);
 @import './lib/flow/styles.css'                         layer(base);   /* …immediately after it */
 @import 'horizon-layout/horizon-layout.css'             layer(base);
-@import '@riksarkivet/ui/styles/horizon-layout.css'     layer(base);   /* …immediately after it */
+@import '@ui-kit/core/styles/horizon-layout.css'     layer(base);   /* …immediately after it */
 ```
 
 `styles.css` brings the fonts (IBM Plex Sans and Mono, self-hosted), `tw-animate-css`, the themes, the tokens and an
@@ -68,7 +68,7 @@ and dark in the built app.
 The console's options live in one module both callers import, `frontend/console/src/lib/appearance-options.ts`:
 `storageKey: 'rask-console-appearance'`, `defaults: { theme: 'ink', mode: 'dark' }`.
 
-- `vite.config.ts` runs `riksarkivetUi(APPEARANCE)` (after `consoleConfig()`, before `tailwindcss()`). It keeps the
+- `vite.config.ts` runs `uiKit(APPEARANCE)` (after `consoleConfig()`, before `tailwindcss()`). It keeps the
   library out of Vite's dependency pre-bundling and emits `/appearance-boot.js` with those options inlined.
 - `src/app.html` loads `<script src="%sveltekit.assets%/appearance-boot.js">` in `<head>`, before anything paints. It
   is same-origin, so the console's CSP (`script-src 'self'`) admits it with no hash. It puts the kept theme and mode on
@@ -80,14 +80,14 @@ The console's options live in one module both callers import, `frontend/console/
 
 Read the mode in JS from `appearance.dark` / `appearance.resolved`, never from the DOM. Dark mode in CSS is the
 `dark:` variant (`@custom-variant dark (&:is(.dark *))`). `AppearanceMenu` and `AccentDialog`
-(`@riksarkivet/ui/appearance`) offer every theme and a custom accent; the console does not mount them.
+(`@ui-kit/core/appearance`) offer every theme and a custom accent; the console does not mount them.
 
 ## Importing components
 
-Import from the per-component subpath, `@riksarkivet/ui/<name>` (`button`, `data-table`, `select`, `sheet`, `sidebar`,
-`utils`, `motion`, …; the full list is `exports` in the library's `package.json`). The root `@riksarkivet/ui` is a short
+Import from the per-component subpath, `@ui-kit/core/<name>` (`button`, `data-table`, `select`, `sheet`, `sidebar`,
+`utils`, `motion`, …; the full list is `exports` in the library's `package.json`). The root `@ui-kit/core` is a short
 convenience list; the subpaths are canonical. `cn` and `formatZoned` (every moment the console prints, as
-`YYYY-MM-DD HH:mm:ss UTC+01:00`) come from `@riksarkivet/ui/utils`.
+`YYYY-MM-DD HH:mm:ss UTC+01:00`) come from `@ui-kit/core/utils`.
 
 Two behaviours the console relies on:
 
@@ -128,7 +128,7 @@ page's light text (`e2e/projects/project-overview.spec.ts` measures the hierarch
 
 horizon-layout is headless: every element carries a BEM class from its `baseClass`, and its sheet supplies the
 structure (split panes, the resizer, drop zones and hints, a floating group, the popout frame) plus a palette of
-`--hl-*` properties. `@riksarkivet/ui/styles/horizon-layout.css` sets every `--hl-*` on `.horizon-layout` and on a
+`--hl-*` properties. `@ui-kit/core/styles/horizon-layout.css` sets every `--hl-*` on `.horizon-layout` and on a
 popout's root to a token, so the dock follows the theme, mode and accent; the library's `.light` variant is never set.
 horizon-layout mirrors `<html>`'s class, `data-theme` and inline custom properties into a popout window and copies the
 page's stylesheets, which is why both sheets are imported from `app.css` rather than from the route. There is no
@@ -143,7 +143,7 @@ through `onNavigate → startViewTransition` in the root layout (`frontend/conso
 ## Checklist
 
 - [ ] Colour is a token utility; a missing token or component is a change in the ui repository, then a pin move.
-- [ ] The component comes from `@riksarkivet/ui/<name>`; nothing under `frontend/patches/` patches the library.
+- [ ] The component comes from `@ui-kit/core/<name>`; nothing under `frontend/patches/` patches the library.
 - [ ] `class` adjusts layout; variants adjust appearance.
 - [ ] Dynamic values go through `style:` or a custom property.
 - [ ] `make frontend-check` green; a change to the shell or a clickable table also runs the Playwright suite.

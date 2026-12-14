@@ -53,7 +53,7 @@ Two language-pure planes: Python at the repo root, all JS/TS under `frontend/`.
     client `rask-console`, keeps its tokens in memory under a strict Content Security Policy, and calls the catalog's
     API with its bearer. Its bell lists the reader's own writes, kept in the tab. A small Bun server
     (`serve.ts`) serves the built files and the runtime `config.json`. It is the workspace's one member: its design
-    system is `@riksarkivet/ui` (`AI-Riksarkivet/ui`, pinned to a commit, read from source), and it holds its own
+    system is `@ui-kit/core` (`AI-Riksarkivet/ui`, pinned to a commit, read from source), and it holds its own
     shell (`src/lib/shell`), API client (`src/lib/api`), graph views (`src/lib/flow`) and the workbench's dock
     (`src/lib/dock`, on horizon-layout)
 - `scripts/` — all dev/ops scripts (the e2e stack drivers, the estate seed, the chart and store tooling)

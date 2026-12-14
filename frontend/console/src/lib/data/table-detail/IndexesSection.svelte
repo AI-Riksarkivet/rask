@@ -6,11 +6,11 @@
 	//
 	// Split out of TableDetail.svelte (#98). Mounted under the parent's `{#key table}`, so the
 	// instance never survives a navigation.
-	import * as Alert from '@riksarkivet/ui/alert';
-	import { Badge } from '@riksarkivet/ui/badge';
-	import { Button } from '@riksarkivet/ui/button';
-	import { ConfirmByName } from '@riksarkivet/ui/confirm-by-name';
-	import * as Empty from '@riksarkivet/ui/empty';
+	import * as Alert from '@ui-kit/core/alert';
+	import { Badge } from '@ui-kit/core/badge';
+	import { Button } from '@ui-kit/core/button';
+	import { ConfirmByName } from '@ui-kit/core/confirm-by-name';
+	import * as Empty from '@ui-kit/core/empty';
 	import { dropTableIndex } from '../remote/catalog.api';
 
 	interface IndexRow {

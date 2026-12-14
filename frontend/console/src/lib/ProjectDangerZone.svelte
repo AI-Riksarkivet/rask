@@ -5,7 +5,7 @@
 	// the refusal is rendered honestly rather than the affordance being guessed at from an identity the
 	// page does not hold.
 	import { Trash2 } from '@lucide/svelte';
-	import { Button } from '@riksarkivet/ui/button';
+	import { Button } from '@ui-kit/core/button';
 	import { resolve } from '$app/paths';
 	import { goto } from '$app/navigation';
 	import { DECLARED_IN_GIT_REASON } from '#lib/data/DeclaredInGit.svelte';

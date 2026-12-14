@@ -22,7 +22,7 @@
 		User,
 		Warehouse as WarehouseIcon,
 	} from '@lucide/svelte';
-	import { pop } from '@riksarkivet/ui/motion';
+	import { pop } from '@ui-kit/core/motion';
 
 	let { data }: NodeProps<AccessNodeType> = $props();
 

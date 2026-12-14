@@ -4,7 +4,7 @@
 	// governance changes on the project and its warehouses. Anyone else is told where that feed is.
 	import { Activity } from '@lucide/svelte';
 	import { page } from '$app/state';
-	import { Spinner } from '@riksarkivet/ui/spinner';
+	import { Spinner } from '@ui-kit/core/spinner';
 	import ProjectActivity from '#lib/ProjectActivity.svelte';
 	import ProjectCommits from '#lib/ProjectCommits.svelte';
 	import { PROJECT_PAGE_NAMES } from '#lib/catalog-trail.ts';

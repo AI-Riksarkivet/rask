@@ -5,11 +5,11 @@
 	// see and shows nothing they may not; two readers see two different lists. Nothing is kept in the
 	// browser: a table opened here and not written lately is not "recent". Each commit names its author
 	// through the principal names door, as the commit log does.
-	import { formatZoned } from '@riksarkivet/ui/utils';
-	import * as Alert from '@riksarkivet/ui/alert';
-	import * as Empty from '@riksarkivet/ui/empty';
-	import { Spinner } from '@riksarkivet/ui/spinner';
-	import * as Table from '@riksarkivet/ui/table';
+	import { formatZoned } from '@ui-kit/core/utils';
+	import * as Alert from '@ui-kit/core/alert';
+	import * as Empty from '@ui-kit/core/empty';
+	import { Spinner } from '@ui-kit/core/spinner';
+	import * as Table from '@ui-kit/core/table';
 	import { Subject } from '#lib/access/identity/index.ts';
 	import { RECENT_WINDOW } from '#lib/api/commit-feed.ts';
 	import { RECENT_TABLES, recentTables } from './recent.ts';

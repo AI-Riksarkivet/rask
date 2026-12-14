@@ -3,9 +3,9 @@
 	// namespace page and the project page edit the same draft shape against their own doors, so the
 	// fields are written once; the caller owns the draft, the write and what a refusal says.
 	import type { Snippet } from 'svelte';
-	import { Button } from '@riksarkivet/ui/button';
-	import { Checkbox } from '@riksarkivet/ui/checkbox';
-	import { Input } from '@riksarkivet/ui/input';
+	import { Button } from '@ui-kit/core/button';
+	import { Checkbox } from '@ui-kit/core/checkbox';
+	import { Input } from '@ui-kit/core/input';
 	import type { PolicyDraft } from '#lib/policies.ts';
 
 	let {

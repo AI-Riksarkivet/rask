@@ -5,10 +5,10 @@
 	// and asks no door of its own, so it finds exactly what the reader may see. A namespace that holds a
 	// table is found through the table's path too, nested ones included.
 	import { Search } from '@lucide/svelte';
-	import { Input } from '@riksarkivet/ui/input';
-	import * as Alert from '@riksarkivet/ui/alert';
-	import * as Empty from '@riksarkivet/ui/empty';
-	import { Spinner } from '@riksarkivet/ui/spinner';
+	import { Input } from '@ui-kit/core/input';
+	import * as Alert from '@ui-kit/core/alert';
+	import * as Empty from '@ui-kit/core/empty';
+	import { Spinner } from '@ui-kit/core/spinner';
 	import { warehouseOf } from '#lib/api/identifiers.ts';
 	import { catalogPath } from '#lib/catalog-trail.ts';
 	import { fetchTables } from '#lib/data/remote/catalog.api.ts';

@@ -318,11 +318,11 @@ build straight from the root uv workspace via `uv sync --package <name>`, one do
     `/admin/...`, `/settings/...`, `/workbench`); an admin page's guard is a
     client-side `+layout.ts`, which discloses nothing the catalog's per-request check would not refuse. See
     `.claude/skills/rask-frontend`.
-  - The design system is **`@riksarkivet/ui`** (ADR 0223), the Svelte 5 + Bits UI + Tailwind 4 library of the
+  - The design system is **`@ui-kit/core`** (ADR 0223), the Svelte 5 + Bits UI + Tailwind 4 library of the
     `AI-Riksarkivet/ui` repository, a dependency of the console pinned to a full commit sha
     (`"github:AI-Riksarkivet/ui#<sha>"` in `frontend/console/package.json`). No build step: its exports name its
-    `src/`, the console compiles it from source, and the console's `app.css` imports `@riksarkivet/ui/styles.css`,
-    which carries the tokens, the themes and its own `@source`. Its Vite plugin (`riksarkivetUi`) serves the appearance
+    `src/`, the console compiles it from source, and the console's `app.css` imports `@ui-kit/core/styles.css`,
+    which carries the tokens, the themes and its own `@source`. Its Vite plugin (`uiKit`) serves the appearance
     boot script, and the console owns the one copy of its peers (`bits-ui` 2.18.1 with the library's patch). A change
     to a component is made in that repository and reaches the console by moving the pin. See
     `.claude/skills/rask-styling`.
@@ -436,7 +436,7 @@ Key facts that aren't obvious from any single file:
 - **Pytest import mode is `importlib`** (`--import-mode=importlib` in `pyproject.toml`). Test paths are globbed (`testpaths` names `packages/*/tests`, `services/*/tests` and the four root suites), not discovered from the rootdir.
 - **Ruff line length is 160**, not 100. Selected rule families include `ANN` (annotations); tests are exempted via `per-file-ignores`.
 - **oxfmt uses tabs**, single quotes, `printWidth: 100` — defined in `frontend/.oxfmtrc.json`, applied across the console. Prettier is gone.
-- **The JS workspace runs plain bun scripts** (`frontend/package.json`): `build` builds the console (which compiles `@riksarkivet/ui` from source), and `check`/`lint`/`fmt`/`fmt:check`/`test` run each member's own script through `bun run --filter '*'`. The one member is the console (ADR 0223); code with one consumer lives in that consumer (ADR 0201). Only `knip` stays root-level, because it analyses the whole JS graph at once.
+- **The JS workspace runs plain bun scripts** (`frontend/package.json`): `build` builds the console (which compiles `@ui-kit/core` from source), and `check`/`lint`/`fmt`/`fmt:check`/`test` run each member's own script through `bun run --filter '*'`. The one member is the console (ADR 0223); code with one consumer lives in that consumer (ADR 0201). Only `knip` stays root-level, because it analyses the whole JS graph at once.
 - **The console is a client-rendered single-page app, Svelte 5 strict.** Every `.svelte` change is validated with the Svelte 5 skills + the `svelte` MCP autofixer. Its CSP is strict (no `unsafe-eval`): a dependency that builds code at runtime breaks under it, which is why `frontend/patches/` carries an apache-arrow patch.
 - **`ty` is configured with `error-on-warning = true`** — typecheck warnings fail CI.
 - **Comments carry rationale and provenance, never HISTORY** (owner ruling 2026-08-30). Three kinds of
@@ -510,7 +510,7 @@ Single-context: root `CONTEXT.md` plus `docs/adr/`. See `docs/agents/domain.md`.
 | The cluster route, an endpoint's public prefix, a 404/401/403 through `/api/*`, ports | `rask-services-fleet` |
 | A catalog endpoint, the spec's error codes, the hierarchy guards, trash/protection, maintenance | `rask-lance-catalog` |
 | The console: a route, sign-in, data fetching, the CSP, the frontend gates and e2e | `rask-frontend` |
-| `@riksarkivet/ui` in the console, tokens, `class=`, an unstyled page, the appearance | `rask-styling` |
+| `@ui-kit/core` in the console, tokens, `class=`, an unstyled page, the appearance | `rask-styling` |
 | Whether a feature's outcome can reach a PERSON — emitting a run/control event a notifier targets by, someone who should have been told and was not, a new `ControlAction` | `rask-notifications` |
 | Reaching for Dapr, or for a queue, schedule, lock, config or secret seam: the lakehouse runs no Dapr, and where each such need is met | `rask-dapr` |
 | An authorization model, tuples, `.fga` files | `openfga` |

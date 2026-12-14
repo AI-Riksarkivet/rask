@@ -7,12 +7,12 @@
 	// Split out of TableDetail.svelte (#98). Mounted under the parent's `{#key table}`, so the
 	// instance never survives a navigation — an armed confirm dies with it. No `onchanged` prop:
 	// every success here leaves the page (the id no longer names this table).
-	import * as Alert from '@riksarkivet/ui/alert';
-	import { Button } from '@riksarkivet/ui/button';
-	import { ConfirmByName } from '@riksarkivet/ui/confirm-by-name';
-	import * as Field from '@riksarkivet/ui/field';
-	import { Input } from '@riksarkivet/ui/input';
-	import { Switch } from '@riksarkivet/ui/switch';
+	import * as Alert from '@ui-kit/core/alert';
+	import { Button } from '@ui-kit/core/button';
+	import { ConfirmByName } from '@ui-kit/core/confirm-by-name';
+	import * as Field from '@ui-kit/core/field';
+	import { Input } from '@ui-kit/core/input';
+	import { Switch } from '@ui-kit/core/switch';
 	import { leafSegment, namespacePrefix, warehouseOf } from '#lib/api/identifiers.ts';
 	import { projectHref, tableHref, warehouseHref, type Scope } from '#lib/scope.ts';
 	import { Trash2 } from '@lucide/svelte';

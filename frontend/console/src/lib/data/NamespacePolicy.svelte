@@ -8,12 +8,12 @@
 	// (401/403) and 'unavailable' (a 404, a 5xx, offline or contract drift), which is never an
 	// affirmative empty state that would invite an overwriting write.
 	import { Trash2 } from '@lucide/svelte';
-	import { Button } from '@riksarkivet/ui/button';
-	import { GatedAction } from '@riksarkivet/ui/gated-action';
-	import * as Alert from '@riksarkivet/ui/alert';
-	import { Badge } from '@riksarkivet/ui/badge';
-	import * as Empty from '@riksarkivet/ui/empty';
-	import { Spinner } from '@riksarkivet/ui/spinner';
+	import { Button } from '@ui-kit/core/button';
+	import { GatedAction } from '@ui-kit/core/gated-action';
+	import * as Alert from '@ui-kit/core/alert';
+	import { Badge } from '@ui-kit/core/badge';
+	import * as Empty from '@ui-kit/core/empty';
+	import { Spinner } from '@ui-kit/core/spinner';
 	import type { PolicyDraft } from '#lib/policies.ts';
 	import { policyRequestFrom } from './namespace';
 	import {

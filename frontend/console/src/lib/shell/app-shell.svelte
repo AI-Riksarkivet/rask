@@ -1,14 +1,14 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
-	import * as Sidebar from '@riksarkivet/ui/sidebar';
-	import { Separator } from '@riksarkivet/ui/separator';
+	import * as Sidebar from '@ui-kit/core/sidebar';
+	import { Separator } from '@ui-kit/core/separator';
 	import AppSidebar from './app-sidebar.svelte';
 	import NavbarUser from './navbar-user.svelte';
 	import ActivityCenter from './activity-center.svelte';
-	import * as DropdownMenu from '@riksarkivet/ui/dropdown-menu';
-	import { IsMobile, SHELL_COLLAPSE_BREAKPOINT } from '@riksarkivet/ui/sidebar';
-	import * as Breadcrumb from '@riksarkivet/ui/breadcrumb';
-	import { enter } from '@riksarkivet/ui/motion';
+	import * as DropdownMenu from '@ui-kit/core/dropdown-menu';
+	import { IsMobile, SHELL_COLLAPSE_BREAKPOINT } from '@ui-kit/core/sidebar';
+	import * as Breadcrumb from '@ui-kit/core/breadcrumb';
+	import { enter } from '@ui-kit/core/motion';
 	import type { ActivityFeed, NavUser, PageNav } from './nav-config.ts';
 	import { pathCrumbs, type ShellCrumb } from './breadcrumb.ts';
 

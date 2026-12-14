@@ -3,8 +3,8 @@
 	// with sorting and a real page size, which are this view's own state. It renders the rows it is
 	// handed (already filtered) and reports a row's selection up; the log owns which commit is selected.
 	import { ChevronDown, ChevronRight } from '@lucide/svelte';
-	import { Badge } from '@riksarkivet/ui/badge';
-	import { Button } from '@riksarkivet/ui/button';
+	import { Badge } from '@ui-kit/core/badge';
+	import { Button } from '@ui-kit/core/button';
 	import {
 		createSvelteTable,
 		DataTable,
@@ -17,10 +17,10 @@
 		type ColumnDef,
 		type PaginationState,
 		type SortingState,
-	} from '@riksarkivet/ui/data-table';
+	} from '@ui-kit/core/data-table';
 	import { Subject } from '#lib/access/identity/index.ts';
-	import type { BadgeVariant } from '@riksarkivet/ui/badge';
-	import { formatZoned } from '@riksarkivet/ui/utils';
+	import type { BadgeVariant } from '@ui-kit/core/badge';
+	import { formatZoned } from '@ui-kit/core/utils';
 	import { opTone, type LogRow } from './history';
 
 	let {

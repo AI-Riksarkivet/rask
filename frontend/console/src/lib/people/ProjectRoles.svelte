@@ -6,14 +6,14 @@
 	// `can_manage_assignees` and `can_delete` are that same security admin's). Each write control renders
 	// only where the reader's own verdict allows it, and a role git declares offers none.
 	import { ChevronRight, Trash2 } from '@lucide/svelte';
-	import { AlertDialog } from '@riksarkivet/ui/alert-dialog';
-	import { Button, buttonVariants } from '@riksarkivet/ui/button';
-	import * as Collapsible from '@riksarkivet/ui/collapsible';
-	import * as Field from '@riksarkivet/ui/field';
-	import { Input } from '@riksarkivet/ui/input';
-	import * as Alert from '@riksarkivet/ui/alert';
-	import * as Empty from '@riksarkivet/ui/empty';
-	import { Spinner } from '@riksarkivet/ui/spinner';
+	import { AlertDialog } from '@ui-kit/core/alert-dialog';
+	import { Button, buttonVariants } from '@ui-kit/core/button';
+	import * as Collapsible from '@ui-kit/core/collapsible';
+	import * as Field from '@ui-kit/core/field';
+	import { Input } from '@ui-kit/core/input';
+	import * as Alert from '@ui-kit/core/alert';
+	import * as Empty from '@ui-kit/core/empty';
+	import { Spinner } from '@ui-kit/core/spinner';
 	import { refusalReason } from '#lib/access/levels.ts';
 	import DeclaredInGit, { DECLARED_GRANT_REASON } from '#lib/data/DeclaredInGit.svelte';
 	import { gateOf, judge } from '#lib/remote/my-permissions.svelte.ts';

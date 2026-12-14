@@ -7,11 +7,11 @@
 	// Split out of TableDetail.svelte (#98). Mounted under the parent's `{#key table}`, so the
 	// instance never survives a navigation — a predicate (or an armed delete confirm) typed on
 	// table A cannot fire against B.
-	import * as Alert from '@riksarkivet/ui/alert';
-	import { Button } from '@riksarkivet/ui/button';
-	import { ConfirmByName } from '@riksarkivet/ui/confirm-by-name';
-	import * as Field from '@riksarkivet/ui/field';
-	import { Input } from '@riksarkivet/ui/input';
+	import * as Alert from '@ui-kit/core/alert';
+	import { Button } from '@ui-kit/core/button';
+	import { ConfirmByName } from '@ui-kit/core/confirm-by-name';
+	import * as Field from '@ui-kit/core/field';
+	import { Input } from '@ui-kit/core/input';
 	import { DELIMITER } from '#lib/api/identifiers.ts';
 	import { deleteRows, updateRows } from '../remote/catalog.api';
 

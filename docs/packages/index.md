@@ -1,7 +1,7 @@
 # Packages
 
 Reusable libraries with **no entrypoints**: building blocks the runnable components import, in the root `packages/`.
-The console's design system, `@riksarkivet/ui`, is a dependency from the `AI-Riksarkivet/ui` repository, pinned to a
+The console's design system, `@ui-kit/core`, is a dependency from the `AI-Riksarkivet/ui` repository, pinned to a
 commit.
 
 | Package | Language | Imported by | Docs |

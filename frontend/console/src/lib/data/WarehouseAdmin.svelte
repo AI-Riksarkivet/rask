@@ -19,10 +19,10 @@
 		type PaginationState,
 		type SortingState,
 		sortableHeader,
-	} from '@riksarkivet/ui/data-table';
+	} from '@ui-kit/core/data-table';
 	import { Warehouse as WarehouseIcon } from '@lucide/svelte';
-	import * as Alert from '@riksarkivet/ui/alert';
-	import { Badge } from '@riksarkivet/ui/badge';
+	import * as Alert from '@ui-kit/core/alert';
+	import { Badge } from '@ui-kit/core/badge';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import type { Warehouse } from './catalog';
@@ -32,7 +32,7 @@
 	import RowDrawer from './RowDrawer.svelte';
 	import WarehouseDeleteDialog from './WarehouseDeleteDialog.svelte';
 	import WarehouseProvision from './WarehouseProvision.svelte';
-	import { Button } from '@riksarkivet/ui/button';
+	import { Button } from '@ui-kit/core/button';
 	import { controlTick, liveRead } from '#lib/live/tick.svelte.ts';
 
 	type Row = Warehouse;

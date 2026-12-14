@@ -13,11 +13,11 @@
 	// editor, draft and armed confirm belongs to one table and resets by construction.
 	import { GrantsPanel } from '#lib/access/grants-panel/index.ts';
 	import { Database, RefreshCw, ShieldAlert } from '@lucide/svelte';
-	import * as Alert from '@riksarkivet/ui/alert';
-	import { Badge } from '@riksarkivet/ui/badge';
-	import * as Empty from '@riksarkivet/ui/empty';
-	import { Spinner } from '@riksarkivet/ui/spinner';
-	import { formatBytes } from '@riksarkivet/ui/utils';
+	import * as Alert from '@ui-kit/core/alert';
+	import { Badge } from '@ui-kit/core/badge';
+	import * as Empty from '@ui-kit/core/empty';
+	import { Spinner } from '@ui-kit/core/spinner';
+	import { formatBytes } from '@ui-kit/core/utils';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import type { Policy } from '#lib/policies.ts';

@@ -2,9 +2,9 @@
 	// Filter the RENDERED graph — no refetch. Every count is computed from the unfiltered graph, so a
 	// facet that is currently off still shows what turning it on would bring back; counts that shrink
 	// to match the filter can never be used to undo it.
-	import { Button } from '@riksarkivet/ui/button';
-	import { Checkbox } from '@riksarkivet/ui/checkbox';
-	import * as Empty from '@riksarkivet/ui/empty';
+	import { Button } from '@ui-kit/core/button';
+	import { Checkbox } from '@ui-kit/core/checkbox';
+	import * as Empty from '@ui-kit/core/empty';
 	import { Filter, RotateCcw } from '@lucide/svelte';
 
 	type Props = {

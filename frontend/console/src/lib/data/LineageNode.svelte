@@ -5,7 +5,7 @@
 	// them from its right.
 	import { Handle, Position, type NodeProps } from '@xyflow/svelte';
 	import { Database } from '@lucide/svelte';
-	import { cn } from '@riksarkivet/ui/utils';
+	import { cn } from '@ui-kit/core/utils';
 	import { DELIMITER } from '#lib/api/identifiers.ts';
 	import { catalogPath } from '#lib/catalog-trail.ts';
 	import type { LineageNodeType } from './lineage.ts';

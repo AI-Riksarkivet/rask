@@ -11,8 +11,8 @@
 	// hover emphasis, the lit-hop badge and the legend that names the encodings. It owns the pointer
 	// state; what the graph holds and which node is selected are the view's.
 	import { type Edge, MarkerType } from '@xyflow/svelte';
-	import { Badge } from '@riksarkivet/ui/badge';
-	import * as Empty from '@riksarkivet/ui/empty';
+	import { Badge } from '@ui-kit/core/badge';
+	import * as Empty from '@ui-kit/core/empty';
 	import { GraphCanvas } from '#lib/flow/index.ts';
 	import { type BuiltGraph, layout } from './graph';
 

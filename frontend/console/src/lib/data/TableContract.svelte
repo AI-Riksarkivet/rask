@@ -5,12 +5,12 @@
 	 * catalog's `contract/set` route, and the catalog holds every commit to the table to it. A refused
 	 * or failed read is said in one line, so the rest of the page stands.
 	 */
-	import * as Alert from '@riksarkivet/ui/alert';
-	import { Badge } from '@riksarkivet/ui/badge';
-	import * as Empty from '@riksarkivet/ui/empty';
-	import { Spinner } from '@riksarkivet/ui/spinner';
-	import * as Table from '@riksarkivet/ui/table';
-	import { formatZoned } from '@riksarkivet/ui/utils';
+	import * as Alert from '@ui-kit/core/alert';
+	import { Badge } from '@ui-kit/core/badge';
+	import * as Empty from '@ui-kit/core/empty';
+	import { Spinner } from '@ui-kit/core/spinner';
+	import * as Table from '@ui-kit/core/table';
+	import { formatZoned } from '@ui-kit/core/utils';
 	import { Subject } from '#lib/access/identity/index.ts';
 	import { contractColumns } from './contract.ts';
 	import { fetchTableContract } from './remote/catalog.api.ts';

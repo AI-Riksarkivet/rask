@@ -1,8 +1,8 @@
 <script lang="ts">
-	import { Avatar, AvatarFallback } from '@riksarkivet/ui/avatar';
-	import * as DropdownMenu from '@riksarkivet/ui/dropdown-menu';
-	import { Button } from '@riksarkivet/ui/button';
-	import { appearance } from '@riksarkivet/ui/appearance';
+	import { Avatar, AvatarFallback } from '@ui-kit/core/avatar';
+	import * as DropdownMenu from '@ui-kit/core/dropdown-menu';
+	import { Button } from '@ui-kit/core/button';
+	import { appearance } from '@ui-kit/core/appearance';
 	import { Sun, Moon, LogIn, LogOut } from '@lucide/svelte';
 	import type { NavUser } from './nav-config.ts';
 

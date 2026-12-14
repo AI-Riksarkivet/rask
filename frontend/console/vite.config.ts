@@ -2,7 +2,7 @@ import adapter from '@sveltejs/adapter-static';
 import { sveltekit } from '@sveltejs/kit/vite';
 import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import tailwindcss from '@tailwindcss/vite';
-import { riksarkivetUi } from '@riksarkivet/ui/vite';
+import { uiKit } from '@ui-kit/core/vite';
 import { readFileSync } from 'node:fs';
 import type { ServerResponse } from 'node:http';
 import { fileURLToPath } from 'node:url';
@@ -87,7 +87,7 @@ export default defineConfig({
 		consoleConfig(),
 		// The appearance boot script (`/appearance-boot.js`, which `app.html` loads before the app) with
 		// the console's options baked in, so a first visit paints in the default theme and mode.
-		riksarkivetUi(APPEARANCE),
+		uiKit(APPEARANCE),
 		tailwindcss(),
 		sveltekit({
 			preprocess: vitePreprocess(),

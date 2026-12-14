@@ -17,12 +17,12 @@
 	// Moved here from the console unchanged in behaviour (2026-08-03 ruling): a project is the
 	// TOP of the hierarchy, so the surface that MINTS one belongs beside the estate's project list in
 	// the main menu, not inside one project's catalog.
-	import { Button } from '@riksarkivet/ui/button';
-	import { Dialog } from '@riksarkivet/ui/dialog';
-	import { Input } from '@riksarkivet/ui/input';
-	import * as Alert from '@riksarkivet/ui/alert';
-	import * as Field from '@riksarkivet/ui/field';
-	import { toast } from '@riksarkivet/ui/toast';
+	import { Button } from '@ui-kit/core/button';
+	import { Dialog } from '@ui-kit/core/dialog';
+	import { Input } from '@ui-kit/core/input';
+	import * as Alert from '@ui-kit/core/alert';
+	import * as Field from '@ui-kit/core/field';
+	import { toast } from '@ui-kit/core/toast';
 	import { createWarehouse } from '#lib/data/remote/warehouses.api.ts';
 	import { createProject } from '#lib/remote/warehouses.api.ts';
 	// The grant goes through the SAME remote command the FGA workbench writes with — one write door,

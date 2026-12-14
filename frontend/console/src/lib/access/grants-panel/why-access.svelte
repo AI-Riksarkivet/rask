@@ -3,15 +3,15 @@
 	// action the reader picks (`access/check` on the object), and the graph around the object that holds
 	// the path, read one hop at a time. The check clears the same bar as the object's grant listing, so
 	// it is offered only where that listing was answered.
-	import { Button } from '@riksarkivet/ui/button';
-	import { Select } from '@riksarkivet/ui/select';
+	import { Button } from '@ui-kit/core/button';
+	import { Select } from '@ui-kit/core/select';
 	import AccessGraph from '#lib/data/AccessGraph.svelte';
 	import { checkAccess } from '#lib/data/remote/access-objects.api.ts';
 	import PrincipalField from '#lib/people/PrincipalField.svelte';
 	import Subject from '../identity/subject.svelte';
 	import { refusalReason, type Level } from '../levels.ts';
-	import * as Alert from '@riksarkivet/ui/alert';
-	import { Spinner } from '@riksarkivet/ui/spinner';
+	import * as Alert from '@ui-kit/core/alert';
+	import { Spinner } from '@ui-kit/core/spinner';
 
 	let {
 		levels,

@@ -4,11 +4,11 @@
 	// role git does not declare, a remove per assignee and an add of a principal or another role of the
 	// project. Read when it is shown, one role at a time.
 	import { Trash2 } from '@lucide/svelte';
-	import { Button } from '@riksarkivet/ui/button';
-	import { Select } from '@riksarkivet/ui/select';
-	import * as Alert from '@riksarkivet/ui/alert';
-	import * as Empty from '@riksarkivet/ui/empty';
-	import { Spinner } from '@riksarkivet/ui/spinner';
+	import { Button } from '@ui-kit/core/button';
+	import { Select } from '@ui-kit/core/select';
+	import * as Alert from '@ui-kit/core/alert';
+	import * as Empty from '@ui-kit/core/empty';
+	import { Spinner } from '@ui-kit/core/spinner';
 	import { Subject } from '#lib/access/identity/index.ts';
 	import { refusalReason } from '#lib/access/levels.ts';
 	import { principalKey } from '#lib/access/principal.ts';

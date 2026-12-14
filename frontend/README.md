@@ -5,7 +5,7 @@ signs in to the platform's issuer (Dex in development) with OpenID Connect autho
 its own public client `rask-console`, keeps the tokens in memory, and calls the lakehouse's doors with its
 bearer, same-origin, through the platform's Gateway. The built files are served by `console/serve.ts`.
 The top bar's bell lists the reader's own writes and their outcomes, kept in the browser for the tab.
-Its design system is `@riksarkivet/ui` (`AI-Riksarkivet/ui`, pinned to a commit in `console/package.json` and
+Its design system is `@ui-kit/core` (`AI-Riksarkivet/ui`, pinned to a commit in `console/package.json` and
 compiled from source); its `README.md` and `DESIGN.md` are the reference for the components and the look.
 
 ```
@@ -78,7 +78,7 @@ name with `RASK_EDGE_URL` (default `http://localhost:8080`).
 | Script            | What it runs                                                                  |
 | ----------------- | ----------------------------------------------------------------------------- |
 | `dev`             | the console's `vite dev` on :5173, `/api` → `RASK_EDGE_URL` (default `http://localhost:8080`), `/config.json` from `console/dev/config.json` |
-| `build`           | the console (adapter-static → `console/build`), compiling `@riksarkivet/ui` from source |
+| `build`           | the console (adapter-static → `console/build`), compiling `@ui-kit/core` from source |
 | `check`           | the console's three svelte-check configs                                       |
 | `lint` / `fmt` / `fmt:check` | oxlint / rsvelte-fmt in the console                                |
 | `test`            | the console's vitest suites                                                    |

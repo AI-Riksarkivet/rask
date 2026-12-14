@@ -7,11 +7,11 @@
 	// left out by the catalog and said in one line.
 	import { page } from '$app/state';
 	import { scopeOf, tableHref } from '#lib/scope.ts';
-	import { formatZoned } from '@riksarkivet/ui/utils';
-	import * as Alert from '@riksarkivet/ui/alert';
-	import { CopyButton } from '@riksarkivet/ui/copy-button';
-	import * as Empty from '@riksarkivet/ui/empty';
-	import { Spinner } from '@riksarkivet/ui/spinner';
+	import { formatZoned } from '@ui-kit/core/utils';
+	import * as Alert from '@ui-kit/core/alert';
+	import { CopyButton } from '@ui-kit/core/copy-button';
+	import * as Empty from '@ui-kit/core/empty';
+	import { Spinner } from '@ui-kit/core/spinner';
 	import { Subject } from '#lib/access/identity/index.ts';
 	import { catalogPath } from '#lib/catalog-trail.ts';
 	import { noRecordedCommit, versionSearch } from './provenance.ts';

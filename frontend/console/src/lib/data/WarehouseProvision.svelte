@@ -1,9 +1,9 @@
 <script lang="ts">
 	// A project's Provision form: a warehouse under the project open, its bucket defaulting to its id. Project-admin gated by the catalog (can_create_warehouse); the outcome goes up to the page's
 	// banner, and one write at a time runs on the page, so it shares the lifecycle actions' busy flag.
-	import { Button } from '@riksarkivet/ui/button';
-	import { Input } from '@riksarkivet/ui/input';
-	import * as Field from '@riksarkivet/ui/field';
+	import { Button } from '@ui-kit/core/button';
+	import { Input } from '@ui-kit/core/input';
+	import * as Field from '@ui-kit/core/field';
 	import { missingFieldsHint } from '#lib/form-hint.ts';
 	import type { Warehouse } from './catalog';
 	import { createWarehouse } from './remote/warehouses.api';

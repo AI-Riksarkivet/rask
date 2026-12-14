@@ -9,13 +9,13 @@
 	 * describe 400, and the block draws nothing.
 	 */
 	import { X } from '@lucide/svelte';
-	import * as Alert from '@riksarkivet/ui/alert';
-	import { Badge } from '@riksarkivet/ui/badge';
-	import * as Empty from '@riksarkivet/ui/empty';
-	import * as Field from '@riksarkivet/ui/field';
-	import { Button } from '@riksarkivet/ui/button';
-	import { Input } from '@riksarkivet/ui/input';
-	import { Select } from '@riksarkivet/ui/select';
+	import * as Alert from '@ui-kit/core/alert';
+	import { Badge } from '@ui-kit/core/badge';
+	import * as Empty from '@ui-kit/core/empty';
+	import * as Field from '@ui-kit/core/field';
+	import { Button } from '@ui-kit/core/button';
+	import { Input } from '@ui-kit/core/input';
+	import { Select } from '@ui-kit/core/select';
 	import { warehouseOf } from '#lib/api/identifiers.ts';
 	import { definitionsFor, labelChip, type LabelDefinition, type LabelScope } from './labels.ts';
 	import { fetchObjectLabels, removeObjectLabel, setObjectLabel } from './remote/labels.api.ts';

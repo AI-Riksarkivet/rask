@@ -1,13 +1,13 @@
 <script lang="ts">
-	// Jump to a table: a command palette (`@riksarkivet/ui/command`) opened from the top bar's button or
+	// Jump to a table: a command palette (`@ui-kit/core/command`) opened from the top bar's button or
 	// with ⌘K / Ctrl+K anywhere, which searches the catalog's table search door
 	// (`GET /management/v1/tables?q=`, the tables the reader may see whose name holds the text) once typing
 	// settles, and goes to the table picked. Each row is a link to the table's page under the open
 	// project; the page moves to the project that holds it when that is another (`ScopeCheck`).
 	import { Search } from '@lucide/svelte';
 	import { onDestroy } from 'svelte';
-	import { Button } from '@riksarkivet/ui/button';
-	import * as Command from '@riksarkivet/ui/command';
+	import { Button } from '@ui-kit/core/button';
+	import * as Command from '@ui-kit/core/command';
 	import { catalogPath } from '#lib/catalog-trail.ts';
 	import { searchTables } from '#lib/data/remote/catalog.api.ts';
 	import { tableHref, type Scope } from '#lib/scope.ts';

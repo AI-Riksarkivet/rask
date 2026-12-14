@@ -10,11 +10,11 @@
 	// The estate's own warehouse has no registry record: its record read is a 404 while the root
 	// listing names it, and the page says what it is rather than that it is missing.
 	import { Warehouse as WarehouseIcon } from '@lucide/svelte';
-	import * as Alert from '@riksarkivet/ui/alert';
-	import { Badge } from '@riksarkivet/ui/badge';
-	import * as Empty from '@riksarkivet/ui/empty';
-	import { Spinner } from '@riksarkivet/ui/spinner';
-	import * as Table from '@riksarkivet/ui/table';
+	import * as Alert from '@ui-kit/core/alert';
+	import { Badge } from '@ui-kit/core/badge';
+	import * as Empty from '@ui-kit/core/empty';
+	import { Spinner } from '@ui-kit/core/spinner';
+	import * as Table from '@ui-kit/core/table';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import type { Warehouse } from '#lib/data/catalog.ts';

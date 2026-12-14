@@ -5,7 +5,7 @@
 	// wrote. A broken edge stands for a path through at least one table the reader
 	// may not see, and says only that.
 	import { BaseEdge, EdgeLabel, getBezierPath, type EdgeProps } from '@xyflow/svelte';
-	import { formatZoned } from '@riksarkivet/ui/utils';
+	import { formatZoned } from '@ui-kit/core/utils';
 	import type { LineageEdgeType } from './lineage.ts';
 
 	let {

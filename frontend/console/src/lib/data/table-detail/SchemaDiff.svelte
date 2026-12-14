@@ -2,10 +2,10 @@
 	// The table's schema at two versions of main, side by side as a diff: each column added, removed, or changed in
 	// type or nullability. Each side is the spec's `describe` at that version, read once per (table, version) and
 	// kept by the read layer. The versions offered are the ones the commit log has read.
-	import * as Alert from '@riksarkivet/ui/alert';
-	import * as DiffTable from '@riksarkivet/ui/diff-table';
-	import { Select } from '@riksarkivet/ui/select';
-	import { Spinner } from '@riksarkivet/ui/spinner';
+	import * as Alert from '@ui-kit/core/alert';
+	import * as DiffTable from '@ui-kit/core/diff-table';
+	import { Select } from '@ui-kit/core/select';
+	import { Spinner } from '@ui-kit/core/spinner';
 	import { fetchSchemaAt } from '../remote/table-health.api';
 	import { schemaDiff } from './schema-diff';
 

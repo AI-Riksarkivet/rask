@@ -5,13 +5,13 @@
 	 * the only act offered: ending a record or releasing its bytes is maintenance's, past the deadline.
 	 */
 	import { Undo2 } from '@lucide/svelte';
-	import * as Alert from '@riksarkivet/ui/alert';
-	import { Badge } from '@riksarkivet/ui/badge';
-	import * as Empty from '@riksarkivet/ui/empty';
-	import { Spinner } from '@riksarkivet/ui/spinner';
-	import { Button } from '@riksarkivet/ui/button';
-	import * as Table from '@riksarkivet/ui/table';
-	import { formatZoned } from '@riksarkivet/ui/utils';
+	import * as Alert from '@ui-kit/core/alert';
+	import { Badge } from '@ui-kit/core/badge';
+	import * as Empty from '@ui-kit/core/empty';
+	import { Spinner } from '@ui-kit/core/spinner';
+	import { Button } from '@ui-kit/core/button';
+	import * as Table from '@ui-kit/core/table';
+	import { formatZoned } from '@ui-kit/core/utils';
 	import { catalogPath } from '#lib/catalog-trail.ts';
 	import { undropTable, type TrashEntry } from './remote/catalog.api.ts';
 	import { undropNamespace } from './remote/namespace.api.ts';

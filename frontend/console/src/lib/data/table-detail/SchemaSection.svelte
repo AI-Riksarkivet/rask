@@ -1,8 +1,8 @@
 <script lang="ts">
 	// The table's schema, read: each column, its type and whether it may hold nulls. Changing a column is a write
 	// behind the table's Settings menu (`SchemaEditor`), so this page reads first.
-	import * as Empty from '@riksarkivet/ui/empty';
-	import * as Table from '@riksarkivet/ui/table';
+	import * as Empty from '@ui-kit/core/empty';
+	import * as Table from '@ui-kit/core/table';
 	import { typeName, type SchemaField } from './type-name';
 
 	let { fields }: { fields: SchemaField[] } = $props();

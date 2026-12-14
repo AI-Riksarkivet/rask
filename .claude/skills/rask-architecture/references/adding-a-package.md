@@ -15,7 +15,7 @@ The tree is language-first:
 - **Runnable Python** (an HTTP service, or a worker that pulls from the bus) →
   `services/<name>`. A model runtime or a compute workload does **not** go here: the lakehouse runs no engine
   (ADR 0155), and a workload is a client in its own repository.
-- **A reusable TS/Svelte component** → the design system, `@riksarkivet/ui`, in the `AI-Riksarkivet/ui` repository; it
+- **A reusable TS/Svelte component** → the design system, `@ui-kit/core`, in the `AI-Riksarkivet/ui` repository; it
   reaches the console when `frontend/console/package.json` pins the commit that carries it. TS/Svelte code with one
   consumer lives in the console (`frontend/console/src/lib`). A new JS workspace member is named in
   `frontend/package.json`'s `workspaces`.

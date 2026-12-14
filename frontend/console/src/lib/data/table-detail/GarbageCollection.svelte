@@ -4,12 +4,12 @@
 	// (can_drop) at the catalog. Its bounds, preview and armed confirm are its own; the parent mounts it
 	// under the detail page's `{#key table}`, so none of them survives a navigation.
 	import { Trash2 } from '@lucide/svelte';
-	import * as Alert from '@riksarkivet/ui/alert';
-	import { Button } from '@riksarkivet/ui/button';
-	import { ConfirmByName } from '@riksarkivet/ui/confirm-by-name';
-	import * as Field from '@riksarkivet/ui/field';
-	import { Input } from '@riksarkivet/ui/input';
-	import { formatBytes } from '@riksarkivet/ui/utils';
+	import * as Alert from '@ui-kit/core/alert';
+	import { Button } from '@ui-kit/core/button';
+	import { ConfirmByName } from '@ui-kit/core/confirm-by-name';
+	import * as Field from '@ui-kit/core/field';
+	import { Input } from '@ui-kit/core/input';
+	import { formatBytes } from '@ui-kit/core/utils';
 	import { DELIMITER } from '#lib/api/identifiers.ts';
 	import { type GcPreview } from '../catalog';
 	import { previewMaintenance, runMaintenance } from '../remote/catalog.api';

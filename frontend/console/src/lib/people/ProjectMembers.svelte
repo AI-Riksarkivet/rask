@@ -5,12 +5,12 @@
 	// remove. Each write control renders only where the reader's own verdict allows it, read once for the
 	// page from the batch self-view; a rung git declares offers none.
 	import { Trash2 } from '@lucide/svelte';
-	import { Button } from '@riksarkivet/ui/button';
-	import { Select } from '@riksarkivet/ui/select';
-	import * as Table from '@riksarkivet/ui/table';
-	import * as Alert from '@riksarkivet/ui/alert';
-	import * as Empty from '@riksarkivet/ui/empty';
-	import { Spinner } from '@riksarkivet/ui/spinner';
+	import { Button } from '@ui-kit/core/button';
+	import { Select } from '@ui-kit/core/select';
+	import * as Table from '@ui-kit/core/table';
+	import * as Alert from '@ui-kit/core/alert';
+	import * as Empty from '@ui-kit/core/empty';
+	import { Spinner } from '@ui-kit/core/spinner';
 	import { Subject } from '#lib/access/identity/index.ts';
 	import { refusalReason } from '#lib/access/levels.ts';
 	import { principalKey } from '#lib/access/principal.ts';

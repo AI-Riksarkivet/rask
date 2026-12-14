@@ -11,8 +11,8 @@
 	//    `SOON_DAYS` from its deadline (at most `TRASH_WAREHOUSES` warehouses, the rest said as unread);
 	//  - refused events: the events the bus refused, an estate admin's to read.
 	import { CircleCheck, TriangleAlert } from '@lucide/svelte';
-	import { Badge } from '@riksarkivet/ui/badge';
-	import { Spinner } from '@riksarkivet/ui/spinner';
+	import { Badge } from '@ui-kit/core/badge';
+	import { Spinner } from '@ui-kit/core/spinner';
 	import type { ApiResult } from '#lib/api/client.ts';
 	import { RECENT_WINDOW } from '#lib/api/commit-feed.ts';
 	import { failedInWords } from '#lib/projects.ts';

@@ -4,19 +4,19 @@
 	// or a person, role or object they name — drawn with its first hop, and each node the reader opens
 	// adds its own: the store is never read whole.
 	import { parentNamespaceOrNull } from '#lib/api/identifiers.ts';
-	import * as Alert from '@riksarkivet/ui/alert';
-	import { Badge } from '@riksarkivet/ui/badge';
-	import { Button, buttonVariants } from '@riksarkivet/ui/button';
-	import * as Collapsible from '@riksarkivet/ui/collapsible';
-	import * as Popover from '@riksarkivet/ui/popover';
-	import { cn } from '@riksarkivet/ui/utils';
+	import * as Alert from '@ui-kit/core/alert';
+	import { Badge } from '@ui-kit/core/badge';
+	import { Button, buttonVariants } from '@ui-kit/core/button';
+	import * as Collapsible from '@ui-kit/core/collapsible';
+	import * as Popover from '@ui-kit/core/popover';
+	import { cn } from '@ui-kit/core/utils';
 	import { afterNavigate, goto } from '$app/navigation';
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
 	import { Filter, RotateCcw, ShieldAlert } from '@lucide/svelte';
 	import { namedObject, parseModelTypes } from '../access';
 	import { accessMe, fetchAccessModel, fetchHop, fetchObjectTuples } from '../remote/access.api';
-	import { Input } from '@riksarkivet/ui/input';
+	import { Input } from '@ui-kit/core/input';
 	import { fetchTables } from '#lib/data/remote/catalog.api.ts';
 	import { controlTick, liveRead } from '#lib/live/tick.svelte.ts';
 	import AccessCanvas from './AccessCanvas.svelte';

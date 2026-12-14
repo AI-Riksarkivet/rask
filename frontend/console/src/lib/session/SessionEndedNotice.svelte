@@ -3,9 +3,9 @@
 	// was typed is still there, and signing in again is the person's choice. `floating` sets it above the page; in a
 	// modal it sits in the modal's own flow, first, where the modal's keyboard trap still reaches it. Only one copy is
 	// `announced`: the modal's is a named group, reached by the keyboard but not said a second time.
-	import * as Alert from '@riksarkivet/ui/alert';
-	import { Button } from '@riksarkivet/ui/button';
-	import { cn } from '@riksarkivet/ui/utils';
+	import * as Alert from '@ui-kit/core/alert';
+	import { Button } from '@ui-kit/core/button';
+	import { cn } from '@ui-kit/core/utils';
 
 	let {
 		onsignin,

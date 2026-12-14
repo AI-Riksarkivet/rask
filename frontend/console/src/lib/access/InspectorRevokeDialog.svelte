@@ -2,9 +2,9 @@
 	// The inspector's revoke confirm, with the blast radius measured BEFORE the write. "Are you sure?" is
 	// not an answer to "how many": a tuple high in the hierarchy can cut access for every principal below
 	// it, and the only honest confirm names that number first.
-	import { AlertDialog } from '@riksarkivet/ui/alert-dialog';
+	import { AlertDialog } from '@ui-kit/core/alert-dialog';
 	import { TriangleAlert } from '@lucide/svelte';
-	import * as Alert from '@riksarkivet/ui/alert';
+	import * as Alert from '@ui-kit/core/alert';
 	import type { Tuple } from '../access';
 	import { deleteTuple, listUsers } from '../remote/access.api';
 

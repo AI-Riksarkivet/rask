@@ -6,7 +6,7 @@
 	// The key is what every door takes back, so it is what the copy writes and what the title holds.
 	// A name authorizes nothing: it is for reading.
 	import type { ClassValue } from 'svelte/elements';
-	import { CopyButton } from '@riksarkivet/ui/copy-button';
+	import { CopyButton } from '@ui-kit/core/copy-button';
 	import { principalKey } from '../principal.ts';
 	import { principalLabel } from '#lib/remote/principal-names.svelte.ts';
 
