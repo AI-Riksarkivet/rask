@@ -22,11 +22,10 @@ from tests.chart.chart_render import containers, env_of, render, render_fixture
 REPO = Path(__file__).resolve().parents[2]
 
 #: `{workload: (the container that signs with the store, its settings' variable prefix)}`: every lakehouse workload that
-#: reaches the object store, with the control-root backup on as the development estate runs it.
+#: reaches the object store, as the development estate runs it.
 STORE_CLIENTS = {
     "Deployment/rask-catalog": ("catalog", "LANCE"),
     "Deployment/rask-maintenance-worker": ("worker", "MAINTENANCE"),
-    "CronJob/rask-control-root-backup": ("backup", "RASK"),
 }
 
 
@@ -37,7 +36,7 @@ def _estate() -> tuple[dict, ...]:
 def _pod(docs: tuple[dict, ...], workload: str) -> dict:
     kind, name = workload.split("/", 1)
     [doc] = [doc for doc in docs if doc.get("kind") == kind and doc["metadata"]["name"] == name]
-    return doc["spec"]["jobTemplate"]["spec"]["template"]["spec"] if kind == "CronJob" else doc["spec"]["template"]["spec"]
+    return doc["spec"]["template"]["spec"]
 
 
 def _store_server() -> dict[str, str]:
@@ -261,12 +260,6 @@ def _client(**changes: object) -> dict[str, object]:
         ),
         pytest.param({"client": {**_CLIENT, "buckets": ["lance-catalog"]}}, (), 'bucket "lance-catalog" is the lakehouse\'s', id="the-lakehouses-root-bucket"),
         pytest.param(
-            {"client": {**_CLIENT, "buckets": ["rask-backups"]}},
-            ("--set", "backups.controlRoot.enabled=true", "--set", "backups.controlRoot.dest=s3://rask-backups/control"),
-            'bucket "rask-backups" is the lakehouse\'s',
-            id="the-control-roots-backup-bucket",
-        ),
-        pytest.param(
             _client(prefixes=["acme/*"]), (), 'prefix "acme/*" is not a key pattern in one of the client\'s own buckets', id="a-prefix-outside-its-buckets"
         ),
         pytest.param(
@@ -286,8 +279,7 @@ def _client(**changes: object) -> dict[str, object]:
 )
 def test_a_client_declared_beyond_its_own_store_objects_is_refused_at_the_render(clients: dict[str, object], values: tuple[str, ...], refusal: str) -> None:
     """A client is granted only object actions on buckets it declares, none the lakehouse owns, under a subject no
-    lakehouse identity holds: a client naming the catalog's account would replace the catalog's policy, and one naming
-    the backups' bucket would read and write it around the catalog. A warehouse holds a bucket the render cannot see;
+    lakehouse identity holds: a client naming the catalog's account would replace the catalog's policy. A warehouse holds a bucket the render cannot see;
     the hook refuses that one (`scripts/rustfs_admin.py`, its client-bucket mark)."""
     with pytest.raises(subprocess.CalledProcessError) as refused:
         render(

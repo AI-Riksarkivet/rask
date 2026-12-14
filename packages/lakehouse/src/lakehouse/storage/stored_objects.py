@@ -2,9 +2,8 @@
 
 On S3 the object client lists and deletes by key (``DeleteObjects``, a thousand keys a request, or one ``DeleteObject``
 after a ``HeadObject``), because pyarrow's ``delete_file`` and ``delete_dir`` write a directory marker into the parent
-(pyarrow 25.0.0: HEAD, DELETE, then a PUT of ``<parent>/``), a put maintenance's own policy allows only under its own
-prefix (``_maintenance_files/``), so the marker is refused anywhere else
-([[LH-535]]). A local root is listed and deleted through pyarrow's filesystem.
+(pyarrow 25.0.0: HEAD, DELETE, then a PUT of ``<parent>/``), a put maintenance's own policy does not grant, so the
+marker is refused ([[LH-535]]). A local root is listed and deleted through pyarrow's filesystem.
 """
 
 import hashlib
@@ -13,13 +12,13 @@ from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any, Final
 
 import pyarrow.fs as pafs
 from pydantic import BaseModel, ConfigDict
 
 from lakehouse.storage.client import MAX_POOL_CONNECTIONS, S3Client
-from lakehouse.storage.conditional_records import store_clock
 from lakehouse.storage.errors import ObjectNotFoundError, StoreRefusedError, StoreUnansweredError, store_call, unanswered_code
 from lakehouse.storage.objectfs import fs_and_base
 from lakehouse.storage.options import StorageOptions, object_client, on_s3
@@ -97,7 +96,7 @@ class StoreListing(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     objects: list[StoredObject]
-    #: The store's clock when it answered the listing's first page (:func:`lakehouse.storage.conditional_records.store_clock`), the local
+    #: The store's clock when it answered the listing's first page (:func:`_store_clock`), the local
     #: clock on a local root, read before the listing: an object's age is this, less the stamp the same store put on it.
     at: datetime
 
@@ -115,7 +114,17 @@ def list_under_at(uri: str, storage_options: StorageOptions) -> StoreListing:
     bucket, pages = _s3_pages(uri, storage_options)
     # A paginator always answers a first page, an empty listing's included.
     first = next(pages)
-    return StoreListing(objects=[*_on_page(bucket, first), *(*_on_page(bucket, page) for page in pages)], at=store_clock(first))
+    return StoreListing(objects=[*_on_page(bucket, first), *(*_on_page(bucket, page) for page in pages)], at=_store_clock(first))
+
+
+def _store_clock(response: Mapping[str, Any]) -> datetime:
+    """The ``Date`` an S3 response carries (RFC 9110 §6.6.1 has every origin server with a clock send one); the local
+    clock, logged, for a store that sends none."""
+    header = response.get("ResponseMetadata", {}).get("HTTPHeaders", {}).get("date")
+    if header:
+        return parsedate_to_datetime(header).astimezone(UTC)
+    log.warning("store_answered_no_date", extra={"reason": "this pod's clock stands in for the store's, which sent no Date"})
+    return datetime.now(UTC)
 
 
 def _s3_pages(uri: str, storage_options: StorageOptions) -> tuple[str, Iterator[Mapping[str, Any]]]:
@@ -149,7 +158,7 @@ class ObjectIdentity(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     #: The store's ETag on S3, unquoted; on a local root the SHA-256 of the bytes, which means the same thing, "these
-    #: bytes", as a local record's ETag does in :mod:`lakehouse.storage.conditional_records`.
+    #: bytes".
     etag: str
     size: int
 

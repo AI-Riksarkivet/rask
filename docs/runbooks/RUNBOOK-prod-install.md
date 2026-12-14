@@ -228,9 +228,7 @@ The install is done when each row is observed, not when Argo CD reports Synced.
 ## 8 · After the install
 
 - **Backups.** The Postgres (the catalog's database and OpenFGA's) and the S3 data are the platform's to back up
-  (rask ships no database backup). The control-root records (the records about each table's commits, the prefixes `lakehouse.records.control_prefixes.RECORD_PREFIXES` names) have their own backup,
-  `backups.controlRoot` with `dest` outside the control root's bucket; restore is
-  [RUNBOOK-restore.md](RUNBOOK-restore.md).
+  (rask ships no database backup); restore is [RUNBOOK-restore.md](RUNBOOK-restore.md).
 - **Signing-key rotation** on the platform's store has no procedure in the repository yet (OPERATORS.md § 6); the rule
   stands: the public list before the seed, at most once per 7 days, one previous key kept.
 - **On call:** [RUNBOOK-oncall.md](RUNBOOK-oncall.md); its "The estate is not what git declares" covers the estate's grants in 7.5, and a tenant resource that is not Ready names its reason in its status (OPERATORS.md § 2).

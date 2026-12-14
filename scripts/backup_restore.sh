@@ -98,23 +98,10 @@ backup() {
   window true
   t0="$(date +%s)"
   scripts/estate_backup.sh backup "$BACKUP"
-  echo "==> backed up in $(since "$t0") s; $(control_records "$BACKUP/store/$(control_bucket).listing") control-root records among the objects"
+  echo "==> backed up in $(since "$t0") s"
   # Every step of the script runs only inside the window, its probe's too.
   overwritten
   window false
-}
-
-# control_bucket: the bucket the catalog's control root is (LANCE_REST_ROOT, `s3://<objectStore.bucket>`).
-control_bucket() {
-  kubectl get deploy "$RELEASE-catalog" -o jsonpath='{.spec.template.spec.containers[*].env[?(@.name=="LANCE_REST_ROOT")].value}' | sed -E 's#^s3://([^/]+).*#\1#'
-}
-
-# control_records <listing>: how many of <listing>'s objects are control-root records (the prefixes a control-root
-# backup copies, `lakehouse.records.control_prefixes.RECORD_PREFIXES`).
-control_records() {
-  local prefixes
-  prefixes="$(uv run --no-sync python -c 'from lakehouse.records.control_prefixes import RECORD_PREFIXES; print("|".join(sorted(RECORD_PREFIXES)))')"
-  grep -cE "^($prefixes)/" "$1" || true
 }
 
 after() {

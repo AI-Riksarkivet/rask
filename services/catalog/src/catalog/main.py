@@ -66,7 +66,6 @@ from lakehouse.process.supervision import Supervisor
 from lakehouse.schemas.health import Readiness
 from lakehouse.service_app.body_limit import BulkBodies
 from lakehouse.service_app.factory import build_service_app
-from lakehouse.storage.conditional_records import RecordChangedError
 from lakehouse.storage.objectfs import store_dependency
 from lakehouse.storage.outage import reads_as_store_outage
 from lakehouse.storage.store_session import require_env_pair, start_store_session
@@ -79,14 +78,14 @@ _ESTATE_RETRY_FIRST_SECONDS = 1.0
 _ESTATE_RETRY_MAX_SECONDS = 60.0
 #: What the boot task reads as an OUTAGE by type alone, a dependency that did not answer: a store credential not yet
 #: confirmed and a store that did not take the connection are ``ServiceUnavailableError``
-#: (`StoreCredentialUnavailableError`, `namespace._connected`); a record another replica changed
-#: meanwhile is ``RecordChangedError``; a socket refused or timed out is Python's ``ConnectionError`` or ``TimeoutError``.
+#: (`StoreCredentialUnavailableError`, `namespace._connected`); a socket refused or timed out is Python's
+#: ``ConnectionError`` or ``TimeoutError``.
 #: Any other failure is an outage only where it SAYS the store did not answer (`reads_as_store_outage`: no response, a
 #: 5xx or a 429, in the native backend's, pylance's, pyarrow's or botocore's words, read through ``__cause__`` where a
 #: seam re-raised the client's error), and otherwise a FAULT: a store that answered 403 or 404 (a refused or expired
-#: credential, a missing bucket), a record no reader can parse, a defect. The kind is told only on the log line and the
+#: credential, a missing bucket), an answer no reader can parse, a defect. The kind is told only on the log line and the
 #: counter, never in what the task does, so an operator pages on a fault sooner than on a dependency still starting.
-_OUTAGE_TYPES: Final = (ServiceUnavailableError, RecordChangedError, ConnectionError, TimeoutError)
+_OUTAGE_TYPES: Final = (ServiceUnavailableError, ConnectionError, TimeoutError)
 #: How much of a failure's text a log line carries, as the catalog's other failure lines do.
 _ERROR_TEXT_CHARS: Final = 300
 

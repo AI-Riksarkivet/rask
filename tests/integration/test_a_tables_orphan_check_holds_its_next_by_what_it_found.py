@@ -40,7 +40,6 @@ from lakehouse.database import SCHEMA, Database
 from lakehouse.events.control_emit import NoopControlEmitter
 from lakehouse.lancekit.listing_floor import FLOOR_KEY
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records import record_store
 from lakehouse.storage.credential import S3KeyPair, StoreCredentialUnavailableError
 from lakehouse.storage.errors import StorageError, store_call
 from lakehouse.storage.objectfs import lance_storage_options
@@ -300,12 +299,7 @@ def _in_a_bucket_nothing_configures(*, database_url: str, moto_url: str, bucket:
 def _in_a_deactivated_warehouse_in_a_configured_bucket(*, database_url: str, bucket: str, store: StorageOptions, **_: Any) -> Task:
     """The table is in a warehouse offboarding has deactivated, whose bucket is also the one this deployment configures
     (`MAINTENANCE_S3_BUCKET`): the warehouse's status is what decides, not the configured list."""
-    record_store.put_record(
-        f"s3://{bucket}",
-        store,
-        "_warehouses/wh-gone.json",
-        record={"id": "wh-gone", "bucket": bucket, "root_uri": f"s3://{bucket}", "project": "acme", "status": "deactivated"},
-    )
+    seeding.put_warehouse(database_url, {"id": "wh-gone", "bucket": bucket, "root_uri": f"s3://{bucket}", "project": "acme", "status": "deactivated"})
     return _table(database_url=database_url, bucket=bucket, options=store, warehouse="wh-gone")
 
 

@@ -46,7 +46,6 @@ from moto.sts.models import sts_backends
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.records import control_prefixes
-from lakehouse.records.record_store import record_key
 from tests import seeding
 from tests.iam_verdict import permits
 from tests.live_server import serve
@@ -88,11 +87,6 @@ class _Estate:
 
     def keys(self) -> set[str]:
         return {o["Key"] for page in self.s3.get_paginator("list_objects_v2").paginate(Bucket=self.bucket) for o in page.get("Contents", [])}
-
-    def table_uuid(self) -> str:
-        described = self.client.post(f"/v1/table/{_TABLE}/describe", json={})
-        assert described.status_code == 200, described.text
-        return str(described.json()["properties"][UUID_PROPERTY])
 
 
 @pytest.fixture
@@ -180,22 +174,6 @@ def test_a_vend_permits_only_what_its_tier_may_change(estate: _Estate, tier: _Ti
     # table's trailing delimiter would reach every key that merely starts with the table's directory name.
     sibling = f"{_within(estate.location, estate.bucket)}_secret/{relative}"
     assert not permits(policy, action, estate.bucket, sibling), "a prefix sibling of the table is never reached"
-
-
-def test_a_maintain_vend_reaches_no_record_on_the_control_root(estate: _Estate) -> None:
-    """The reclaim's hold of its table's history and the records of the table's committed files are rows of the catalog's
-    database (`lakehouse.records.history_holds`, `lakehouse.records.committed_files`), so the vend reaches none of the
-    keys they were once kept under. The control root here is the table's bucket."""
-    mine = estate.table_uuid()
-
-    _, policy = estate.vend("maintain")
-
-    asked = {
-        "puts-no-history-record": ("s3:PutObject", f"{control_prefixes.HISTORY_FENCES}/table/{mine}.json"),
-        "reaches-no-committed-file-record": ("s3:DeleteObject", f"{control_prefixes.FILE_IDENTITIES}/{mine}/txn.json"),
-    }
-    granted = {name: permits(policy, action, estate.bucket, key) for name, (action, key) in asked.items()}
-    assert granted == {"puts-no-history-record": False, "reaches-no-committed-file-record": False}, policy
 
 
 @pytest.mark.parametrize(
@@ -322,8 +300,8 @@ def test_a_trash_door_refuses_what_is_not_the_trashs_to_end(
 
 def test_a_reclaim_session_deletes_its_tables_bytes_and_nothing_else(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:
     """[[XC-084]] A released record is vended a session that deletes its table's bytes, and reaches nothing on
-    the control root (no record kept under its uuid, such as the marks its commits are reconciled by), no put over its
-    own table's bytes and no other table's: maintenance holds no other write."""
+    the control root (its namespace index among them), no put over its own table's bytes and no other table's:
+    maintenance holds no other write."""
     uuid, location = _released(estate, monkeypatch)
 
     vended = estate.client.post(f"/management/v1/trash/table/{uuid}/credentials")
@@ -334,14 +312,14 @@ def test_a_reclaim_session_deletes_its_tables_bytes_and_nothing_else(estate: _Es
     asked = {
         "deletes-its-bytes": ("s3:DeleteObject", f"{_within(location, estate.bucket)}/data/f.lance"),
         "puts-none-of-its-bytes": ("s3:PutObject", f"{_within(location, estate.bucket)}/data/f.lance"),
-        "deletes-no-record-kept-under-its-uuid": ("s3:DeleteObject", record_key("_commit_marks", "table", uuid)),
+        "deletes-nothing-on-the-control-root": ("s3:DeleteObject", f"{control_prefixes.NAMESPACE_INDEX}/data/kept.lance"),
         "deletes-no-other-table": ("s3:DeleteObject", f"{_within(estate.location, estate.bucket)}/data/f.lance"),
     }
     granted = {name: permits(policy, action, estate.bucket, key) for name, (action, key) in asked.items()}
     assert granted == {
         "deletes-its-bytes": True,
         "puts-none-of-its-bytes": False,
-        "deletes-no-record-kept-under-its-uuid": False,
+        "deletes-nothing-on-the-control-root": False,
         "deletes-no-other-table": False,
     }, policy
 

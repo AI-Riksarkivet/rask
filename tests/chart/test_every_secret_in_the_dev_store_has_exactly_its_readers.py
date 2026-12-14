@@ -50,7 +50,6 @@ from tests.chart.chart_render import (
 #: The dev estate as `make k3s-up` renders it, with the planes that hold a credential switched on.
 DEV_ESTATE: Final = (
     "--set", "image.localImages=true", "-f", str(REPO / "deploy/values-local.yaml"),
-    "--set", "backups.controlRoot.enabled=true",
 )  # fmt: skip
 
 #: The External Secrets Operator's own account, which values.yaml `externalSecrets` binds its role to.

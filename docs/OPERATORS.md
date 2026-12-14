@@ -587,10 +587,10 @@ configuration (XC-025); the dev OpenBao's administrator token is generated in-cl
      Postgres role refuses the old password over the pod's own IP (`password authentication failed`). The image trusts
      loopback, so a login from 127.0.0.1 succeeds with any password and proves nothing. Measured 2026-11-07, rotating
      the three values XC-164's read-back exposed.
-- **No workload's store identity needs rotation (ADR 0170, ADR 0197).** None holds a key pair: the catalog,
-  maintenance and the control-root backup CronJob project a token for `objectStore.identity.audience`, which the kubelet replaces
+- **No workload's store identity needs rotation (ADR 0170, ADR 0197).** None holds a key pair: the catalog
+  and maintenance project a token for `objectStore.identity.audience`, which the kubelet replaces
   before it expires, and exchange it through STS `AssumeRoleWithWebIdentity` for a session. A service holds an hour's
-  session and exchanges again once half of it is used; a backup run asks for one at its start. A service whose session
+  session and exchanges again once half of it is used. A service whose session
   cannot be renewed logs `store_session_renewal_failed`, then `store_session_expired` once the session runs out, and
   answers 503 (code 17) until an exchange succeeds. What the store grants each is the canned policy named by its
   ServiceAccount's subject, `system:serviceaccount:<namespace>:<release>-sa-<component>`, as

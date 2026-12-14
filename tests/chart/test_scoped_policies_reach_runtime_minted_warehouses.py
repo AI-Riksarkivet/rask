@@ -122,8 +122,8 @@ def maintenance() -> dict:
         pytest.param("s3:GetObject", RUNTIME_BUCKET, "__manifest/data/0-a.lance", True, id="reads-a-roots-index"),
         # pyarrow asks whether a directory is there by a HEAD of its bare key before it lists it.
         pytest.param("s3:GetObject", RUNTIME_BUCKET, "medallion/_versions", True, id="probes-a-dataset-root"),
-        # The files a commit added are rows of the catalog's database (revision 0038): no record is left to read.
-        pytest.param("s3:GetObject", CONTROL_BUCKET, "_file_identities/table-x.json", False, id="reads-no-committed-file-record"),
+        # A distributed write's staged output is no table's history until its merge commits it.
+        pytest.param("s3:GetObject", CONTROL_BUCKET, "_staging/write-7/part.json", False, id="reads-no-staged-write"),
         pytest.param("s3:GetObject", RUNTIME_BUCKET, "medallion/data/0-a.lance", False, id="reads-no-data-file"),
         # A grant's `*` spans `/`, so each history grant is anchored on its file's suffix: a writer's data directory may be
         # named `_versions`, and no data, deletion, index or blob file ends in `.manifest`, `.json` or `.txn`.
@@ -132,9 +132,7 @@ def maintenance() -> dict:
         pytest.param("s3:GetObject", CONTROL_BUCKET, "_backups/pg/openfga.dump", False, id="reads-no-backup"),
         # Its due list, cadence stamps and the files it forgets are rows of the catalog's database (ADR 0230), so it writes
         # nothing on the store under its own identity.
-        pytest.param("s3:PutObject", CONTROL_BUCKET, "_maintenance_files/table-x.json", False, id="writes-no-record-of-its-own"),
-        pytest.param("s3:PutObject", CONTROL_BUCKET, "_maintenance_due/table-x.json", False, id="writes-no-due-record"),
-        pytest.param("s3:PutObject", CONTROL_BUCKET, "_policies/state/x/cadence-y.json", False, id="writes-no-cadence-stamp"),
+        pytest.param("s3:PutObject", CONTROL_BUCKET, "maintenance/table-x.json", False, id="writes-nothing-of-its-own"),
         pytest.param("s3:DeleteObject", RUNTIME_BUCKET, "medallion/_versions/1.manifest", False, id="deletes-no-version"),
         pytest.param("s3:PutObject", RUNTIME_BUCKET, "medallion/_refs/tags/t.json", False, id="writes-no-ref"),
         pytest.param("s3:PutObject", CONTROL_BUCKET, "_history_fences/table-x.json", False, id="holds-no-fence"),

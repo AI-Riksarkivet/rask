@@ -11,10 +11,9 @@ import (
 // rustfsImage is the S3-compatible backend the storage smoke, the RustFS lifecycle, the provisioning and the governed
 // lanes run against: the development fixture's tag and digest (deploy/fixtures/rustfs/chart/values.yaml), so CI runs the
 // server the estate runs. Pinned rather than `:latest`: a smoke test whose backend version changes underneath it cannot
-// tell a rask regression from an upstream one. The pin must take a multipart upload from pyarrow, the writer of the
-// catalog's record store (`lakehouse.records.record_store`): measured with pyarrow 25.0.0, 1.0.1 (2026-10-17) and
-// 1.0.3 (2026-10-18) take it, and 1.0.0-alpha.60 answers its `UploadPart` with `XAmzContentSHA256Mismatch`, which stops
-// the catalog's boot.
+// tell a rask regression from an upstream one. The pin must take a multipart upload from pyarrow, which a service's own
+// writes through `lakehouse.storage.objectfs` send: measured with pyarrow 25.0.0, 1.0.1 (2026-10-17) and 1.0.3
+// (2026-10-18) take it, and 1.0.0-alpha.60 answers its `UploadPart` with `XAmzContentSHA256Mismatch`.
 const rustfsImage = "rustfs/rustfs:1.0.3@sha256:9ca9559533b537d10482fe923288b676ad08f92a7069d9a17327fbae3cab688b"
 
 // rustfsUser owns a cache volume mounted at the image's data path. The server runs as the image's own user (uid 10001

@@ -781,7 +781,6 @@ securityContext:
 
 {{- define "lance.saComponents" -}}
 {{- $components := list "catalog" "catalog-migrate" "maintenance" "jobs" "issuer-mirror" "hooks" -}}
-{{- if .Values.backups.controlRoot.enabled }}{{- $components = append $components "backup-control-root" }}{{- end -}}
 {{- toJson $components -}}
 {{- end -}}
 
@@ -789,7 +788,7 @@ securityContext:
 {{- $root := . -}}
 {{- $identities := list -}}
 {{- range (include "lance.saComponents" . | fromJsonArray) }}
-{{- if and (has . (list "catalog" "maintenance" "backup-control-root")) (or (ne . "maintenance") $root.Values.maintenance.enabled) }}{{- $identities = append $identities . }}{{- end }}
+{{- if and (has . (list "catalog" "maintenance")) (or (ne . "maintenance") $root.Values.maintenance.enabled) }}{{- $identities = append $identities . }}{{- end }}
 {{- end -}}
 {{- toJson $identities -}}
 {{- end -}}
@@ -816,23 +815,6 @@ buckets as the estate's reads already are. */ -}}
   (dict "Sid" "ListEveryBucketItSweeps" "Effect" "Allow" "Action" (list "s3:ListBucket" "s3:GetBucketLocation") "Resource" (list "arn:aws:s3:::*"))
   (dict "Sid" "ReadEachTablesHistoryAndNoData" "Effect" "Allow" "Action" (list "s3:GetObject") "Resource" (list "arn:aws:s3:::*/_versions" "arn:aws:s3:::*/_versions/*.manifest" "arn:aws:s3:::*/_refs/*.json" "arn:aws:s3:::*/_transactions/*.txn" "arn:aws:s3:::*/__manifest/*" "arn:aws:s3:::*/tree"))
   (dict "Sid" "ReadEachBucketsEventConfiguration" "Effect" "Allow" "Action" (list "s3:GetBucketNotification") "Resource" (list "arn:aws:s3:::*"))) -}}
-{{- end -}}
-
-{{- define "lance.objectStorePolicy.backup-control-root" -}}
-{{- $control := .Values.objectStore.bucket -}}
-{{- $records := list "_commit_authors" "_commit_marks" "_file_identities" "_maintenance_files" -}}
-{{- $dest := splitList "/" (trimSuffix "/" (trimPrefix "s3://" (.Values.backups.controlRoot.dest | default (printf "s3://%s/_backups/control" $control)))) | compact -}}
-{{- $destBucket := first $dest -}}{{- $destPrefix := join "/" (rest $dest) -}}
-{{- $listed := list -}}{{- $read := list -}}
-{{- range $records }}{{- $listed = concat $listed (list . (printf "%s/" .) (printf "%s/*" .)) }}{{- $read = append $read (printf "arn:aws:s3:::%s/%s/*" $control .) }}{{- end -}}
-{{- $listDest := dict "Sid" "ListItsOwnBackups" "Effect" "Allow" "Action" (list "s3:ListBucket") "Resource" (list (printf "arn:aws:s3:::%s" $destBucket)) -}}
-{{- if $destPrefix }}{{- $_ := set $listDest "Condition" (dict "StringLike" (dict "s3:prefix" (list (printf "%s/" $destPrefix) (printf "%s/*" $destPrefix)))) }}{{- end -}}
-{{- toJson (list
-  (dict "Sid" "FindTheBuckets" "Effect" "Allow" "Action" (list "s3:GetBucketLocation") "Resource" (list (printf "arn:aws:s3:::%s" $control) (printf "arn:aws:s3:::%s" $destBucket) | uniq))
-  (dict "Sid" "ListTheRecordsItCopies" "Effect" "Allow" "Action" (list "s3:ListBucket") "Resource" (list (printf "arn:aws:s3:::%s" $control)) "Condition" (dict "StringLike" (dict "s3:prefix" $listed)))
-  (dict "Sid" "ReadTheRecordsItCopies" "Effect" "Allow" "Action" (list "s3:GetObject") "Resource" $read)
-  $listDest
-  (dict "Sid" "WriteAndPruneItsOwnBackups" "Effect" "Allow" "Action" (list "s3:GetObject" "s3:PutObject" "s3:DeleteObject" "s3:AbortMultipartUpload" "s3:ListMultipartUploadParts") "Resource" (list (printf "arn:aws:s3:::%s/*" (join "/" (compact (list $destBucket $destPrefix))))))) -}}
 {{- end -}}
 
 {{- define "lance.objectStoreSessionEnv" -}}
@@ -865,7 +847,6 @@ buckets only for keys its prefixes match (the `s3:prefix` condition, measured on
 {{- $clients := .Values.objectStore.provisioning.clients | default dict -}}
 {{- if and $clients (not .Values.objectStore.enabled) }}{{- fail "objectStore.provisioning.clients declares a client on the development store, which this release does not provision: a platform store's operator provisions a client" }}{{- end -}}
 {{- $lakehouse := concat (list .Values.objectStore.bucket) (splitList "," (include "lance.maintenancePlatformBuckets" .)) -}}
-{{- if (.Values.backups.controlRoot).dest }}{{- $lakehouse = append $lakehouse (first (splitList "/" (trimPrefix "s3://" .Values.backups.controlRoot.dest))) }}{{- end -}}
 {{- $subjects := list -}}
 {{- range $name := include "lance.extraStoreIdentities" . | fromJsonArray }}{{- $subjects = append $subjects (printf "system:serviceaccount:%s:%s" $root.Release.Namespace $name) }}{{- end -}}
 {{- $buckets := list -}}{{- $owners := list -}}{{- $identities := list -}}

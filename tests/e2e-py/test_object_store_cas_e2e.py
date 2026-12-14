@@ -21,6 +21,7 @@ maintenance's discovery skips ``__`` prefixes, so this never collides with the l
 import multiprocessing
 import os
 import pathlib
+import threading
 import uuid
 from concurrent.futures import ProcessPoolExecutor
 
@@ -32,6 +33,8 @@ from botocore.config import Config
 from cas_append_worker import append_rows
 from liveness import skip_unless_live
 from store_identity import store_options
+
+from lakehouse.storage.errors import PreconditionFailedError, store_call
 
 
 ENDPOINT = os.environ.get("LANCE_E2E_S3_ENDPOINT", "")
@@ -68,6 +71,55 @@ def s3():
     client = _s3()
     skip_unless_live(ENDPOINT, what=f"the bucket {BUCKET!r}", probe=lambda _url, _timeout: client.head_bucket(Bucket=BUCKET))
     return client
+
+
+# ── Tiers 1 and 2 ─ a conditional PUT is write-once, and one key contended 8-way has one winner ─────── #
+
+
+def _create(s3, key: str, body: bytes) -> None:
+    with store_call(f"create {key}"):
+        s3.put_object(Bucket=BUCKET, Key=key, Body=body, IfNoneMatch="*")
+
+
+def test_a_put_if_absent_is_write_once(s3) -> None:
+    run = f"{PREFIX}/preflight-{uuid.uuid4().hex}"
+    try:
+        _create(s3, f"{run}/key", b"first")
+        with pytest.raises(PreconditionFailedError):
+            _create(s3, f"{run}/key", b"second")
+    finally:
+        _wipe_prefix(s3, run)
+
+
+def test_a_contended_put_if_absent_has_exactly_one_winner(s3) -> None:
+    """8 barrier-gated threads a round, 5 rounds: a store that silently drops the conditional header passes the
+    pre-flight above only by luck of timing, and fails HERE. The winner count is asserted, not exception names."""
+    run = f"{PREFIX}/contended-{uuid.uuid4().hex}"
+    try:
+        for round_ in range(5):
+            key = f"{run}/{round_}"
+            barrier = threading.Barrier(8)
+            outcomes: list[str] = []
+            lock = threading.Lock()
+
+            def attempt(worker: int, key: str = key, barrier: threading.Barrier = barrier, outcomes: list[str] = outcomes, lock: threading.Lock = lock) -> None:
+                barrier.wait()
+                try:
+                    _create(s3, key, str(worker).encode())
+                    result = "won"
+                except PreconditionFailedError:
+                    result = "lost"
+                with lock:
+                    outcomes.append(result)
+
+            threads = [threading.Thread(target=attempt, args=(i,)) for i in range(8)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            assert outcomes.count("won") == 1, f"expected exactly one winner, got {outcomes}"
+    finally:
+        _wipe_prefix(s3, run)
 
 
 # ── Tier 3 ─ concurrent Lance appends all land (real manifest-CAS commit path) ─────────────────── #

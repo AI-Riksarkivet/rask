@@ -92,8 +92,8 @@ So: a long-lived lakehouse with provenance, and a version-expiry lifecycle that 
   cross-region replication + lifecycle rules. In-cluster: `backups.volumeSnapshot` (off by default) snapshots the RustFS
   fixture's data PVC (`VolumeSnapshot` on a CSI StorageClass). Lance datasets are immutable-versioned on disk, so an object-store snapshot is consistent.
 - **The Postgres** (the catalog's database and OpenFGA's) — the platform's: its dumps, WAL archiving and PITR. rask
-  ships no database backup, and the development `postgres` fixture has none. The catalog's records there (the
-  principals, and each kind ADR 0230 moves) are in no control-root backup. What rask gives is the restore point both
+  ships no database backup, and the development `postgres` fixture has none. Every record the catalog keeps is a row there
+  (ADR 0230), so the databases and the object store are restored together. What rask gives is the restore point both
   databases and the object store must make together, one point inside the read-only window, and its procedure, whose
   logical form `make backup-restore` proves ([RUNBOOK-restore.md](runbooks/RUNBOOK-restore.md)).
 - **The secret store** — the platform's own backup; secrets are also re-derivable from the source of truth the

@@ -1,8 +1,9 @@
-"""A record read on an ``s3://`` root whose options name no endpoint signs with the options' key pair ([[LH-572]] C7).
+"""A read on an ``s3://`` root whose options name no endpoint signs with the options' key pair ([[LH-572]] C7).
 
-A root naming no endpoint is AWS proper. Every record write reaches it through the object client, signed by the options'
-key pair; a read must reach it under the same identity, never the pod's ambient credential chain, or one record is read
-and written by two identities, and the read by whichever role the pod happens to hold.
+A root naming no endpoint is AWS proper. Every write reaches it through the object client, signed by the options' key
+pair; a read through pyarrow's filesystem (`lakehouse.storage.objectfs.fs_and_base`) must reach it under the same
+identity, never the pod's ambient credential chain, or one object is read and written by two identities, and the read by
+whichever role the pod happens to hold.
 
 The ambient environment here names a different key pair and points ``AWS_ENDPOINT_URL`` at the store, so a read signed
 by the chain reaches it and is seen. A client naming no endpoint addresses the regional endpoint itself, so it reaches the
@@ -18,28 +19,26 @@ import pyarrow.fs as pafs
 import pytest
 from pydantic import SecretStr
 
-from lakehouse.records import record_store
 from lakehouse.storage.credential import S3KeyPair
+from lakehouse.storage.objectfs import is_lance_dataset_root
 from lakehouse.storage.options import REGION, StorageOptions
 from tests.integration import store_requests
 
 
-_BUCKET = "records-at-aws"
+_BUCKET = "tables-at-aws"
 
 
 @pytest.fixture
 def store(moto_url: str) -> Iterator[store_requests.CountedStore]:
-    """The moto server behind a counting proxy, holding one record under ``_registry/``."""
+    """The moto server behind a counting proxy, holding one table's version under ``t/``."""
     seed = boto3.client("s3", endpoint_url=moto_url, aws_access_key_id="seed", aws_secret_access_key="seed", region_name="us-east-1")
     seed.create_bucket(Bucket=_BUCKET)
-    seed.put_object(Bucket=_BUCKET, Key="_registry/one.json", Body=b'{"name": "one"}')
+    seed.put_object(Bucket=_BUCKET, Key="t/_versions/1.manifest", Body=b"manifest")
     with store_requests.counted(moto_url) as counted:
         yield counted
 
 
-def test_a_record_read_on_a_root_naming_no_endpoint_signs_with_the_options_key_pair(
-    store: store_requests.CountedStore, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_read_on_a_root_naming_no_endpoint_signs_with_the_options_key_pair(store: store_requests.CountedStore, monkeypatch: pytest.MonkeyPatch) -> None:
     for name, value in {
         "AWS_ACCESS_KEY_ID": "AMBIENT",
         "AWS_SECRET_ACCESS_KEY": "ambient-secret",
@@ -57,9 +56,9 @@ def test_a_record_read_on_a_root_naming_no_endpoint_signs_with_the_options_key_p
             return filesystem(*args, **kwargs, proxy_options=aws.proxy, tls_ca_file_path=aws.ca_file)
 
         monkeypatch.setattr(pafs, "S3FileSystem", routed)
-        record = record_store.get_record(f"s3://{_BUCKET}", options, "_registry/one.json", event="record")
+        found = is_lance_dataset_root(f"s3://{_BUCKET}/t", options)
 
-    assert record == {"name": "one"}
+    assert found
     assert {request.access_key for request in store.taken()} == {"PAIR"}
 
 

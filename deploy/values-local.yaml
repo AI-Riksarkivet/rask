@@ -52,16 +52,6 @@ maintenance:
 docs:
   enabled: true
 
-# THE SCHEDULED BACKUPS ([[LH-110]], [[XC-084]]), on here so both lanes are exercised rather than only rendered, each run
-# signing with a session its own ServiceAccount's token is exchanged for. `dest` is left empty deliberately for a dev
-# estate: that writes `_backups/control/` inside the control root itself, which survives a bad write and does NOT
-# survive losing the bucket — the failure a backup exists for. Any deployment that matters sets a separate bucket,
-# which is what the chart's own values say.
-backups:
-  controlRoot:
-    enabled: true
-    keep: 3
-
 # [[LH-067]] THE SECOND BUCKET'S BASE, ON THE ALLOWLIST, so the multi-base path runs on this estate: a create naming
 # `?data_base=` lays its fragments in its own directory under it ([[LH-252]]), and maintenance reclaims and purges that
 # directory ([[LH-286]]). A data base is its tables' storage on the estate's store, reached under the catalog's own

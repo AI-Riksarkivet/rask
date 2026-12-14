@@ -47,7 +47,7 @@ could destroy live data:
   non-deactivated warehouse) or it is refused. A deactivated warehouse is outside that set on purpose:
   quarantine means nobody touches those bytes, least of all a reclaimer.
 * **a store root or a control prefix.** ``s3://bkt`` as a location would ``delete_dir`` a whole bucket;
-  a path through ``_policies``/``_file_identities``/``__manifest`` would delete the estate's own registries.
+  a path through ``__manifest`` or ``_staging`` would delete the namespace index or a write not yet merged.
 
 And one gate stands in front of the whole pass: :func:`report_is_clean`. The purge consumes the drift
 report from the SAME tick, and reclaims nothing unless that report found no drift, could check every
@@ -482,9 +482,9 @@ def check(record: TrashRecord, *, roots: set[str], live: Liveness | None) -> str
     remainder = (decoded_segments(location) or [])[len(decoded_segments(root) or []) :]
     if not remainder:
         return f"location {location!r} IS a store root — refusing to delete a whole bucket"
-    # Every segment, not only the last: ``s3://bkt/_file_identities/x`` names a file inside the commit records.
+    # Every segment, not only the last: ``s3://bkt/__manifest/x`` names a file inside the namespace index.
     if crossed := sorted(CONTROL_PREFIXES.intersection(remainder)):
-        return f"location {location!r} crosses the control prefix(es) {crossed} — refusing to delete the estate's own registries"
+        return f"location {location!r} crosses the control prefix(es) {crossed} — refusing to delete the estate's own state"
     # After the path checks, which name a malformed record more exactly; a store root holds every live table.
     if live.resolves_into(location):
         return _LOCATION_LIVE

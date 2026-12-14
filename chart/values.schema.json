@@ -137,28 +137,6 @@
         "backups": {
             "type": "object",
             "properties": {
-                "controlRoot": {
-                    "type": "object",
-                    "properties": {
-                        "dest": {
-                            "description": "S3 URI the control-root backup is copied to. Empty writes `_backups/control/` inside the control root itself, which does not survive losing the bucket.",
-                            "type": "string"
-                        },
-                        "enabled": {
-                            "description": "Schedule a CronJob that backs up the control root (the governance records still on the object store). Off by default.",
-                            "type": "boolean"
-                        },
-                        "keep": {
-                            "description": "Number of newest control-root backups kept after each successful copy; 0 keeps every run.",
-                            "type": "integer"
-                        },
-                        "schedule": {
-                            "description": "Cron schedule of the control-root backup (default daily 01:00).",
-                            "type": "string"
-                        }
-                    },
-                    "additionalProperties": false
-                },
                 "volumeSnapshot": {
                     "type": "object",
                     "properties": {
@@ -972,7 +950,7 @@
                     "type": "array"
                 },
                 "egress": {
-                    "description": "NetworkPolicy egress rules ({to, ports}) admitting the pods that hold a store session (the catalog, maintenance and its workers, the backup Jobs) to the platform's S3 at `externalEndpoint` and to its STS, at the port a policy sees. Required under networkPolicy.enabled while `enabled` is false.",
+                    "description": "NetworkPolicy egress rules ({to, ports}) admitting the pods that hold a store session (the catalog, maintenance and its workers) to the platform's S3 at `externalEndpoint` and to its STS, at the port a policy sees. Required under networkPolicy.enabled while `enabled` is false.",
                     "type": "array"
                 },
                 "enabled": {
@@ -1008,10 +986,6 @@
                         "roleArns": {
                             "type": "object",
                             "properties": {
-                                "backup-control-root": {
-                                    "description": "The role the control-root backup's token is exchanged for (`backups.controlRoot`).",
-                                    "type": "string"
-                                },
                                 "catalog": {
                                     "description": "The role the catalog's token is exchanged for, for its own IO and every vend.",
                                     "type": "string"

@@ -21,7 +21,7 @@ written here from what they restore, and neither has been drilled.
 |---|---|---|
 | **the catalog's database** (`postgres.catalog.database`, schema `rask`) | the governance records (ADR 0230: principals, roles, projects, warehouses and their bucket claims, each table's and namespace's row with its location, protection and trash, data directories, base records, labels, contracts, maintenance policies, erasure obligations, the declared grants, events owed) and provenance (ADR 0231) | the platform's Postgres |
 | **OpenFGA's database** (`postgres.database`) | every tuple: who may do what on each object, and the store's record of the tuple migrations it ran (`tuple_migration:<id>` on the estate root) | the platform's Postgres |
-| **the object store** | every table's bytes, versions, tags and branches (Lance's own layout), each root's `__manifest` (the names of its tables and namespaces), and the control root's records about each commit (`lakehouse.records.control_prefixes`: each commit's author record, the reconcile's marks and pending entries); every bucket the estate uses: the control bucket (`objectStore.bucket`), each data base (`catalog.multibase.dataBases`) and each warehouse's bucket | the platform's object store |
+| **the object store** | every table's bytes, versions, tags and branches (Lance's own layout), each root's `__manifest` (the names of its tables and namespaces); every bucket the estate uses: the control bucket (`objectStore.bucket`), each data base (`catalog.multibase.dataBases`) and each warehouse's bucket | the platform's object store |
 | **each bucket's tags, and any object's** | the warehouse that holds the bucket (`rask.warehouse`, written by the catalog when it made the bucket) and a client's bucket mark (`rask.client`, written by the provisioning hook). rask tags no object and grants no identity `s3:PutObjectTagging`; a tag the platform put on an object is kept all the same | with the bucket |
 
 **Not backed up, by design:** the bus (NATS JetStream streams are a log of what was announced, not a record the estate
@@ -58,14 +58,11 @@ point-in-time restore target and a store snapshot that both fall inside it. Any 
   (`absent_datasets`), a version the provenance names and no manifest holds, an erasure obligation over bytes that do
   not exist. Refuse it.
 - *A store newer than the databases* is not healed either, and nothing pages for most of what it leaves. The commit
-  reconcile keeps its place in each table's version log on the store (`_commit_marks/`, read by
-  `commit_records.read_marks`) and forgets a commit's author record once it is announced (`_commit_authors/`); about 20
-  minutes after a commit (the reconcile's 600 s period and its 600 s grace) the store holds a mark past it. A store
-  copied after that is restored with marks past commits the restored databases never recorded: those versions are never
-  announced again, their provenance door answers 404 for good, and erasure and the downstream walk never see them. Bytes
-  a cleanup, purge or erasure removed after the databases' point are gone while the restored rows still name them. A
-  version committed after the databases' point but before the reconcile passed it is announced when the reconcile
-  reaches it, from its author record. The lane's red check restored the buckets from after two commits and the
+  reconcile announces a version it finds unannounced only for the author the catalog recorded for it (a row of
+  `rask.commit_authors`, `catalog.services.commit_rows`), and a version committed after the databases' point has no such
+  row in the restored database: the reconcile counts it unauthored and never announces it, its provenance door answers
+  404 for good, and erasure and the downstream walk never see it. Bytes a cleanup, purge or erasure removed after the
+  databases' point are gone while the restored rows still name them. The lane's red check restored the buckets from after two commits and the
   databases from before them, and the first door read after the restore failed:
   `GET .../table/upgrade-lane$curated$daily/provenance -> 404: ... "no commit of version 3 of upgrade-lane$curated$daily is recorded"`.
 
@@ -227,52 +224,6 @@ The live suite's authorization matrix (`tests/e2e-py/test_the_catalog_is_correct
 and store), which the lane's release is not. What a restore could change of its answers is the tuples and the catalog's
 records, and the lane reads both whole: every access answer and every holder of every action on the estate, and every
 tuple the declaration asks for.
-
-## Restore the control root's records alone
-
-The control root's records (each commit's author and mark, the identity of each file a commit added, and maintenance's
-copy of them: `lakehouse.records.control_prefixes.RECORD_PREFIXES`) are objects of the control bucket, so the estate's
-restore above brings them back with it. A record can also be lost alone, by a bad write or a delete, while every table
-stays intact; for that the control-root backup copies the records, at their own granularity, and restores them (the
-chart's CronJob `backups.controlRoot`).
-
-Every run signs with a session a ServiceAccount token is exchanged for (`RASK_S3_*`: `RASK_S3_ENDPOINT_URL` and `RASK_S3_STS_ENDPOINT` at the
-store, `RASK_S3_ASSUME_ROLE_ARN` at the identity's role and `RASK_S3_WEB_IDENTITY_TOKEN_FILE` at a token from
-`kubectl create token <ServiceAccount> --audience <objectStore.identity.audience>`):
-`backup` and `verify` with the control-root backup's (`<release>-sa-backup-control-root`, whose policy reads the records
-and writes only the backups), and `restore`, which writes records, with the catalog's (`<release>-sa-catalog`), the one
-identity whose policy writes them.
-
-```bash
-# Back up. --dest ANOTHER BUCKET for real DR; the default lands under the control root itself.
-uv run python scripts/control_root_backup.py backup --root s3://lance-catalog
-
-# Is the backup intact? (ask this BEFORE an incident)
-uv run python scripts/control_root_backup.py verify --from s3://lance-catalog/_backups/control/<UTC>
-
-# Rehearse into a scratch prefix — the DEFAULT, because it risks nothing.
-uv run python scripts/control_root_backup.py restore \
-    --from s3://lance-catalog/_backups/control/<UTC> --into s3://lance-catalog/_restore_probe
-
-# Replace the live records. Refused without --force, deliberately.
-uv run python scripts/control_root_backup.py restore \
-    --from s3://lance-catalog/_backups/control/<UTC> --into s3://lance-catalog --force
-```
-
-**EXERCISED 2026-09-14 against the live estate**, which is the only reason this section is here rather
-than in a plan: 1,454 records backed up, `verify` intact with 0 missing and 0 changed, and a restore into
-a scratch prefix returning `verified: true` with 0 mismatched.
-
-Two things that exercise taught, each of which had already produced a wrong answer once:
-
-- **A backup of a live root is not a point-in-time snapshot.** Three `_tasks/` records changed between
-  the listing and the copy on a single run. The manifest records the ETag of what was COPIED, so `verify`
-  answers "is this backup intact", and the records that moved are reported separately as `raced`.
-- **Clear a failed restore's residue before retrying.** A store that keeps objects as files can be
-  left by a partial run with a zero-byte object named `<prefix>` that blocks the correct run from creating
-  `<prefix>/...`: `head_object` finds the child and `list_objects_v2` does not (measured on MinIO; unmeasured on
-  RustFS, which also lays objects out on a filesystem). Delete every key under the target prefix first, and the
-  `<prefix>` key itself (boto3 `list_objects_v2` then `delete_objects`), and confirm with the same API the tool uses.
 
 ## After restore
 

@@ -908,26 +908,8 @@ maintenance:
   # -- Announce each reclamation on the catalog control topic (catalog.control.v1), as a row the catalog's relay publishes. Off by default.
   controlEmit: false
 
-# === Backups: the control root's, OFF by default. A platform backs up its own Postgres and S3. ================
+# === Backups: a CSI snapshot of the lakehouse PVC, OFF by default. A platform backs up its own Postgres and S3. =====
 backups:
-  # THE CONTROL ROOT — the records about each table's commits still on the object store: each stock
-  # commit's author and mark, and the identity of every file a commit added. The catalog's governance
-  # (trash, protection, locations, contracts, projects, warehouses, the grants git declares) is rows of
-  # its database, which its platform backs up (ADR 0230).
-  # `scripts/control_root_backup.py` ships backup/verify/restore/prune and
-  # `docs/runbooks/RUNBOOK-restore.md` documents the drill; this is the scheduled lane.
-  controlRoot:
-    # -- Schedule a CronJob that backs up the control root (the governance records still on the object store). Off by default.
-    enabled: false
-    # -- Cron schedule of the control-root backup (default daily 01:00).
-    schedule: "0 1 * * *" # daily 01:00
-    # -- Number of newest control-root backups kept after each successful copy; 0 keeps every run.
-    keep: 14 # prune to the newest N after each successful copy; 0 keeps every run, unbounded
-    # ANOTHER BUCKET is the point of a backup. Empty writes `_backups/control/` inside the control root
-    # itself, which survives a bad write and does NOT survive losing the bucket — the failure a backup
-    # exists for. Set it in any deployment that matters.
-    # -- S3 URI the control-root backup is copied to. Empty writes `_backups/control/` inside the control root itself, which does not survive losing the bucket.
-    dest: ""
   # CSI VolumeSnapshot of the lakehouse PVC. Needs a CSI snapshotter + a VolumeSnapshotClass.
   volumeSnapshot:
     # -- Schedule a CronJob that creates a CSI VolumeSnapshot of the lakehouse PVC; needs a CSI snapshotter and a VolumeSnapshotClass. Off by default.
@@ -1023,8 +1005,6 @@ objectStore:
       catalog: "arn:aws:iam::000000000000:role/lance-vend"
       # -- The role maintenance's token is exchanged for.
       maintenance: "arn:aws:iam::000000000000:role/rask-maintenance"
-      # -- The role the control-root backup's token is exchanged for (`backups.controlRoot`).
-      backup-control-root: "arn:aws:iam::000000000000:role/rask-backup-control-root"
     # -- Store identities of the release's namespace outside the lakehouse's own workloads, as `{<ServiceAccount name>: [<policy statement>, ...]}`: each ServiceAccount is rendered with no token mounted, and on the development store the provisioning hook writes its statements as the canned policy its token's subject names, beside the workloads' own, so the hook's prune keeps it. Empty: no other identity holds a store session.
     extra: {} # @schema additionalProperties: true
   # A CLIENT'S OWN BUCKETS AND STORE IDENTITIES ON THE DEVELOPMENT STORE. A client in a namespace of its own declares them
@@ -1062,7 +1042,7 @@ objectStore:
   # development store — pair with objectStore.enabled=false to use the platform's S3.
   # -- S3 endpoint the apps use instead of the development store; pair with `objectStore.enabled=false`. Empty uses the development store. https on a real deployment: the render refuses an http one.
   externalEndpoint: "" # e.g. https://s3.us-east-1.amazonaws.com
-  # -- NetworkPolicy egress rules ({to, ports}) admitting the pods that hold a store session (the catalog, maintenance and its workers, the backup Jobs) to the platform's S3 at `externalEndpoint` and to its STS, at the port a policy sees. Required under networkPolicy.enabled while `enabled` is false.
+  # -- NetworkPolicy egress rules ({to, ports}) admitting the pods that hold a store session (the catalog, maintenance and its workers) to the platform's S3 at `externalEndpoint` and to its STS, at the port a policy sees. Required under networkPolicy.enabled while `enabled` is false.
   egress: []
   # THE STORE'S CHANGE EVENTS (ADR 0198 §3). The store's event of an object write under a table, on the bus subject
   # `store.events` (the chart's stream Job declares STORE_EVENTS over it), holds that table's pass a few minutes out, and

@@ -138,15 +138,14 @@ def test_a_control_prefix_is_never_walked(tmp_path: Path) -> None:
     catalog's `__manifest` or a loose file as one: a dead end filed as `IncompleteScan` BLOCKS the purge for a coverage
     gap that cannot exist.
 
-    `_backups` holds the snapshots `scripts/control_root_backup.py` writes as
-    `_backups/control/<timestamp>/…`, which nest deeper than `discovery_max_depth`. Measured on the
-    deployed release 2026-09-16: the incomplete list was three `depth limit reached at
-    s3://lance-catalog/_backups/control/<timestamp>` entries, all backups, against 932 orphan files
-    across 8 datasets the purge could not touch. The depth bound itself stays loud for a governed
-    dataset nested too deep; what is not a coverage gap is failing to reach into a directory no dataset
-    may live in.
+    `_staging` holds a distributed write's output before its merge, which may nest deeper than `discovery_max_depth`. A
+    walk that entered such a prefix filed it as truncated: measured on the deployed release 2026-09-16 under the
+    control-root backup's `_backups/`, three `depth limit reached` entries against 932 orphan files across 8 datasets
+    the purge could not touch. The depth bound itself stays loud
+    for a governed dataset nested too deep; what is not a coverage gap is failing to reach into a directory no governed
+    dataset lives in.
     """
-    (tmp_path / "_backups/control/20260914T163435Z/registry/deep/deeper").mkdir(parents=True)
+    (tmp_path / "_staging/write-7/part/deep/deeper").mkdir(parents=True)
     lance.write_dataset(pa.table({"id": [1]}), str(tmp_path / "real.lance"))
     # The catalog's own `__manifest` is a Lance dataset too, and a loose file is no dataset: neither is reported.
     lance.write_dataset(pa.table({"id": [1]}), str(tmp_path / "__manifest"))

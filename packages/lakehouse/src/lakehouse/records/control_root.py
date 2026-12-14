@@ -1,4 +1,4 @@
-"""Where the records the object store keeps for the catalog live: the control root, and the credential that reaches it."""
+"""The catalog's control root on the object store, and the credential that reaches it."""
 
 from pydantic import BaseModel, Field
 
@@ -9,8 +9,8 @@ __all__ = ["ControlRoot"]
 
 
 class ControlRoot(BaseModel):
-    """The control root and the options that reach it: a table's commit turns, history fences, file identities and
-    commit records are kept there, by the table's uuid."""
+    """The control root and the options that reach it: the root of the estate's own warehouse, which no registered
+    location may equal or contain."""
 
     control_root: str
     storage_options: StorageOptions = Field(default_factory=StorageOptions)

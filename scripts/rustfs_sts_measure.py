@@ -32,9 +32,9 @@ from botocore.credentials import Credentials
 from botocore.exceptions import ClientError
 from pydantic import BaseModel, ConfigDict, Field
 
-from lakehouse.records.record_store import get_record, put_record
 from lakehouse.storage.client import S3Client
-from lakehouse.storage.options import StorageOptions
+from lakehouse.storage.objectfs import fs_and_base
+from lakehouse.storage.options import StorageOptions, object_client
 
 
 if TYPE_CHECKING:
@@ -228,7 +228,8 @@ def write_session() -> None:
         "allow_http": "true",
     }
     _lance_writes_with_the_vended_session(options)
-    _pyarrow_writes_records_with_the_own_pair(options)
+    _a_service_writes_with_its_own_pair()
+    _pyarrow_is_refused_the_bucket_check_with_a_vended_session(options)
 
 
 def _lance_writes_with_the_vended_session(options: dict[str, str]) -> None:
@@ -257,24 +258,32 @@ def _lance_writes_with_the_vended_session(options: dict[str, str]) -> None:
         )
 
 
-def _pyarrow_writes_records_with_the_own_pair(options: dict[str, str]) -> None:
-    """The record store writes with a service's own pair; a prefix-scoped session is refused pyarrow's HeadBucket."""
-    # The record store is pyarrow's S3FileSystem, and rask writes it with a service's own scoped pair (the catalog's,
-    # maintenance's), never a vended session: `lakehouse.records.record_store.put_record`.
-    own = StorageOptions.from_flat(
-        {"endpoint": ENDPOINT, "aws_access_key_id": "catalog", "aws_secret_access_key": CATALOG_SECRET, "region": REGION, "allow_http": "true"}
+def _a_service_writes_with_its_own_pair() -> None:
+    """A service writes with its own scoped pair through the object client."""
+    # A service's own writes outside a table (the catalog's bucket marks, a reclaim's deletes) go through the object
+    # client with its own scoped pair, never a vended session (`lakehouse.storage.options.object_client`).
+    own = object_client(
+        StorageOptions.from_flat(
+            {"endpoint": ENDPOINT, "aws_access_key_id": "catalog", "aws_secret_access_key": CATALOG_SECRET, "region": REGION, "allow_http": "true"}
+        )
     )
     try:
-        put_record("s3://tenant-a", own, "_locations/x.json", record={"k": "v"})
-        back = get_record("s3://tenant-a", own, "_locations/x.json", event="measure")
-        record(back == {"k": "v"}, "pyarrow's record-store write (multipart) with the scoped user's own pair, read back", f"read {back}")
+        own.put_object(Bucket="tenant-a", Key="_probe/x.json", Body=b'{"k": "v"}')
+        back = json.loads(own.get_object(Bucket="tenant-a", Key="_probe/x.json")["Body"].read())
+        record(back == {"k": "v"}, "the object client's write with the scoped user's own pair, read back", f"read {back}")
     except Exception as exc:  # noqa: BLE001 — a measurement: each check reports what it answered, and a failed one exits non-zero
-        record(False, "pyarrow's record-store write (multipart) with the scoped user's own pair, read back", f"{type(exc).__name__}: {str(exc)[:200]}")
+        record(False, "the object client's write with the scoped user's own pair, read back", f"{type(exc).__name__}: {str(exc)[:200]}")
+
+
+def _pyarrow_is_refused_the_bucket_check_with_a_vended_session(options: dict[str, str]) -> None:
+    """A prefix-scoped write session is refused the HeadBucket pyarrow asks before a write."""
     # pyarrow checks the bucket with HeadBucket before it writes, which RustFS authorizes as an unprefixed
     # s3:ListBucket (`rustfs@1.0.3:rustfs/src/storage/access.rs:2955-2960`), so a prefix-scoped session is refused it:
     # a vended credential writes through Lance's object_store, which never asks.
     try:
-        put_record("s3://tenant-a/t1", StorageOptions.from_flat(options), "_locations/x.json", record={"k": "v"})
+        fs, base = fs_and_base("s3://tenant-a/t1", StorageOptions.from_flat(options))
+        with fs.open_output_stream(f"{base}/_probe/x.json") as stream:
+            stream.write(b'{"k": "v"}')
         record(False, "a prefix-scoped write session is refused pyarrow's HeadBucket on the bucket root", "the write succeeded")
     except OSError as exc:
         record("ACCESS_DENIED" in str(exc), "a prefix-scoped write session is refused pyarrow's HeadBucket on the bucket root", f"{str(exc)[:120]}")

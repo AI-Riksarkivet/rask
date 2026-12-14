@@ -6,8 +6,8 @@ not run), **open** (neither).
 
 | Operation | Who uses it in rask | Status | Evidence |
 |---|---|---|---|
-| PutObject `If-None-Match: *` → 412, one winner under contention | Lance commit (put-if-not-exists, `lance_docs/lance/format/table/transaction.md` § Commit Protocol), registry create (`packages/lakehouse/src/lakehouse/storage/conditional_records.py`, `create_json`), the catalog's warehouse validate probe (`services/catalog/src/catalog/api/v1/endpoints/warehouses.py:1289-1291`) | measured (16×20 race) + gated | `implemented_tests.txt:355-363`; lock re-check `rustfs@1.0.3:crates/ecstore/src/set_disk/ops/object.rs:4715-4728` |
-| PutObject `If-Match: <etag>` | registry read-modify-write (`storage/conditional_records.py`, `replace_json`) | measured + gated | `rustfs@1.0.3:crates/ecstore/src/set_disk/core/io_primitives.rs:6425-6431` |
+| PutObject `If-None-Match: *` → 412, one winner under contention | Lance commit (put-if-not-exists, `lance_docs/lance/format/table/transaction.md` § Commit Protocol), the catalog's warehouse validate probe (`services/catalog/src/catalog/api/v1/endpoints/warehouses.py:1289-1291`) | measured (16×20 race) + gated | `implemented_tests.txt:355-363`; lock re-check `rustfs@1.0.3:crates/ecstore/src/set_disk/ops/object.rs:4715-4728` |
+| PutObject `If-Match: <etag>` | no rask caller | measured + gated | `rustfs@1.0.3:crates/ecstore/src/set_disk/core/io_primitives.rs:6425-6431` |
 | CompleteMultipartUpload conditional | Lance large commit | gated + source | `implemented_tests.txt:470-472`; `rustfs@1.0.3:crates/ecstore/src/set_disk/ops/multipart.rs:2702-2742` |
 | Multipart from pyarrow 25 (`STREAMING-UNSIGNED-PAYLOAD-TRAILER`) | a service's own pyarrow writes on its own session | measured on 1.0.1 and 1.0.3; refused by alpha.60 | `.dagger/storage.go`; audit § Measured |
 | HeadBucket (pyarrow's bucket check before a write) | no rask path through a vended credential | measured: refused to a prefix-scoped session | `rustfs@1.0.3:rustfs/src/storage/access.rs:2955-2960` |
@@ -19,7 +19,7 @@ not run), **open** (neither).
 | STS AssumeRole + session token on every call | no rask caller (ADR 0170) | measured | `rustfs@1.0.3:rustfs/src/admin/handlers/sts.rs:212-333` |
 | AssumeRoleWithWebIdentity for a ServiceAccount token, the canned policy its `sub` names, an inline session policy | the catalog's own IO and every vend (`vending.mode: web_identity`, ADR 0170) | measured on 1.0.3 (stand-in issuer, `scripts/rustfs_web_identity_measure.py`) | `sts.rs:399-441`; `rustfs@1.0.3:crates/iam/src/federation/mapper.rs:257-298` |
 | HEAD of a missing key under a prefix-scoped policy | Lance probes | open: `test_head_object_404_with_policy_prefix` is unimplemented (403 possible where AWS answers 404) | `rustfs@1.0.3:scripts/s3-tests/unimplemented_tests.txt` |
-| Conditional DeleteObject (`If-Match`) | none found in `storage/conditional_records.py` | excluded from the gate | `rustfs@1.0.3:scripts/s3-tests/excluded_tests.txt:138-156` |
+| Conditional DeleteObject (`If-Match`) | no rask caller | excluded from the gate | `rustfs@1.0.3:scripts/s3-tests/excluded_tests.txt:138-156` |
 | CopyObject with destination conditions | none | source: parsed and checked; atomicity under contention not traced | `rustfs@1.0.3:rustfs/src/storage/options.rs:476-495` |
 
 ## Limits

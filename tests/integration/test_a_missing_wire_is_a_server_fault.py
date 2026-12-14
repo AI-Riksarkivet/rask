@@ -201,7 +201,7 @@ def _answered(status: int, code: str) -> ClientError:
 
 
 def _reworded(cause: Exception) -> OSError:
-    """A record seam's ``OSError``, chained to the client's own failure as `record_store` chains it."""
+    """A store seam's ``OSError``, chained to the client's own failure as `store_call` chains it."""
     try:
         raise OSError("the store refused writing the record") from cause
     except OSError as reworded:

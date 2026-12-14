@@ -56,7 +56,7 @@ acknowledgement lifts.
 THE SECRETS THE STORE MUST HOLD. Nothing seeds the platform's store and no credential is a chart value, so an
 unprovisioned secret is a fail-closed outage at first use, not a fallback. Each secret has exactly the readers it is for:
 - No object-store credential is a secret ([[XC-083]], [[XC-084]], ADR 0170, ADR 0197). Every lakehouse workload that
-  reaches the store (the catalog, maintenance and the control-root backup CronJob) projects a token for
+  reaches the store (the catalog and maintenance) projects a token for
   `objectStore.identity.audience` and exchanges it through STS `AssumeRoleWithWebIdentity`; the object store trusts the
   cluster's ServiceAccount issuer for that audience and grants each account's subject,
   `system:serviceaccount:<namespace>:<release>-sa-<component>`, the policy the ConfigMap

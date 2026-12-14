@@ -41,8 +41,7 @@ Postgres is reached through the `postgres` row of `lance.platformEgress`, for th
 ## `values: {{- toYaml (concat (include "lance.objectStoreClients" . | fromJsonArray) (list "object-store-provisioning" "bucket-events")) | nindent 18 }}`
 
 THE STORE ADMITS EXACTLY THE PODS THAT DIAL IT, by component label: every pod holding a store session
-(`lance.objectStoreClients`: the data-plane services, maintenance's workers and the control-root backup Job, writing under
-`_backups/`), the same list the platform's S3 is reached from, so the dev store's ingress and the platform's egress
+(`lance.objectStoreClients`: the data-plane services and maintenance's workers), the same list the platform's S3 is reached from, so the dev store's ingress and the platform's egress
 cannot drift; the provisioning hook (`object-store-provisioning`), which creates every platform bucket and every canned
 policy and so must reach the store before anything else can; and the store fixture's own `bucket-events` Job, which
 configures each bucket's change events with the root. A pod absent from the list is dropped in silence under

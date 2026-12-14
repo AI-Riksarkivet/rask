@@ -256,11 +256,6 @@ ignore_imports =
     lakehouse.records.namespace_index -> lakehouse.storage.objectfs
     lakehouse.records.namespace_index -> lakehouse.storage.options
     lakehouse.records.project_records -> lakehouse.database
-    lakehouse.records.record_store -> lakehouse.storage.errors
-    lakehouse.records.record_store -> lakehouse.storage.objectfs
-    lakehouse.records.record_store -> lakehouse.storage.options
-    lakehouse.records.record_store -> lakehouse.storage.stored_objects
-    lakehouse.records.record_store -> lakehouse.storage.uri
     lakehouse.records.table_rows -> lakehouse.database
     lakehouse.records.table_rows -> lakehouse.lancekit.base_refs
     lakehouse.records.table_rows -> lakehouse.naming

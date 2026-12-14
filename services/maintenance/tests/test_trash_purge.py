@@ -418,31 +418,29 @@ def test_a_store_root_location_is_refused(maintenance_database: Database, catalo
 
 
 def test_a_control_prefix_location_is_refused(maintenance_database: Database, catalog_database: PostgresDatabase, tmp_path: Path) -> None:
-    """The estate's OWN state lives under those prefixes — the registries, the claims, the manifest.
+    """The estate's OWN state lives under those prefixes: the namespace index and a distributed write's staging.
 
-    Checked on EVERY path segment, not just the last: ``…/_file_identities/x.json`` names a file inside the commit
-    records, and a final-segment-only rule would cheerfully delete it.
+    Checked on EVERY path segment, not just the last: ``…/_staging/x.lance`` names a file inside a distributed write's
+    staging area, and a final-segment-only rule would cheerfully delete it.
 
-    Judged at the place the purge deletes, the location as it decodes ([[LH-319]]): ``%5Ffile_identities`` opens
-    ``_file_identities``,
+    Judged at the place the purge deletes, the location as it decodes ([[LH-319]]): ``%5Fstaging`` opens ``_staging``,
     and a spelling that names no single place once decoded (``x/%2e%2e``) is refused before any path rule.
     """
     estate = _Estate(tmp_path, maintenance_database, catalog_database)
     estate.create_table("team", "orders")
     before = _fingerprint(estate.data)
     estate.put_record("evil_manifest", location=f"{estate.data_root}/__manifest")
-    estate.put_record("evil_nested", location=f"{estate.data_root}/_file_identities/some-record.json")
-    # [[LH-279]] The catalog's base records: purging one would un-sanction a recorded clone source.
-    estate.put_record("evil_identities", location=f"{estate.data_root}/_file_identities")
-    estate.put_record("evil_encoded", location=f"{estate.data_root}/%5Ffile_identities/another-record.json")
-    estate.put_record("evil_dotdot", location=f"{estate.data_root}/x/%2e%2e/_file_identities")
+    estate.put_record("evil_nested", location=f"{estate.data_root}/_staging/some-write.lance")
+    estate.put_record("evil_staging", location=f"{estate.data_root}/_staging")
+    estate.put_record("evil_encoded", location=f"{estate.data_root}/%5Fstaging/another-write.lance")
+    estate.put_record("evil_dotdot", location=f"{estate.data_root}/x/%2e%2e/_staging")
 
     out = _run(estate)
 
     assert out.purged == []
     reasons = {r.id: r.reason for r in out.refused}
-    assert sorted(reasons) == ["evil_dotdot", "evil_encoded", "evil_identities", "evil_manifest", "evil_nested"]
-    assert all("control prefix" in reasons[record] for record in ("evil_encoded", "evil_manifest", "evil_nested", "evil_identities")), reasons
+    assert sorted(reasons) == ["evil_dotdot", "evil_encoded", "evil_manifest", "evil_nested", "evil_staging"]
+    assert all("control prefix" in reasons[record] for record in ("evil_encoded", "evil_manifest", "evil_nested", "evil_staging")), reasons
     assert "names no single place" in reasons["evil_dotdot"], reasons["evil_dotdot"]
     assert _fingerprint(estate.data) == before
 

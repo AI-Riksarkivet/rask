@@ -40,7 +40,3 @@ overview see [Packages → Storage](../packages/storage.md).
 ## Objects by key
 
 ::: lakehouse.storage.stored_objects
-
-## Writes the store arbitrates
-
-::: lakehouse.storage.conditional_records

@@ -37,14 +37,6 @@ class Discovery(BaseModel):
 #: root's children only into `tree/` — but on the run that CREATES the destination the parent is still a
 #: plain directory, and a crash inside that window leaves the set findable. One underscore, so the
 #: `__`-prefix rule above does not cover it.
-#: `_backups` earns its place for a reason the others do not have. The rest are skipped because probing
-#: them is wasted round-trips; this one BLOCKS RECLAMATION. `control_root_backup.py` writes
-#: `_backups/control/<timestamp>/…`, which nests past `discovery_max_depth`, so the walk would record an
-#: `IncompleteScan` — and `report_is_clean` refuses to certify an estate with anything incomplete, which
-#: gates the #79 purge. Measured on the deployed release 2026-09-16: three incomplete entries, all
-#: backup snapshots, against 932 orphan files across 8 datasets the purge could not touch.
-#: The record prefixes whose records are rows of the catalog's database (`_file_identities`, `_maintenance_files`, …) hold
-#: only control-root JSON an upgraded estate left, never a dataset.
 #: The set is the estate's one list (:data:`lakehouse.records.control_prefixes.CONTROL_PREFIXES`), which the
 #: catalog's destructive drop and the purge refuse a location crossing.
 
@@ -97,7 +89,7 @@ def discover_datasets(fs: pafs.FileSystem, bucket: str, *, max_depth: int = 3) -
     (bounded by ``max_depth``). Nothing inside a dataset is walked, its branches included: a branch is part of its
     table, whose pass lists its branches through Lance's own ``branches.list()`` and maintains each
     (``table_pass._datasets_of``), and the drift report judges a table by its root. Skips ``__`` bookkeeping dirs (the
-    catalog's ``__manifest``) and the control-plane registries (``_file_identities``, ``_maintenance_files`` …) — no dataset
+    namespace index ``__manifest``) and the estate's own segments (``control_prefixes.CONTROL_PREFIXES``) — no dataset
     ever lives under them, and probing them is wasted S3 round-trips on the hot discovery path.
 
     The catalog lays top-level tables out as ``<uuid>_<table_id>/``, but a registered table's dataset
