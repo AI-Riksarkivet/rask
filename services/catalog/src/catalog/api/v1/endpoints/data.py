@@ -47,7 +47,6 @@ from catalog.api.dependencies import (
     RunDep,
     SettingsDep,
     StorageOptionsDep,
-    TurnReadsDep,
 )
 from catalog.api.rask_params import RaskDataBase, RaskExternalBlobBase
 from catalog.api.security import Caller, CurrentToken
@@ -231,7 +230,6 @@ async def insert_into_table(
     run: RunDep,
     resolver: ResolverDep,
     database: DatabaseDep,
-    turn_reads: TurnReadsDep,
     data: Annotated[bytes, Body(media_type=ARROW_STREAM_MEDIA_TYPE)],
     mode: str | None = None,
     branch: Annotated[str | None, Query(description="The ref to insert into. Omit for main.")] = None,
@@ -268,7 +266,7 @@ async def insert_into_table(
     declared = await lineage_deps.declare_inputs(database=database, resolver=resolver, run=run, table=table)
     # A held commit turn is waited out here, in the event loop, so a writer waiting on it holds no request thread
     # ([[LH-259]]); the insert asks again right before Lance commits it.
-    await table.wait_for_turn_in_loop(version_retention.recorded_branch(branch), reads=turn_reads)
+    await table.wait_for_turn_in_loop(version_retention.recorded_branch(branch))
     response, landed_before = await _keyed_commit(
         converge,
         InsertIntoTableResponse,

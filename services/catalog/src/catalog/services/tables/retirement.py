@@ -268,7 +268,7 @@ async def destroy_held[T](held: HeldDrop, *, so: StorageOptions, owe: Callable[[
         if before.holds_a_dataset:
             await held.confirm()
         else:
-            await object_endings.end_what_it_keeps(held.settings, held.database, "table", uuid=dropping.table_uuid)
+            await object_endings.end_what_it_keeps(held.database, "table", uuid=dropping.table_uuid)
         raise
     except CommitOutcomeUnknownError:
         # The mark may have applied, and the catalog settles the drop where it did.
@@ -314,7 +314,7 @@ async def _end_destroyed(held: HeldDrop, ending: FiledEnding | None) -> None:
         await run_in_threadpool(clone_endings.clear_ending, held.database, ending)
     # What was kept for the table under its uuid ends with it ([[LH-523]]), its own row included; a table created later
     # at this name holds another uuid, so nothing left here could govern it.
-    await object_endings.end_what_it_keeps(held.settings, held.database, "table", uuid=table_uuid)
+    await object_endings.end_what_it_keeps(held.database, "table", uuid=table_uuid)
 
 
 async def settle_a_restored_table(ns: LanceNamespace, database: Database, *, table: ResolvedTable, canonical: str) -> ResolvedTable:

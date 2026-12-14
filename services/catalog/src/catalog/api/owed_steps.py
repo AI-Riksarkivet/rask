@@ -180,7 +180,7 @@ async def _settle_on_the_row(settings: Settings, database: Database, record: Tra
     """
     destroyed = record.owed_step == "drop" and record.kind == "table" and record.is_residue
     if destroyed and record.location and await run_in_threadpool(destroy.holds_only_its_marker, record.location, settings.storage_options()):
-        await object_endings.end_what_it_keeps(settings, database, "table", uuid=record.uuid)
+        await object_endings.end_what_it_keeps(database, "table", uuid=record.uuid)
         return True
     async with database.writing() as session:
         return await trashing.settle(session, record, restored=restored)

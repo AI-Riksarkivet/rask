@@ -259,11 +259,6 @@ async def _build(app: FastAPI, settings: Settings, *, stack: AsyncExitStack, loo
     and its background loops and tasks started on ``loops``."""
     await _open_the_database(app, settings, stack=stack)
     secrets, namespace = await _open_the_store(app, settings, stack=stack, loops=loops)
-    # THE THREADS A DOOR'S WAIT FOR A COMMIT TURN READS THE TURN RECORD ON ([[LH-259]]): a set of their own, so a burst of
-    # writers waiting for one table holds no request thread and queues none of this process's own work behind the read
-    # they share. Built per start and ended with it (`catalog.api.dependencies.get_turn_reads`).
-    app.state.turn_reads = ThreadSet("commit-turn-reads")
-    stack.push_async_callback(run_in_threadpool, app.state.turn_reads.close)
     await _attach_authorization_and_vending(app, settings, stack=stack, loops=loops)
     # THIS PROCESS'S ONE CONNECTION TO THE BUS ([[XC-199]]), as the catalog's own bus user, which both emitters and the
     # relay of events owed publish on (`lakehouse.events.bus`). A loop of `loops` connects it behind the start and keeps it,

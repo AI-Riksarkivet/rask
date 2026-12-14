@@ -205,7 +205,7 @@ async def _live_table_locations(ns: LanceNamespace | None, subtrees: list[Namesp
 
 async def forget_trashed(settings: CatalogStore, database: Database, entry: TrashRecord, *, purge: bool) -> None:
     """End what one trashed object kept for an undrop besides its grants, as the trash's own ending does
-    (:func:`catalog.services.object_endings.end_what_it_keeps`): its records, a table's base record, then its row.
+    (:func:`catalog.services.object_endings.end_what_it_keeps`): a table's base record, then its row.
 
     A purge deletes a trashed table's data directories before its base record ([[LH-286]]): they are on approved bases,
     which the bucket purge does not reach, and nothing names them once the record is gone. Without one the bytes stay,

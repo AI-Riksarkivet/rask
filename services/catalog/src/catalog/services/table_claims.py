@@ -35,15 +35,14 @@ from catalog.core.base_judge import BaseJudge
 from catalog.core.config import CatalogStore
 from catalog.core.namespace import open_resolved_dataset, open_resolved_dataset_unchecked
 from catalog.core.version_retention import recorded_branch
-from catalog.services import commit_rows, contracts, hidden_branch_rows, provenance, table_rows
+from catalog.services import commit_rows, commit_turns, contracts, hidden_branch_rows, provenance, table_rows
 from catalog.services.hidden_branch_rows import HiddenBranch
 from catalog.services.object_uuids import UnidentifiedTableError
 from catalog.services.table_governance import TableGovernance, read_governance
 from lakehouse.database import Database
 from lakehouse.governed import fga_ids
 from lakehouse.naming import CATALOG_DELIMITER
-from lakehouse.process.own_threads import ThreadSet
-from lakehouse.records import commit_turns, committed_files, history_holds
+from lakehouse.records import committed_files, history_holds
 from lakehouse.records import table_rows as rows
 from lakehouse.records.control_root import ControlRoot
 from lakehouse.records.table_rows import TableRow
@@ -292,24 +291,22 @@ class DoorTable:
         self.require_named()
         return native.call(via if via is not None else self._ns, method, *args)
 
-    def finalize_version(self, request: CreateTableVersionRequest, *, turn: str | None = None) -> Any:  # noqa: ANN401 — the backend's own answer, as `native.call` types it
-        """Finalize a catalog door's version through the backend's put-if-not-exists (:meth:`write_natively`), once no commit
-        but the one holding ``turn`` holds the commit turn of the ref it names ([[LH-259]],
-        :mod:`lakehouse.records.commit_turns`).
+    def finalize_version(self, request: CreateTableVersionRequest) -> Any:  # noqa: ANN401 — the backend's own answer, as `native.call` types it
+        """Finalize a catalog door's version through the backend's put-if-not-exists (:meth:`write_natively`). Its commit
+        waited for the ref's turn first (:meth:`wait_for_turn`, [[LH-259]]), so a refused wait is an attempt refused before
+        its finalize.
 
         Raises:
             ConcurrentModificationError: Another writer took the version first.
             TableChangedError: The table changed since the request's resolution.
-            TurnWaitRefusedError: Every seat a thread waits in was taken.
             UnidentifiedTableError: The table's location carries no claim recording a uuid.
         """
-        self.wait_for_turn(recorded_branch(request.branch), mine=turn)
         return self.write_natively("create_table_version", request)
 
     def finalize_staged_version(self, request: CreateTableVersionRequest, *, writer: commit_turns.Writer | None, kept: bool) -> Any:  # noqa: ANN401 — the backend's own answer, as `native.call` types it
         """Finalize a stock writer's staged version through the backend's put-if-not-exists (:meth:`write_natively`), once
-        its door waited out a door's commit turn in the event loop (:meth:`wait_for_turn_in_loop`), which answered whether
-        the record ``kept`` the turn ``writer`` was handed when it lost a race before ([[LH-259]]).
+        its door waited out a door's commit turn in the event loop (:meth:`wait_for_doors_turn_in_loop`), which answered
+        whether the ref's row ``kept`` the turn ``writer`` was handed when it lost a race before ([[LH-259]]).
 
         A writer that loses the race is handed the ref's next turn (:meth:`hand_turn`), so its retry, staged again under the
         same transaction, finalizes before the catalog's own writers of the ref. A retry that reaches its finalize releases
@@ -333,12 +330,12 @@ class DoorTable:
             raise
         finally:
             if kept and not handed and token is not None:
-                self._turns().release(token)
+                self._turns().release(ref, token)
 
     def hand_turn(self, ref: str | None, writer: commit_turns.Writer | None) -> bool:
         """Hand ``ref``'s next turn to the stock writer whose commit just lost its race, unless another commit holds the turn
-        now or ``writer`` let a handed turn lapse unused within the cooldown; whether it was handed. Never raises: the writer's
-        409 is the answer, and a turn not handed leaves its retry an ordinary race.
+        now; whether it was handed. Never raises: the writer's 409 is the answer, and a turn not handed leaves its retry an
+        ordinary race.
 
         A commit whose staged version another writer took is the loser, whether its finalize lost or ``version/create``
         found the version taken before judging it; a version/create naming a version beyond the next is refused before.
@@ -354,55 +351,57 @@ class DoorTable:
 
     def wait_for_turn(self, ref: str | None, *, mine: str | None = None) -> None:
         """Return once no commit but the one holding ``mine`` holds ``ref``'s commit turn: a write Lance commits itself asks
-        this right before it, and every finalize of a door's commit does (:meth:`finalize_version`). The calling thread
-        sleeps while it waits, in one of a bounded number of seats.
+        this right before it, and every attempt of a door's commit does before its finalize (:meth:`finalize_version`). The calling thread
+        waits in one of a bounded number of seats.
 
         Raises:
             TurnWaitRefusedError: Every seat a thread waits in was taken ([[LH-259]]).
             UnidentifiedTableError: The table's location carries no claim recording a uuid.
+            ServiceUnavailableError: The catalog's database did not answer.
         """
         try:
             self._turns().wait(ref, mine=mine)
         except commit_turns.CommitTurnBusyError as exc:
             raise TurnWaitRefusedError(f"commit refused: {exc}; retry it") from exc
 
-    async def wait_for_turn_in_loop(self, ref: str | None, *, reads: ThreadSet, mine: str | None = None) -> bool:
+    async def wait_for_turn_in_loop(self, ref: str | None, *, mine: str | None = None) -> bool:
         """:meth:`wait_for_turn` from the event loop, holding no request thread while it waits, so a door awaits it before
         it enters the thread pool ([[LH-259]]; measured 2026-10-31: 50 writers waiting in threads made a describe of another
-        table wait 26.8 s); then whether the record keeps a turn under ``mine``, read from the store
-        (:meth:`commit_turns.TableTurns.keeps`). The record is read on ``reads``, the turn reads' own threads, which the
-        catalog's start builds and ends.
+        table wait 26.8 s); then whether the ref's row keeps a turn under ``mine``, read from the database once the wait
+        ends (:meth:`commit_turns.TableTurns.wait_in_loop`).
 
         Raises:
             UnidentifiedTableError: The table's location carries no claim recording a uuid.
+            ServiceUnavailableError: The catalog's database did not answer.
         """
-        return await self._turns().wait_in_loop(ref, reads=reads, mine=mine)
+        return await self._turns().wait_in_loop(ref, mine=mine)
 
-    async def wait_for_doors_turn_in_loop(self, ref: str | None, *, reads: ThreadSet, mine: str | None = None) -> bool:
+    async def wait_for_doors_turn_in_loop(self, ref: str | None, *, mine: str | None = None) -> bool:
         """:meth:`wait_for_turn_in_loop`, waiting out only a catalog door's turn, never one handed to a stock writer, which a
         stock writer's peers race.
 
         Raises:
             UnidentifiedTableError: The table's location carries no claim recording a uuid.
+            ServiceUnavailableError: The catalog's database did not answer.
         """
-        return await self._turns().wait_doors_in_loop(ref, reads=reads, mine=mine)
+        return await self._turns().wait_doors_in_loop(ref, mine=mine)
 
     @contextmanager
     def commit_turn(self, ref: str | None) -> Generator[str]:
         """``ref``'s commit turn held while the block runs, its token handed to the block: every other finalize of the ref
-        waits until the block ends, or the turn lapses (:data:`lakehouse.records.commit_turns.HOLD`).
+        waits until the block ends, or the turn lapses (:data:`catalog.services.commit_turns.HOLD`).
 
         Raises:
-            CommitTurnBusyError: Every round of the take lost to another writer of the turn's record; the block did not run.
+            CommitTurnBusyError: Another commit still held the turn after the wait, or the table's row went; the block did
+                not run.
             UnidentifiedTableError: The table's location carries no claim recording a uuid.
+            ServiceUnavailableError: The catalog's database did not answer the take.
         """
         with self._turns().held(ref) as token:
             yield token
 
     def _turns(self) -> commit_turns.TableTurns:
-        return commit_turns.TableTurns(
-            control_root=self._claims.control_root, storage_options=self._claims.storage_options, table_uuid=self._resolved.require_uuid()
-        )
+        return commit_turns.TableTurns(database=self._database, table_uuid=self._resolved.require_uuid())
 
     def open(self, so: StorageOptions, *, version: int | None = None, branch: str | None = None) -> lance.LanceDataset:
         """The checked open of the ref named at the location (``namespace.open_resolved_dataset``), once it still holds the table (:meth:`require_held`).

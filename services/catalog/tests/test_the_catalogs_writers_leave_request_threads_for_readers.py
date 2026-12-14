@@ -8,14 +8,13 @@ read always finds a thread ([[XC-204]]). A pool the catalog is not given a bound
 import pytest
 from pydantic import ValidationError
 
-from catalog.core.config import Settings
-from lakehouse.records.commit_turns import THREAD_WAITERS
+from catalog.core.config import COMMIT_TURN_THREAD_WAITERS, Settings
 
 
 @pytest.mark.parametrize(
     ("threads", "writes"),
     [
-        pytest.param("16", str(16 - THREAD_WAITERS - 1), id="writers-one-thread-short-of-the-pool"),
+        pytest.param("16", str(16 - COMMIT_TURN_THREAD_WAITERS - 1), id="writers-one-thread-short-of-the-pool"),
         pytest.param(None, "0", id="a-pool-the-catalog-is-given-no-bound-for"),
     ],
 )
@@ -32,7 +31,7 @@ def test_a_pool_that_keeps_a_thread_from_its_writers_is_taken(threads: str | Non
 @pytest.mark.parametrize(
     ("writes", "refusal"),
     [
-        pytest.param(str(16 - THREAD_WAITERS), "must stay below LANCE_REQUEST_THREADS", id="writers-reach-the-pool"),
+        pytest.param(str(16 - COMMIT_TURN_THREAD_WAITERS), "must stay below LANCE_REQUEST_THREADS", id="writers-reach-the-pool"),
         pytest.param("0", "admits every write at once", id="no-cap-on-writes"),
     ],
 )

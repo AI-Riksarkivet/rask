@@ -50,16 +50,14 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel
 
 from catalog.core import manifest_bytes
-from catalog.services import commit_rows, contracts, table_claims
+from catalog.services import commit_rows, commit_turns, contracts, table_claims
 from catalog.services.tables import commits
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
+from lakehouse.database import Database
 from lakehouse.governed import fga_reads, fga_writes
 from lakehouse.governed.audit import AUDIT_LOGGER
 from lakehouse.lancekit import manifest_wire
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.process.own_threads import ThreadSet
-from lakehouse.records import commit_turns
-from lakehouse.storage import conditional_records
 from lakehouse.storage.client import S3Client
 from lakehouse.storage.options import StorageOptions
 from tests import seeding
@@ -1532,7 +1530,7 @@ def test_a_retry_of_an_in_flight_commit_leaves_the_record_its_twin_made(
     posted: list[str] = []
     twins: list[int] = []
 
-    async def _a_twin_while_waiting(table: table_claims.DoorTable, ref: str | None, *, reads: ThreadSet, mine: str | None = None) -> bool:
+    async def _a_twin_while_waiting(table: table_claims.DoorTable, ref: str | None, *, mine: str | None = None) -> bool:
         if posted:
             raise table_claims.TurnWaitRefusedError("every seat a commit waits in is taken")
         described = await asyncio.to_thread(httpx.post, f"{served.url}/v1/table/lance_catalog$db$t/describe", json={"vend_credentials": False}, headers=_TOKEN)
@@ -1543,7 +1541,7 @@ def test_a_retry_of_an_in_flight_commit_leaves_the_record_its_twin_made(
         twins.append(
             (await asyncio.to_thread(httpx.post, f"{served.url}/v1/table/lance_catalog$db$t/version/create", json=request, headers=_TOKEN)).status_code
         )
-        return await waited(table, ref, reads=reads, mine=mine)
+        return await waited(table, ref, mine=mine)
 
     stock = _created(served)
     monkeypatch.setattr(table_claims.DoorTable, "wait_for_doors_turn_in_loop", _a_twin_while_waiting)
@@ -1703,16 +1701,14 @@ def test_a_stock_schema_change_that_loses_to_a_writer_appending_through_insert_h
     assert writer.failed == []
 
 
-def _turns(stock: lance_namespace.LanceNamespace, tmp_path: Path) -> commit_turns.TableTurns:
-    """The commit turns of ``_APPENDED_TO`` on the served catalog's control root, where a door's commit or a lost race takes
-    them."""
+def _turns(stock: lance_namespace.LanceNamespace, database: Database) -> commit_turns.TableTurns:
+    """The commit turns of ``_APPENDED_TO`` in the served catalog's database, reached as the catalog through a pool of the
+    test's own, as another replica reaches them."""
     described = stock.describe_table(lance_namespace.DescribeTableRequest(id=_APPENDED_TO))
-    return commit_turns.TableTurns(
-        control_root=str(tmp_path / "control"), storage_options=StorageOptions(), table_uuid=(described.properties or {})[UUID_PROPERTY]
-    )
+    return commit_turns.TableTurns(database=database, table_uuid=(described.properties or {})[UUID_PROPERTY])
 
 
-def test_a_stock_writer_commits_while_a_turn_handed_to_another_stock_writer_is_held(served: Served, tmp_path: Path) -> None:
+def test_a_stock_writer_commits_while_a_turn_handed_to_another_stock_writer_is_held(served: Served, catalog_pool: Database) -> None:
     """[[LH-259]] A turn handed to a stock writer holds the catalog's own writers, which commit in-process far faster than a
     stock writer's round trip, and not that writer's peers, which race it as Lance's own backoff spreads them: measured with
     the peers waiting, 16 stock writers on one table at the estate's round trip landed 4 of 32 appends, and racing it 10 of
@@ -1720,7 +1716,7 @@ def test_a_stock_writer_commits_while_a_turn_handed_to_another_stock_writer_is_h
     stock = served.stock()
     stock.create_namespace(lance_namespace.CreateNamespaceRequest(id=["lance_catalog", "db"]))
     lance.write_dataset(_row(0), namespace_client=stock, table_id=_APPENDED_TO, mode="create", data_storage_version="2.2", enable_stable_row_ids=True)
-    _turns(stock, tmp_path).hand(None, commit_turns.Writer(caller="a-peer", transaction="a-commit-it-never-stages-again"))
+    _turns(stock, catalog_pool).hand(None, commit_turns.Writer(caller="a-peer", transaction="a-commit-it-never-stages-again"))
 
     began = time.monotonic()
     lance.write_dataset(_row(1), namespace_client=served.stock(), table_id=_APPENDED_TO, mode="append")
@@ -1729,23 +1725,23 @@ def test_a_stock_writer_commits_while_a_turn_handed_to_another_stock_writer_is_h
 
 
 def test_a_stock_writer_whose_finalize_loses_is_handed_the_refs_next_turn(
-    served: Served, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase
+    served: Served, catalog_pool: Database, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase
 ) -> None:
     """[[LH-259]] A stock writer's version can be taken after ``version/create`` found it free: by a writer committing
     while this one waits out a door's turn, right before its finalize. The finalize then loses, and the writer is handed
     the ref's next turn there, so its retry, staged again under its transaction, finalizes before the catalog's own
-    writers: when the retry reaches ``version/create``, the record keeps a turn under the writer's own token, read from
-    the store, and no other commit holds the ref's."""
+    writers: when the retry reaches ``version/create``, the ref's row keeps a live turn under the writer's own token, read
+    from the database, so no other commit holds it."""
     stock = served.stock()
     stock.create_namespace(lance_namespace.CreateNamespaceRequest(id=["lance_catalog", "db"]))
     lance.write_dataset(_row(0), namespace_client=stock, table_id=_APPENDED_TO, mode="create", data_storage_version="2.2", enable_stable_row_ids=True)
     competitor = served.stock()
     waited = table_claims.DoorTable.wait_for_doors_turn_in_loop
     beaten: list[str] = []
-    at_the_retry: list[tuple[bool, bool]] = []
+    at_the_retry: list[bool] = []
 
-    async def _waited_then_beaten(table: table_claims.DoorTable, ref: str | None, *, reads: ThreadSet, mine: str | None = None) -> bool:
-        kept = await waited(table, ref, reads=reads, mine=mine)
+    async def _waited_then_beaten(table: table_claims.DoorTable, ref: str | None, *, mine: str | None = None) -> bool:
+        kept = await waited(table, ref, mine=mine)
         if mine is not None and not beaten:
             beaten.append(mine)
             await asyncio.to_thread(
@@ -1755,8 +1751,8 @@ def test_a_stock_writer_whose_finalize_loses_is_handed_the_refs_next_turn(
 
     def _note_the_turn(_request: lance_namespace.CreateTableVersionRequest) -> None:
         if beaten:
-            turns = _turns(stock, tmp_path)
-            at_the_retry.append((turns.keeps(beaten[0]), turns.poll(None, mine=beaten[0])))
+            table_uuid = str((stock.describe_table(lance_namespace.DescribeTableRequest(id=_APPENDED_TO)).properties or {})[UUID_PROPERTY])
+            at_the_retry.append(seeding.live_commit_turn(catalog_database.url, table_uuid) == beaten[0])
 
     monkeypatch.setattr(table_claims.DoorTable, "wait_for_doors_turn_in_loop", _waited_then_beaten)
 
@@ -1764,7 +1760,7 @@ def test_a_stock_writer_whose_finalize_loses_is_handed_the_refs_next_turn(
 
     landed = lance.dataset(namespace_client=stock, table_id=_APPENDED_TO)
     ids = landed.to_table(columns=["id"]).column("id").to_pylist()
-    assert (at_the_retry[:1], sorted(ids)) == ([(True, False)], [0, 1, 2])
+    assert (at_the_retry[:1], sorted(ids)) == ([True], [0, 1, 2])
     # Each version keeps its commit's author record, and the attempt whose finalize lost deleted its own: the retry staged
     # again under the same transaction landed a version later (ADR 0187).
     table_uuid = str((stock.describe_table(lance_namespace.DescribeTableRequest(id=_APPENDED_TO)).properties or {})[UUID_PROPERTY])
@@ -1790,14 +1786,14 @@ def test_a_stock_writer_whose_finalize_loses_is_handed_the_refs_next_turn(
     ],
 )
 def test_writers_waiting_on_a_held_commit_turn_leave_the_catalog_answering_other_tables(
-    served_without_the_write_cap: Served, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, door: str, may_fail_with: tuple[type[Exception], ...]
+    served_without_the_write_cap: Served, catalog_pool: Database, monkeypatch: pytest.MonkeyPatch, door: str, may_fail_with: tuple[type[Exception], ...]
 ) -> None:
     """[[LH-259]] A writer that finds its ref's commit turn held waits it out, up to 30 s, and the catalog serves every sync
     door from one pool of request threads (anyio's default limiter: 40): measured, 50 writers waiting in threads made a
     describe of another table wait 26.8 s. ``/insert`` and ``version/create`` wait in the event loop, holding no thread, and
     a door's commit waits in one of a bounded number of threads, past which it is refused as the retryable conflict a lost
-    race is. Either way no write lands while the turn is held, and the catalog keeps answering. The waiters share one read
-    of the turn record a tenth of a second at a time: read per waiter, 53 writers waiting on one held turn pegged the
+    race is. Either way no write lands while the turn is held, and the catalog keeps answering. The waiters share one watch
+    of the turn's row, read at most every 20 ms and backing off to 250 ms: read per waiter, 53 writers waiting on one held turn pegged the
     estate's catalog at its 1-CPU limit (measured 2026-10-31). The bulk-write cap is off: fifty ``/insert`` waiters
     outnumber the request threads only while none is shed."""
     served = served_without_the_write_cap
@@ -1824,22 +1820,21 @@ def test_writers_waiting_on_a_held_commit_turn_leave_the_catalog_answering_other
             finished.append((time.monotonic(), None))
 
     reads: list[float] = []
-    read_json_at = conditional_records.read_json_at
+    read_holder = commit_turns.TableTurns.read_holder
 
-    def counted(root_uri: str, storage_options: StorageOptions, key: str) -> conditional_records.StoreRead:
-        if key.startswith(commit_turns.PREFIX):
-            reads.append(time.monotonic())
-        return read_json_at(root_uri, storage_options, key)
+    async def counted(turns: commit_turns.TableTurns, ref: str) -> commit_turns.Holder | None:
+        reads.append(time.monotonic())
+        return await read_holder(turns, ref)
 
-    monkeypatch.setattr(conditional_records, "read_json_at", counted)
-    turns = _turns(stock, tmp_path)
+    monkeypatch.setattr(commit_turns.TableTurns, "read_holder", counted)
+    turns = _turns(stock, catalog_pool)
     token = turns.take(None)
     held_from = time.monotonic()
     releases: list[float] = []
 
     def release() -> None:
         releases.append(time.monotonic())
-        turns.release(token)
+        turns.release(None, token)
 
     # The turn is released at a fixed instant by a thread of its own, whatever the describes below are doing: released by
     # the thread that describes, a describe held until the release would be followed by one that ends before it.
@@ -1870,7 +1865,7 @@ def test_writers_waiting_on_a_held_commit_turn_leave_the_catalog_answering_other
     # begun after they started until the release, and none would end before it. A bound in seconds is the host's speed.
     answered = [ended for began, ended in described if all_waiting <= began and ended < released]
     assert answered, "no describe of another table was answered while 50 writers waited on a held turn"
-    assert len(held_reads) <= 20 * (released - held_from), f"50 waiters read the turn record {len(held_reads)} times in {released - held_from:.1f} s"
+    assert len(held_reads) <= 20 * (released - held_from), f"50 waiters read the turn's row {len(held_reads)} times in {released - held_from:.1f} s"
     assert [at for at, exc in finished if exc is None and at < released] == []
     assert [exc for _, exc in finished if exc is not None and not isinstance(exc, may_fail_with)] == []
 

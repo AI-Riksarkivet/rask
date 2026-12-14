@@ -36,7 +36,6 @@ from lakehouse.events.lineage_events import DatasetUuids
 from lakehouse.governed import fga_ids
 from lakehouse.governed.settings import FgaSettings
 from lakehouse.naming import CONTROL_ID_RE, uuid_of
-from lakehouse.process.own_threads import ThreadSet
 from lakehouse.process.supervision import is_fault
 from lakehouse.records import trash, warehouse_records
 from lakehouse.records.trash import TrashKind, TrashRecord
@@ -63,15 +62,6 @@ async def get_database(request: Request) -> Database:
 
 
 DatabaseDep = Annotated[Database, Depends(get_database)]
-
-
-async def get_turn_reads(request: Request) -> ThreadSet:
-    """The threads a door's wait for a table's commit turn reads the turn record on, which the lifespan built and ends
-    (:meth:`catalog.services.table_claims.DoorTable.wait_for_turn_in_loop`)."""
-    return app_wire(request, "turn_reads", ThreadSet)
-
-
-TurnReadsDep = Annotated[ThreadSet, Depends(get_turn_reads)]
 
 
 #: What ``getattr`` answers for a wire the lifespan never set, told apart from the ``None`` a lifespan sets for "off".

@@ -69,7 +69,7 @@ its target failed its commit as of unknown outcome, after one call.
   only among waiters reading the same store as the same signing identity (the access key id, never the secret), so the
   store judges every credential the record is read under.
 - **Only waiting takes the shared view; a writer's own turn is read from the store.** Whether the record keeps the turn a
-  stock writer was handed decides whether its commit releases that turn (`TableTurns.keeps`). An answer from before the
+  stock writer was handed decides whether its commit releases that turn (read by `TableTurns.wait_in_loop` once its wait ends). An answer from before the
   hand, such as a read in flight across it or another replica's view, would leave the turn held to its lapse, with the
   catalog's own writers of the ref waiting the 30 s on it. Lance's own cache holds only what cannot change under its key
   (a manifest by version and etag, `lance_docs/lance/guide/performance.md:161-165`), and Lance decides a commit whose

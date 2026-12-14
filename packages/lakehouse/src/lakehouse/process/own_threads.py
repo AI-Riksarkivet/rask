@@ -8,8 +8,8 @@ another, and none of it runs on the event loop's default executor, where asyncio
 A process's own set is its supervisor's (`lakehouse.process.supervision.Supervisor.threads`), built and ended with the
 lifespan or the worker that enters it, so two apps in one process share none. It carries what lets a process recover and
 what its loops do: its store session's exchange and renewal, its secret store's login, its keys' resolves, its OIDC
-refresh, its timers' window claims and its readiness reads. Work that callers drive has a set of its own, so no burst of
-them queues that recovery: the commit turns' reads (`lakehouse.records.commit_turns`).
+refresh, its timers' window claims and its readiness reads. Work that callers drive takes a set of its own, so no burst of
+them queues that recovery: a pool's reads of its credential (`lakehouse.database`).
 
 A caller that is cancelled stops waiting at once, so a budget or a shutdown is not held until the call returns. A call
 that has started runs on and keeps its seat until it returns, and one still waiting for a seat is dropped, so a set

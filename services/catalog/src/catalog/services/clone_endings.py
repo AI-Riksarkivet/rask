@@ -234,7 +234,7 @@ def _release_its_holds(settings: CatalogStore, database: Database, ending: Clone
     if ending.forget_record and not _bytes_stand(ending.location, so):
         base_registry.forget_base_record(database, ending.location, uuid=ending.uuid, storage_options=so)
     if destroyed and ending.uuid is not None:
-        object_endings.end_a_destroyed_table(settings, database, uuid=ending.uuid)
+        object_endings.end_a_destroyed_table(database, uuid=ending.uuid)
     _remove(database, ending, by=token)
     return released
 

@@ -21,7 +21,6 @@ from lakehouse.events.openlineage import DEFAULT_DATASET_NAMESPACE, require_data
 from lakehouse.events.signature_doors import SignatureDoorSettings
 from lakehouse.governed.principal import PrincipalKey
 from lakehouse.governed.settings import GovernedAuthSettings
-from lakehouse.records import commit_turns
 from lakehouse.storage.credential import S3KeyPair
 from lakehouse.storage.objectfs import SSE_KMS_ALGORITHMS, StoreTimeouts, lance_storage_options
 from lakehouse.storage.options import StorageOptions, on_s3
@@ -39,6 +38,15 @@ _STORAGE_PREFIX = "storage."
 #: What every connection the catalog's pods open to its database reports to the server, so an operator tells the
 #: catalog's sessions apart from maintenance's.
 DATABASE_APPLICATION_NAME: Final = "rask-catalog"
+
+#: How many threads of one process may wait for a commit turn at once (`catalog.services.commit_turns`). A waiting thread
+#: holds one of the request threads the process serves its sync doors with, so a wait past these is refused rather than
+#: queued, as a bulkhead refuses when full (resilience4j's ``SemaphoreBulkhead``, Polly's ``ConcurrencyLimiter``). Few
+#: beside the 24 threads the catalog's pool is bounded at: these and the writes the catalog admits at once together stay
+#: below the pool (:meth:`Settings._writers_leave_threads_for_readers`), so readers always have threads of their own.
+#: Measured 2026-10-31 on a pool of 40, 20 waiting threads left a describe of another table answering in 0.02 s, and 50
+#: made it wait 26.8 s.
+COMMIT_TURN_THREAD_WAITERS: Final = 4
 
 #: A KMS key named by its ARN (`arn:<partition>:kms:<region>:<account>:key/<id>`, a multi-region `mrk-` id included). A
 #: policy grants a key's use only through its key ARN; an alias or a bare id names no key there ([[LH-262]]).
@@ -677,16 +685,16 @@ class Settings(
     def _writers_leave_threads_for_readers(self) -> Self:
         """Refuse a thread pool the catalog's writers could hold whole. An admitted bulk write holds one request thread
         while it commits (`max_concurrent_writes`), and a door's commit waiting for its ref's turn sleeps in another
-        (`lakehouse.records.commit_turns.THREAD_WAITERS`), so both together stay below the pool and a read always finds a
-        thread; with the shed off (0) the writes are unbounded, which no pool this catalog bounds itself can hold."""
+        (:data:`COMMIT_TURN_THREAD_WAITERS`), so both together stay below the pool and a read always finds a thread; with
+        the shed off (0) the writes are unbounded, which no pool this catalog bounds itself can hold."""
         if self.request_threads is None:
             return self
         if not self.max_concurrent_writes:
             raise ValueError("LANCE_MAX_CONCURRENT_WRITES=0 admits every write at once, so LANCE_REQUEST_THREADS cannot keep a thread for reads; set a cap")
-        writers = self.max_concurrent_writes + commit_turns.THREAD_WAITERS
+        writers = self.max_concurrent_writes + COMMIT_TURN_THREAD_WAITERS
         if writers >= self.request_threads:
             raise ValueError(
-                f"LANCE_MAX_CONCURRENT_WRITES ({self.max_concurrent_writes}) and the {commit_turns.THREAD_WAITERS} threads that may wait for a commit "
+                f"LANCE_MAX_CONCURRENT_WRITES ({self.max_concurrent_writes}) and the {COMMIT_TURN_THREAD_WAITERS} threads that may wait for a commit "
                 f"turn must stay below LANCE_REQUEST_THREADS ({self.request_threads}), or writers hold every thread and reads wait"
             )
         return self

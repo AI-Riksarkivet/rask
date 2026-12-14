@@ -170,7 +170,9 @@ maintenance's pool on the same database, acting as `rask_maintenance` on a crede
 loop of its own thread, so a pass the test runs on its thread reads its policy through it as the worker's does
 (`Database.read_blocking`). `catalog_pool` is the catalog's pool built the same way, for a test that drives a door's
 service without a request, whose commit judges the contract it keeps through it; `tests.postgres_fixtures.opened_pool`
-opens either for a module-scoped fixture. What a pool exports (its connections, its waits, when its
+opens either for a module-scoped fixture, and two of them under application names of their own are two replicas
+(`services/catalog/tests/test_a_refs_commit_turn_is_held_by_one_commit_across_replicas.py`; `pool_size` for a pool of more
+than one connection). What a pool exports (its connections, its waits, when its
 credential was issued and the refresh it is renewed at) is read through `pool_metrics`, the plugin `tests/pool_metrics.py`:
 the pools' instruments made on a meter provider of the test's own, read by pool name with `exported_pools`. A
 row a test arranges is written as the server's superuser (`tests.seeding.put_policy`, `read_policy`); a trashed
@@ -212,7 +214,7 @@ It also guards the process-global state a test can leave behind. It makes bare
 service-account token files the catalog's doors read and the one a process logs in to its secret store
 with, and sets `LANCE_AUTO_MIGRATION` to `false` as every app build does for its process (`lakehouse.service_app.factory`),
 restoring it after. A new fixture guarding such state goes there too, so every suite in the repository gets it. What a
-service's start builds (the process's own threads, the catalog's commit-turn read threads, its secret-store session, its
+service's start builds (the process's own threads, its pool with the commit-turn seats and watches kept for it, its secret-store session, its
 OpenFGA client and that client's circuit, the base judge a door is built with) is the start's, never the process's, so
 a test that builds such a piece without a start takes the fixture that builds one for it: `own_threads` (a
 `ThreadSet`) or `secret_session`, and a door's table built without a request takes `tests.door_tables.record_judge`.

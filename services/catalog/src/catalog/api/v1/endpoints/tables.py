@@ -1012,7 +1012,7 @@ async def deregister_table(
             )
         response = await retirement.detach(ns, context.settings, database, table=table, segments=segments)
         # The table leaves governance, so what was kept for it under its uuid goes.
-        await object_endings.end_what_it_keeps(context.settings, database, "table", uuid=table_uuid)
+        await object_endings.end_what_it_keeps(database, "table", uuid=table_uuid)
         # Record the detach as lineage — asymmetric with drop (which deletes data), deregister only detaches, so
         # without this marker the feed reads it as a still-live, never-touched table. Versionless (no data was
         # written), sent BEFORE the revoke, so a revoke that fails ends the request with the marker already

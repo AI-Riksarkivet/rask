@@ -206,6 +206,18 @@ Lakekeeper writes a drop, its soft-delete mark and its clean-up task in one tran
    and with them the history statement of a maintain vend, which now puts nothing on the control root. The revision is
    deployed in a read-only window, since a pod of the previous image would hold the history on the store while the new
    one holds it in the database.
+   *Amended 2026-12-14 ([[LH-639]] slice 4):* a ref's commit turn is a row (revision 0040, `rask.commit_turns`, one row
+   per table and ref, `''` for main, a child of the table's row under `ON DELETE CASCADE`), the catalog's alone. A take is
+   one upsert that overwrites only a turn lapsed on the database's clock (`clock_timestamp()`), so the database picks
+   the winner of two replicas' takes; a release deletes by token; a turn never released lapses after its 30 s and the
+   next take overwrites it, with no sweep. A waiter does not read the row per waiter: a process's waiters of one ref share
+   one watch, which reads the row in a short read-only transaction and sleeps between reads (20 ms doubling to 250 ms,
+   never past the turn's end), holding no pooled connection while it sleeps; the process's own takes and releases wake
+   it, another replica's are seen at its next read. A thread waits in one of four seats and, past them, reads the row once
+   and is refused while it is held. The turns on the store are discarded, and with them the last record about a commit on
+   the control root. The revision is deployed inside a read-only window (open it, deploy, close it), since a pod of the
+   previous image keeps turns on the store and a pod of this image keeps rows, and during a rollout outside the window one
+   ref's turn would be granted on both sides at once.
 5. **Provenance stays as it is**: lineage's feed and edge list are Lance tables (ADR 0158).
 6. **Authorization stays in OpenFGA and events on NATS JetStream.** A request spans the database, Lance, the
    authorizer and the bus, so the order of those steps is designed, by one rule: a failure leaves a grant missing or a

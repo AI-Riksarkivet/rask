@@ -273,7 +273,7 @@ async def release_the_location(registration: Registration, owed: table_claims.Ma
     # there is another table's.
     if owed is not None:
         await run_in_threadpool(table_claims.end, registration.database, owed)
-    await object_endings.end_what_it_keeps(registration.settings, registration.database, "table", uuid=registration.table_uuid)
+    await object_endings.end_what_it_keeps(registration.database, "table", uuid=registration.table_uuid)
 
 
 async def detach_the_registration(registration: Registration, owed: table_claims.Marked | None) -> None:

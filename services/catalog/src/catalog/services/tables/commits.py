@@ -43,12 +43,11 @@ from catalog.core.run_context import AUTHOR_PROPERTY, IDEMPOTENCY_ANSWER_PROPERT
 from catalog.core.table_objects import dataset_fs, delete_table_object, discard_detached_manifest, object_store_path
 from catalog.core.vending import classified_columns, labelled_fields
 from catalog.core.version_retention import recorded_branch
-from catalog.services import commit_rows, committed_files, contracts, table_claims
+from catalog.services import commit_rows, commit_turns, committed_files, contracts, table_claims
 from catalog.services.tables.versions import commit_ref_key
 from lakehouse.lancekit import branch_layout, manifest_names
 from lakehouse.lancekit.commit_verdict import CommitVerdict, classify_commit_failure, is_retryable_conflict
 from lakehouse.lancekit.lance_session import open_dataset
-from lakehouse.records import commit_turns
 from lakehouse.records.committed_files import CommittedFiles
 from lakehouse.storage.options import StorageOptions
 
@@ -72,8 +71,8 @@ _STAMPED_COMMIT_ATTEMPTS: Final = 10
 
 
 #: The wait before the next plan of a commit that lost its race and could not take its ref's turn (``commit_turns.backoff``),
-#: so writers racing for the turn's record plan again apart rather than in step: the nine waits ten attempts can make come to
-#: 2.75 s in all, and up to half as much again.
+#: so writers refused the turn plan again apart rather than in step: the nine waits ten attempts can make come to 2.75 s in
+#: all, and up to half as much again.
 _RETRY_WAIT_SECONDS: Final = 0.05
 
 
@@ -82,8 +81,9 @@ _RETRY_WAIT_CAP_SECONDS: Final = 0.4
 
 def _turn_for_the_next_attempt(table: table_claims.DoorTable, ref: str | None, held: ExitStack, *, turn: str | None, attempt: int) -> str | None:
     """The ref's commit turn the attempt after the lost attempt ``attempt`` plans under: the one the commit holds, else one it
-    takes now, held until ``held`` closes. A commit whose take lost to the turn record's other writers plans again without one,
-    after a wait; after its last attempt a commit takes nothing and waits for nothing."""
+    takes now, held until ``held`` closes. A commit refused the turn (another commit held it past the take's wait, every seat
+    a thread waits in was taken, or the table's row went) plans again without one, after a wait; after its last attempt a
+    commit takes nothing and waits for nothing."""
     if turn is not None or attempt + 1 == _STAMPED_COMMIT_ATTEMPTS:
         return turn
     try:
@@ -122,11 +122,11 @@ def commit_stamped[T](
     (:func:`_discard_unlanded_attempt`, [[LH-564]]); one whose outcome is unknown keeps everything.
 
     A COMMIT THAT LOST ITS RACE TAKES ITS REF'S TURN for its remaining attempts ([[LH-259]],
-    :mod:`lakehouse.records.commit_turns`), whether Lance refused the plan for a version committed since or the finalize
+    :mod:`catalog.services.commit_turns`), whether Lance refused the plan for a version committed since or the finalize
     lost: a writer committing more often than one plan takes would otherwise win every version, and Lance cannot rebase a
     schema change over an append (``lance_docs/lance/format/table/transaction.md`` § Merge Compatibility). While the turn is
     held every other finalize of the ref waits, so the next plans meet only the writers already past their wait; a commit
-    whose take lost to the turn's other writers plans again after a wait that doubles each attempt
+    refused the turn plans again after a wait that doubles each attempt
     (:func:`_turn_for_the_next_attempt`). Every finalize, this one's included, waits out a turn another commit holds.
 
     The finalize names the table and no location, so it is the door's guarded native write ([[LH-530]]), asking the name
@@ -355,8 +355,7 @@ def _attempt_once[T](
         commit.table.record_committed_files(wrote)
         recorded = True
         planted = _write_the_finalize_manifest(commit, attempt)
-        if commit.author is not None:
-            _record_attempt_author(commit, attempt, planted, author=commit.author)
+        _await_the_finalize(commit, attempt, planted)
         finalizing = True
         finalized = _finalize_attempt(commit, attempt, planted, wrote=wrote, next_turn=next_turn)
         turn = finalized.turn
@@ -372,6 +371,19 @@ def _attempt_once[T](
     finally:
         discard_detached_manifest(attempt.location, commit.so, attempt.detached.version)
     return _AttemptOutcome[T](landed=(attempt.version, measured), turn=turn)
+
+
+def _await_the_finalize(commit: _StampedCommit, attempt: _Attempt, planted: _PlantedFinalize) -> None:
+    """Wait for the ref's turn, then record the commit's author for the planted manifest: both before the finalize, so a
+    wait refused or unanswered lands nothing, and is discarded as an attempt refused before its finalize is.
+
+    Raises:
+        TurnWaitRefusedError: Every seat a thread waits in was taken.
+        ServiceUnavailableError: The catalog's database did not answer.
+    """
+    commit.table.wait_for_turn(commit.ref, mine=attempt.turn)
+    if commit.author is not None:
+        _record_attempt_author(commit, attempt, planted, author=commit.author)
 
 
 def _file_the_attempt(commit: _StampedCommit) -> None:
@@ -443,8 +455,8 @@ def _finalize_attempt(
 ) -> _Finalized:
     """Finalize the planted attempt under its turn: whether it landed, and the turn the next attempt plans under."""
     try:
-        commit.table.finalize_version(planted.request, turn=attempt.turn)
-    except table_claims.TableChangedError, table_claims.TurnWaitRefusedError:
+        commit.table.finalize_version(planted.request)
+    except table_claims.TableChangedError:
         if commit.author is not None:
             _forget_unlanded_author(commit.table, commit.so, attempt.stamped.uuid, location=attempt.location, version=attempt.version, judged=planted.judged)
         raise

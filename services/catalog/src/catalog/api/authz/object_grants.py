@@ -709,7 +709,7 @@ class GhostEnding:
     A ghost is what an ending an outage stopped left behind: an object no registry or index names, holding grants. Its
     ending is the one a door gives an object it removes (:func:`end_removed_subtree`): what the catalog keeps under its
     uuid first (``object_endings.end_what_it_keeps``: its row, with its protection and its labels, its maintenance policy,
-    a table's data contract and history fence, its records on the control root), then its grants, which are what finds
+    a table's data contract, and what hangs from its row), then its grants, which are what finds
     it again if the ending stops. Each ending is idempotent, so a re-issue of the removal that left the ghost, ending the
     same uuid at the same time, deletes what this one has not and finds nothing of what it has. A ghost namespace is
     ended with every ghost its ``child`` edges name, depth first, and kept while one of them stands (a table whose row
@@ -822,7 +822,7 @@ class GhostEnding:
                     self.deferred.add(obj)
                 return
             if kind == "table":
-                await object_endings.end_what_it_keeps(self._context.settings, self._database, "table", uuid=uuid)
+                await object_endings.end_what_it_keeps(self._database, "table", uuid=uuid)
             removed = await fga_writes.revoke_object_tuples(client, node, actor=caller_subject(self._context.token), origin="drift_repair", ending=above)  # noqa: TID251
             self.revoked[node] = len(removed) + ((cut or 0) if node == obj else 0)
 
@@ -844,7 +844,7 @@ class GhostEnding:
         """End what the catalog keeps for the ghost namespace ``uuid`` while the request's claim still holds its row:
         whether it did. The row is the arbiter, so a claim the catalog's timer withdrew ends nothing, and the namespace,
         what the plan names after it and the grants of all of them wait for a later request."""
-        return await object_endings.end_judged_namespace(self._context.settings, self._database, uuid=uuid, by=self._judgement.by)
+        return await object_endings.end_judged_namespace(self._database, uuid=uuid, by=self._judgement.by)
 
 
 class _Waits(BaseModel):
@@ -892,8 +892,8 @@ async def end_removed_subtree(
 ) -> AsyncGenerator[int]:
     """End what the namespace ``root_uuid`` and ``removed``, which a lifecycle delete removed, still hold, children first.
 
-    Each object's records go, keyed by its uuid (its records on the control root, and its rows in the catalog's
-    database, its protection's among them), then its grants. Yields each
+    Each object's records go, keyed by its uuid (its rows in the catalog's database, its protection's among them), then
+    its grants. Yields each
     object's revoked count as its revoke lands, so a door reporting what it revoked counts every object revoked before a
     failure. Run ONLY ONCE EVERY OBJECT IN THE SUBTREE IS GONE ([[LH-495]]): a grant revoked before its object is
     removed strands the object, alive and with nobody left who may read, drop or recover it through a door.
@@ -957,7 +957,7 @@ async def end_removed_subtree(
         kind, _, uuid = obj.partition(":")
         match kind:
             case "table" | "namespace":
-                await object_endings.end_what_it_keeps(context.settings, database, kind, uuid=uuid)
+                await object_endings.end_what_it_keeps(database, kind, uuid=uuid)
             case _:
                 # A view a namespace's `child` edge names (the model admits one, and no door makes one) is kept nothing
                 # under its uuid: its grants are all it holds.

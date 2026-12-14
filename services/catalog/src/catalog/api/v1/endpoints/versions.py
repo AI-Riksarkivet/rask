@@ -42,7 +42,6 @@ from catalog.api.dependencies import (
     Resolver,
     ResolverDep,
     StorageOptionsDep,
-    TurnReadsDep,
 )
 from catalog.api.pagination import ListLimit, paginate_versions
 from catalog.api.security import CurrentToken
@@ -55,7 +54,6 @@ from lakehouse.governed import fga_ids
 from lakehouse.governed.audit import AuditAction, AuditOutcome, about_table, audit
 from lakehouse.governed.door_caller import caller_subject
 from lakehouse.lancekit import branch_layout
-from lakehouse.process.own_threads import ThreadSet
 from lakehouse.records.history_holds import HistoryWork
 from lakehouse.storage import stored_objects
 from lakehouse.storage.options import StorageOptions
@@ -269,7 +267,6 @@ async def create_table_version(
     uuids: ObjectUuidsDep,
     resolver: ResolverDep,
     database: DatabaseDep,
-    turn_reads: TurnReadsDep,
 ) -> CreateTableVersionResponse:
     """Finalize a client-staged manifest as the next version of the table or of one of its branches, after judging it
     ([[LH-471]], [[LH-490]], ADR 0157).
@@ -301,7 +298,7 @@ async def create_table_version(
     if judged.declared:
         # The finalize's pending entry declares the inputs just before it is filed (ADR 0231).
         table.declares(provenance.Declaration(database, inputs=await lineage_deps.seen_inputs(resolver, judged.declared)))
-    response = await _finalize_the_judged_version(commit, judged, body=body, turn_reads=turn_reads)
+    response = await _finalize_the_judged_version(commit, judged, body=body)
     audit(
         AuditAction.COMMIT_VERSION,
         AuditOutcome.SUCCESS,
@@ -434,17 +431,16 @@ async def _finalize_the_judged_version(
     judged: _JudgedVersion,
     *,
     body: CreateTableVersionRequest,
-    turn_reads: ThreadSet,
 ) -> CreateTableVersionResponse:
-    """Record what the judged version adds, wait for its writer's turn (its record read on ``turn_reads``),
-    and finalize it; the finalize's pending entry declares the version's inputs as provenance just before it is filed."""
+    """Record what the judged version adds, wait for its writer's turn, and finalize it; the finalize's pending entry
+    declares the version's inputs as provenance just before it is filed."""
     try:
         # BEFORE THE FINALIZE: each file the version adds is checked again from the moment it lands ([[LH-419]]).
         await run_in_threadpool(commit.table.record_committed_files, judged.verdict.files)
         writer = managed_versions.writer_turn(commit.caller, commit.staged.transaction_uuid, commit.staged.operation)
         # Waited out here, in the event loop, so a stock writer waiting holds no request thread; a turn handed to another stock
         # writer is not waited out, since this writer races it as Lance's own backoff spreads them ([[LH-259]]).
-        kept = await commit.table.wait_for_doors_turn_in_loop(commit.ref.branch, reads=turn_reads, mine=writer.token if writer is not None else None)
+        kept = await commit.table.wait_for_doors_turn_in_loop(commit.ref.branch, mine=writer.token if writer is not None else None)
         response = await run_in_threadpool(partial(managed_versions.finalize, writer=writer, kept=kept), commit.table, commit.staged, body, so=commit.so)
     except Exception:
         # Only the request that created the record deletes it: a retry sharing the transaction relies on its twin's. A

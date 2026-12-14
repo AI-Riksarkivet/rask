@@ -47,7 +47,7 @@ from lakehouse.governed.audit import AUDIT_LOGGER, AuditAction, AuditOutcome
 from lakehouse.governed.fga_ids import user_object
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.problems.ns_errors import DatabaseUnansweredError
-from lakehouse.records import base_registry, clone_sources, data_directories, object_records
+from lakehouse.records import base_registry, clone_sources, data_directories
 from lakehouse.records.trash import TrashKind
 from lakehouse.storage.client import S3Client
 from lakehouse.storage.options import StorageOptions
@@ -140,19 +140,6 @@ class _Tenant:
     def fga(self, named: list[str]) -> list[str]:
         """The FGA objects ``named`` (each ``<kind>:<name>``) are governed as."""
         return [self.objects[name] for name in named]
-
-    def break_record_store_once(self) -> None:
-        """Fail the next end of an object's control-root records, as a control root that does not answer once."""
-        real = object_records.end_object_records
-        failed: list[str] = []
-
-        def end_object_records(control_root: str, storage_options: StorageOptions, kind: str, *, uuid: str) -> list[str]:
-            if not failed:
-                failed.append(uuid)
-                raise OSError("the control root did not answer")
-            return real(control_root, storage_options, kind, uuid=uuid)
-
-        self.monkeypatch.setattr(object_records, "end_object_records", end_object_records)
 
     def create_namespace(self, namespace: str) -> None:
         answer = self.client.post(f"/v1/namespace/{namespace}/create", json={})
@@ -383,7 +370,6 @@ def _the_backend_does_not_answer_one_detach(tenant: _Tenant) -> None:
     [
         pytest.param(lambda tenant: tenant.store.stop_after_one(tenant.objects["table:acme-wh$raw$b"]), id="openfga-stops-in-a-namespace-of-the-warehouse"),
         pytest.param(lambda tenant: tenant.store.stop_after_one(tenant.objects["table:acme-wh$raw$inner$d"]), id="openfga-stops-in-its-trash"),
-        pytest.param(lambda tenant: tenant.break_record_store_once(), id="the-control-root-fails-after-a-revoke"),
         pytest.param(_the_backend_does_not_answer_one_detach, id="the-backend-does-not-answer-one-detach"),
         pytest.param(
             lambda tenant: tenant.store.stop_after_one(tenant.objects["namespace:acme-wh$cleaned"]),
@@ -398,7 +384,7 @@ def test_a_cascade_that_fails_part_way_says_what_landed_keeps_the_rest_governed_
 ) -> None:
     """OpenFGA stops answering part-way through one object's grants, among a namespace's objects or among the
     trash the warehouse ends, or after the cascade's first delete, the cut of a removed namespace's edge on the
-    warehouse; the control root fails once the first trashed object's grants are gone, or the backend does not answer one
+    warehouse; or the backend does not answer one
     table's detach, which leaves its row and the claim the cascade held it by: the 503 names exactly what is gone and
     counts what the store lost, every object the catalog still serves keeps every grant but the edges to what is gone, a
     grant on a removed namespace lends no sight of the warehouse, and the same call issued again finishes the delete,

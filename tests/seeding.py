@@ -641,6 +641,17 @@ def commit_authors_of(database_url: str, table_uuid: str) -> list[tuple[str, int
     return [(str(transaction), int(version)) for transaction, version in found]
 
 
+def live_commit_turn(database_url: str, table_uuid: str, *, ref: str = "") -> str | None:
+    """The token of the turn the ref ``ref`` (``""`` for main) of the table ``table_uuid`` holds now, judged on the
+    database's clock, or ``None`` where none is live."""
+    with psycopg.connect(database_url) as connection:
+        found = connection.execute(
+            f"SELECT token FROM {SCHEMA}.commit_turns WHERE table_uuid = %s AND ref = %s AND expires_at > clock_timestamp()",  # noqa: S608 — the schema is a constant
+            (table_uuid, ref),
+        ).fetchone()
+    return None if found is None else str(found[0])
+
+
 def put_history_hold(database_url: str, table_uuid: str, *, work: str) -> None:
     """Hold the history of the table ``table_uuid``, whose row the catalog's database at ``database_url`` keeps, for
     ``work`` for fifteen minutes from the database's clock, as another request's live take leaves it."""

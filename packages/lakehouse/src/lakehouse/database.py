@@ -40,13 +40,13 @@ it: a statement's values are a caller's names, emails and searches.
 """
 
 import asyncio
-from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Generator, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from enum import StrEnum
 from pathlib import Path
 from time import perf_counter
-from typing import Final, Literal
+from typing import Any, Final, Literal
 
 import anyio.from_thread
 import anyio.lowlevel
@@ -555,11 +555,20 @@ class Database:
             ServiceUnavailableError: No connection was given in time, or the database did not answer.
             InternalError: The database refused a statement of ``read``.
         """
+        return self._from_a_thread(self._read, read, awaited="reading()")
+
+    def _from_a_thread[R, *Ts](self, call: Callable[[*Ts], Coroutine[Any, Any, R]], *args: *Ts, awaited: str) -> R:
+        """What ``call(*args)`` answers, awaited on the loop this pool was opened on from a thread of its own.
+
+        Raises:
+            RuntimeError: Called on a thread whose event loop runs, which would wait for itself: code there awaits
+                ``awaited``.
+        """
         try:
             asyncio.get_running_loop()
         except RuntimeError:
-            return anyio.from_thread.run(self._read, read, token=self._loop)
-        raise RuntimeError("a blocking read of the catalog's database was asked on a thread whose event loop runs; await reading() there")
+            return anyio.from_thread.run(call, *args, token=self._loop)
+        raise RuntimeError(f"a blocking call on the catalog's database was asked on a thread whose event loop runs; await {awaited} there")
 
     async def _read[R](self, read: Callable[[AsyncSession], Awaitable[R]]) -> R:
         async with self.reading() as session:
@@ -577,11 +586,7 @@ class Database:
             InternalError: The database refused a statement of ``change`` or the commit; nothing applied.
             CommitOutcomeUnknownError: The commit got no answer that proves it rolled back, so the write may have applied.
         """
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            return anyio.from_thread.run(self._write, change, token=self._loop)
-        raise RuntimeError("a blocking write to the catalog's database was asked on a thread whose event loop runs; await writing() there")
+        return self._from_a_thread(self._write, change, awaited="writing()")
 
     async def _write[R](self, change: Callable[[AsyncSession], Awaitable[R]]) -> R:
         async with self.writing() as session:
@@ -598,15 +603,22 @@ class Database:
             ServiceUnavailableError: No connection was given in time, or the database did not answer, the commit included.
             InternalError: The database refused a statement of ``change`` or the commit.
         """
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            return anyio.from_thread.run(self._file, change, token=self._loop)
-        raise RuntimeError("a blocking filing in the catalog's database was asked on a thread whose event loop runs; await filing() there")
+        return self._from_a_thread(self._file, change, awaited="filing()")
 
     async def _file[R](self, change: Callable[[AsyncSession], Awaitable[R]]) -> R:
         async with self.filing() as session:
             return await change(session)
+
+    def run_blocking[R](self, call: Callable[[], Coroutine[Any, Any, R]]) -> R:
+        """What ``call`` answers, awaited on the loop this pool was opened on, for code on a thread of its own whose step
+        awaits this pool and state kept on that loop with it (a door's wait for a commit turn).
+
+        Raises:
+            RuntimeError: Called on a thread whose event loop runs, which would wait for itself: code on a loop awaits
+                ``call`` itself.
+            Exception: Whatever ``call`` raises.
+        """
+        return self._from_a_thread(call, awaited="the call")
 
     @asynccontextmanager
     async def writing(self) -> AsyncGenerator[AsyncSession]:
@@ -631,10 +643,10 @@ class Database:
 
     @asynccontextmanager
     async def filing(self) -> AsyncGenerator[AsyncSession]:
-        """One read-write transaction that writes what a request will announce of a change it has still to make, committed
-        when the block returns and rolled back when it raises. Its commit is not the request's commit: it applies nothing of
-        the change, so a deadline passing after it still answers the request as one that applied nothing, and a commit
-        whose outcome is unknown is only the outage.
+        """One read-write transaction that writes what a request will announce of a change it has still to make, or a commit
+        turn it takes or releases around that change, committed when the block returns and rolled back when it raises. Its
+        commit is not the request's commit: it applies nothing of the change, so a deadline passing after it still answers
+        the request as one that applied nothing, and a commit whose outcome is unknown is only the outage.
 
         Raises:
             ServiceUnavailableError: No connection was given in time, or the database did not answer, the commit included.

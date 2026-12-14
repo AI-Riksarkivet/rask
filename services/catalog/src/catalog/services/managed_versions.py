@@ -43,7 +43,7 @@ from catalog.core.base_judge import BaseJudge, require_sanctioned_bases
 from catalog.core.config import shared_lance_session
 from catalog.core.namespace import overlapping_segments
 from catalog.core.vending import labelled_fields
-from catalog.services import client_fragments, commit_rows, committed_files, contracts, maintenance, row_digests, table_claims
+from catalog.services import client_fragments, commit_rows, commit_turns, committed_files, contracts, maintenance, row_digests, table_claims
 from catalog.services.tables import commits, versions
 from lakehouse.lancekit import features, manifest_names
 from lakehouse.lancekit.auto_cleanup import AUTO_CLEANUP_PREFIX
@@ -51,7 +51,7 @@ from lakehouse.lancekit.branch_layout import BRANCH_CONTAINER
 from lakehouse.lancekit.features import CREATE_FORMAT, table_file_format
 from lakehouse.lancekit.lance_session import open_dataset
 from lakehouse.naming import PLATFORM_PREFIX, is_canonical_uuid
-from lakehouse.records import base_registry, commit_turns
+from lakehouse.records import base_registry
 from lakehouse.records.committed_files import CommittedFiles
 from lakehouse.storage.options import StorageOptions
 from lakehouse.storage.outage import reads_as_store_outage

@@ -235,9 +235,6 @@ ignore_imports =
     lakehouse.records.clone_sources -> lakehouse.storage.objectfs
     lakehouse.records.clone_sources -> lakehouse.storage.options
     lakehouse.records.clone_sources -> lakehouse.storage.stored_objects
-    lakehouse.records.commit_turns -> lakehouse.storage.conditional_records
-    lakehouse.records.commit_turns -> lakehouse.process.own_threads
-    lakehouse.records.commit_turns -> lakehouse.storage.options
     lakehouse.records.control_root -> lakehouse.storage.options
     lakehouse.records.data_directories -> lakehouse.database
     lakehouse.records.data_directories -> lakehouse.lancekit.base_refs
@@ -258,7 +255,6 @@ ignore_imports =
     lakehouse.records.namespace_index -> lakehouse.naming
     lakehouse.records.namespace_index -> lakehouse.storage.objectfs
     lakehouse.records.namespace_index -> lakehouse.storage.options
-    lakehouse.records.object_records -> lakehouse.storage.options
     lakehouse.records.project_records -> lakehouse.database
     lakehouse.records.record_store -> lakehouse.storage.errors
     lakehouse.records.record_store -> lakehouse.storage.objectfs

@@ -582,7 +582,8 @@ the rule:
   writer that lost that version plans again. An attempt that cannot land (its finalize lost, or a judge refused it) first
   deletes its own transaction file, the files it wrote and their committed-files record, for an operation that writes its
   own (a `Restore` keeps the files it names), so nothing waits for Lance's 7-day rule ([[LH-564]]). **A commit that lost its race takes its ref's commit turn** for its
-  remaining attempts ([[LH-259]], ADR 0186, `lakehouse.records.commit_turns`, `_commit_turns/` per table uuid), and a
+  remaining attempts ([[LH-259]], ADR 0186, `catalog.services.commit_turns`, a row of `rask.commit_turns` per table uuid
+  and ref, revision 0040, ADR 0230 §4), and a
   stock writer that lost its race, its staged version found taken by `version/create` (409 code 14) or its finalize lost,
   is handed the ref's next turn under its verified caller and its transaction's uuid, which pylance keeps when it stages
   again, unless it staged a Merge, which Lance never retries (`transaction.md` § Merge Compatibility); a handed turn that
@@ -590,11 +591,15 @@ the rule:
   Lance's own commit-retry budget, which pylance's backoff needs on the estate: 6.2-11.7 s between attempts, measured),
   and a turn handed to a stock writer holds the catalog's own writers, not that writer's peers. `/insert` and
   `version/create` wait in the event loop (`DoorTable.wait_for_turn_in_loop`), holding no request thread; a wait only a
-  thread can make takes one of 4 seats per process (`commit_turns.THREAD_WAITERS`; with `catalog.maxConcurrentWrites` it stays below the request pool's 24 threads), past which its commit is refused 409
-  code 14 (`TurnWaitRefusedError`). A table's waiters in one process share one read of its turn record, each answer
-  for 0.1 s after the store gave it, keyed by the store and the signing access key id (`commit_turns._SharedReads`; read
-  per waiter, 53 waiters pegged the catalog's CPU on the estate); only waiting takes that view, and who holds a turn is
-  read from the store (`TableTurns.keeps` for a handed turn's release, a take's own read). Without the turn a writer
+  thread can make takes one of 4 seats per process (`catalog.core.config.COMMIT_TURN_THREAD_WAITERS`; with `catalog.maxConcurrentWrites` it stays below the request pool's 24 threads), past which its commit is refused 409
+  code 14 (`TurnWaitRefusedError`) when the row it reads once shows the turn held. The database picks the holder: a take
+  is one upsert that overwrites only a turn lapsed on the database's clock, so two replicas' takes never both win, and a
+  turn never released lapses after `HOLD` with no sweep. A ref's waiters in one process share one watch of its row
+  (`commit_turns._Watch`, on the pool's loop): it reads the row in a short read-only transaction, sleeps 20 ms doubling
+  to 250 ms and never past the turn's end, holds no pooled connection while it sleeps, and is woken by the process's own
+  takes and releases (read per waiter, 53 waiters pegged the catalog's CPU on the estate); only waiting takes that view,
+  and who holds a turn is read from the database (`TableTurns.wait_in_loop`'s answer once its wait ends, for a handed turn's release, a take's own
+  `RETURNING`). Without the turn a writer
   committing in a tight loop won every version: measured, a `cast(NULL)` add lost all ten plans and a stock writer landed 0 appends beside 639. The
   capturing namespace answers no version after the one planned on, so Lance stages the next one rather than spending its
   own retries on a version committed since. Most pylance operations take no transaction properties (14.0.3: `update`,
@@ -815,13 +820,12 @@ tuples both declarations ask for held). `docs/OPERATORS.md` § 2 is the operator
 | maintenance's due list, cadence stamps and each table's last pass | rows of `rask.maintenance_due`, `rask.cadence_stamps` and `rask.maintenance_outcomes` (`lakehouse.records.maintenance_due.DueRow`, `lakehouse.records.maintenance_policies.CadenceStampRow`, `lakehouse.records.maintenance_outcomes.OutcomeRow`: when the pass ran, whether it failed, the step and the failure's class, never its message, and how many in a row failed; revision 0036), maintenance's own, each deleted with its table's row; the catalog serves the last pass at the table's tasks door |
 | principals' profiles | rows of `rask.principal_profiles` (`catalog.core.rows.PrincipalProfileRow`, revision 0035): the name and email a principal's own verified token gave at `GET /management/v1/me`, at most once a quarter hour, its kind derived from its idp id; read by `POST /management/v1/principals/search` (the text in the body, off every access log and span) for a caller who may grant somewhere (`door_gates.require_may_grant_somewhere`); and by `POST /management/v1/principals/names` (keys in the body), a name shown only where its key already is (owner, 2026-12-13): to the principal itself, the estate admin, a role's assignee to a caller holding `can_list_roles` on the role's project and a member to a caller holding `can_read_assignments` there, every other key answered with no name; the offboarding door nulls the name and email in the transaction that records the deletion, both it and a sighting holding the principal's advisory lock (`principal_profiles.hold_principal`), and the search reads a principal holding a deletion record as having none |
 | timer windows, idempotency keys | rows of `rask.timer_windows` and `rask.idempotency_keys` (`catalog.core.rows.TimerWindowRow`, `IdempotencyKeyRow`) |
-| the records about a commit | rows of `rask.commit_authors`, `rask.commit_pending`, `rask.commit_marks` (revision 0037, `catalog.services.commit_rows`, the catalog's alone) and `rask.committed_files` (revision 0038, `lakehouse.records.committed_files`: the catalog inserts, maintenance reads and deletes) and the holds of a table's history in `rask.history_holds` (revision 0039, `lakehouse.records.history_holds`: the catalog and maintenance each take, renew and release their own), each a child of its table's `rask.governed_objects` row under `ON DELETE CASCADE` (ADR 0230 §4, [[LH-639]]); maintenance keeps no copy. The lease still on the control root lapses and is never restored (`LEASE_PREFIXES`: `_commit_turns/`, with the retired `_commit_pending/` and `_history_fences/`); the retired record prefixes stay named in `control_prefixes` for the control-root backup and the path guards |
+| the records about a commit | rows of `rask.commit_authors`, `rask.commit_pending`, `rask.commit_marks` (revision 0037, `catalog.services.commit_rows`, the catalog's alone) and `rask.committed_files` (revision 0038, `lakehouse.records.committed_files`: the catalog inserts, maintenance reads and deletes) and the holds of a table's history in `rask.history_holds` (revision 0039, `lakehouse.records.history_holds`: the catalog and maintenance each take, renew and release their own), and each ref's commit turn in `rask.commit_turns` (revision 0040, `catalog.services.commit_turns`, the catalog's alone), each a child of its table's `rask.governed_objects` row under `ON DELETE CASCADE` (ADR 0230 §4, [[LH-639]]); maintenance keeps no copy. No record about a commit is on the control root; the retired prefixes (records, and the leases `_commit_turns/`, `_commit_pending/` and `_history_fences/`) stay named in `control_prefixes` for the control-root backup and the path guards |
 | authz | OpenFGA, on the platform's Postgres (the `postgres` fixture in development) |
 
 The catalog's governance records are rows of its own Postgres database (`catalog`, schema `rask`, ADR 0230, #859): each
-kind moved in its own change, its object-store code, repairer and tests deleted in that change (no dual path). What stays
-on the control root is the records about a commit (the row above), judged in the second phase against Lance's external
-manifest store. The pool is the library's,
+kind moved in its own change, its object-store code, repairer and tests deleted in that change (no dual path), the
+records about a commit last (the row above). The pool is the library's,
 `lakehouse.database`, since the catalog and maintenance both open one, each as its own base role and application name
 (each new connection reads the role's `username` and `password` from `RASK_DATABASE_CREDENTIALS_DIR`); the schema is the
 catalog's: `catalog.core.rows` (the SQLModel tables), `catalog.core.schema` and `catalog.migrations` (Alembic, revisions
@@ -1072,15 +1076,15 @@ governing their data. The project-scoped surface is the console's project page, 
   `catalog.services.object_endings` ends with the rest, and its labels, maintenance's due row and its cadence stamps
   (`rask.maintenance_due`, `rask.cadence_stamps`), which its row's delete deletes, a write of either racing that delete
   writing nothing (`governed_objects.written_while_it_stands`); an erasure obligation and its release (each naming
-  `uuid`/`table_uuid`); a table's commit authors, filings, marks, committed files and history holds, which its row's
-  delete deletes (a take after it fails the foreign key, `HistoryEndedError`); on the control root its commit turns
-  (`lakehouse.records.object_records.OBJECT_RECORD_PREFIXES`). A door resolves the uuid from the name it is addressed by
+  `uuid`/`table_uuid`); a table's commit authors, filings, marks, committed files, history holds and commit turns, which
+  its row's delete deletes (a take after it fails the foreign key: `HistoryEndedError`, `CommitTurnBusyError`); nothing
+  is kept for an object on the control root. A door resolves the uuid from the name it is addressed by
   as the request resolved it (`ResolvedTable.require_uuid`, `objects.identify_namespace`; a deliberate fresh read is
   `objects.standing`) and refuses `InternalError` for an object that records none,
   never reading it as unprotected. A rename moves no record and no grant (only, into another namespace, its parent
   edge), and its row changes only the name it holds: the row and its data directories are keyed by the uuid; a table created later under a dropped name holds a new uuid and inherits nothing,
   even where an ending was lost. Every door that ends an object (drop, deregister, a cascade, the trash purge) ends that
-  list through `object_records.end_object_records`, under the uuids it read before the object went. The hold, due,
+  list through `catalog.services.object_endings`, under the uuids it read before the object went. The hold, due,
   erasure and project-policy listings name each table as it is named now (`table_claims.names_now`: the name the
   row of the record's uuid holds, while that row is not dropped and holds the record's location; one read of the
   database however many records) and filter it under that name; a record whose table is gone

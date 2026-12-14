@@ -840,8 +840,8 @@ maintenance:
   # four names (a tuple on an object no registry record or index names), so a revoke removes nobody's access to
   # anything: there is no door to open and no bytes behind it. For a ghost project or warehouse it deletes the
   # tuples; for a ghost table or namespace the catalog first ends what it still keeps under the object's uuid (its
-  # records on the control root, its row of `rask.governed_objects` with its protection, its maintenance policy,
-  # a table's data contract and history fence), then deletes the tuples. Maintenance only finds the candidates:
+  # row of `rask.governed_objects` with its protection and what hangs from it, its maintenance policy, a table's data
+  # contract), then deletes the tuples. Maintenance only finds the candidates:
   # the catalog judges each again at its door, and holds a namespace's row while it judges it, so a drop or a
   # label's write on that namespace answers 409 (code 14, retryable) for at most one request's lease.
   # `ungoverned_tables` is the INVERSE shape — a real table carrying no tuples — and is refused BY NAME,

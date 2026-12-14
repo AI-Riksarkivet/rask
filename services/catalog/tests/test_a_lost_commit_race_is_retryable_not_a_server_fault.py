@@ -5,7 +5,7 @@ latest version and finalized as exactly the next one through the backend's put-i
 that version plans again on the new latest. So six concurrent `add_columns` on one table, each adding its own column,
 all land, in six consecutive versions. A writer losing every one of its attempts answers 14 `ConcurrentModification`
 (409), the spec's code for a retryable race. A commit that lost its race takes its ref's turn ([[LH-259]],
-`lakehouse.records.commit_turns`), so it lands even beside a writer appending in a tight loop.
+`catalog.services.commit_turns`), so it lands even beside a writer appending in a tight loop.
 
 THE RACES ARE REAL, NOT SIMULATED. Threads commit against one dataset on a real `dir` root. Neither test is marked slow:
 measured at a few seconds, because nothing large is written.
@@ -19,6 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
 
+import psycopg
 import pyarrow as pa
 import pytest
 from lance_namespace import (
@@ -36,18 +37,25 @@ from lance_namespace import (
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from catalog.core.config import COMMIT_TURN_THREAD_WAITERS
 from catalog.services import commit_rows, table_claims
+from catalog.services.commit_turns import TableTurns
 from catalog.services.table_claims import DoorTable
 from catalog.services.tables.commits import committed_manifest_digest
 from catalog.services.tables.creation import create_table
 from catalog.services.tables.schema import add_columns, drop_columns
 from catalog.services.tables.writes import delete_from_table, insert_into_table, restore, update_table
 from lakehouse.arrow_ipc import encode_arrow_stream
+from lakehouse.database import SCHEMA as DATABASE_SCHEMA
 from lakehouse.database import Database
 from lakehouse.records import committed_files as recorded_files
 from lakehouse.records.control_root import ControlRoot
 from lakehouse.storage.options import StorageOptions
+from tests.catalog_sessions import until_waiting_on_a_lock
+from tests.database_credentials import IssuedCredential
 from tests.door_tables import door_table, judged
+from tests.postgres_fixtures import opened_pool
+from tests.postgres_server import ROLES, PostgresDatabase, PostgresServer
 
 
 lance = pytest.importorskip("lance")
@@ -126,6 +134,67 @@ def test_concurrent_add_columns_each_land_once_and_a_lost_attempt_leaves_nothing
     assert (transactions, data, records - committed, staged) == (committed, named, set(), [])
 
 
+def _left_unnamed(table: DoorTable) -> tuple[set[str], set[str], set[str]]:
+    """The transaction files, data files and committed-files records of ``table`` that no committed version names."""
+    latest = table.open(StorageOptions())
+    root = Path(table.location.removeprefix("file://"))
+    committed = {t.uuid for t in (latest.read_transaction(v["version"]) for v in latest.versions()) if t is not None}
+    transactions = {path.name.split("-", 1)[1].removesuffix(".txn") for path in (root / "_transactions").iterdir()}
+    named = {data_file.path for fragment in latest.get_fragments() for data_file in fragment.data_files()}
+    data = {path.name for path in (root / "data").iterdir()}
+    records = {commit.transaction_uuid for commit in table.database.read_blocking(partial(recorded_files.of_table, table_uuid=table.resolved.require_uuid()))}
+    return transactions - committed, data - named, records - committed
+
+
+def test_an_attempt_refused_its_turns_wait_leaves_nothing_it_wrote(
+    ns,  # noqa: ANN001
+    tmp_path: Path,
+    postgres: PostgresServer,
+    postgres_database: PostgresDatabase,
+    catalog_credential: IssuedCredential,
+) -> None:
+    """An attempt waits for its ref's turn before its finalize, so a wait that is refused (another commit holds the turn
+    and every seat a thread waits in is taken) lands nothing, and the attempt deletes the files it wrote and their
+    committed-files records as any attempt refused before its finalize does ([[LH-564]]). Staged on the database: the
+    seated threads' watch and the door's own read of the row both wait on the test's lock, two sessions of a pool of two."""
+    application = "rask-catalog-turn-seats"
+    with opened_pool(postgres, postgres_database, tmp_path / "pool", catalog_credential, role=ROLES.catalog, application_name=application, pool_size=2) as pool:
+        table = door_table(ns, ControlRoot(control_root=str(tmp_path / "control")), TABLE_ID, database=pool.database)
+        turns = TableTurns(database=pool.database, table_uuid=table.resolved.require_uuid())
+        held = turns.take(None)
+        seated: list[threading.Thread] = []
+        outcome: list[object] = []
+
+        def update() -> None:
+            try:
+                outcome.append(
+                    update_table(
+                        table, StorageOptions(), UpdateTableRequest(id=TABLE_ID, predicate="id >= 0", updates=[["id", "id + 10"]]), transaction_properties=STAMP
+                    )
+                )
+            except BaseException as exc:  # noqa: BLE001 — the door's answer is the claim
+                outcome.append(exc)
+
+        try:
+            with psycopg.connect(postgres_database.url) as table_lock:
+                table_lock.execute(f"LOCK TABLE {DATABASE_SCHEMA}.commit_turns IN ACCESS EXCLUSIVE MODE")
+                for _ in range(COMMIT_TURN_THREAD_WAITERS):
+                    seated.append(threading.Thread(target=lambda: turns.wait(None), daemon=True))
+                    seated[-1].start()
+                until_waiting_on_a_lock(postgres_database, 1, application=application)
+                door = threading.Thread(target=update, daemon=True)
+                door.start()
+                # The door's commit finds every seat taken and reads the row itself, on the pool's second connection.
+                until_waiting_on_a_lock(postgres_database, 2, application=application)
+            door.join(timeout=60)
+        finally:
+            turns.release(None, held)
+            for thread in seated:
+                thread.join(timeout=60)
+
+        assert ([type(answer) for answer in outcome], _left_unnamed(table)) == ([table_claims.TurnWaitRefusedError], (set(), set(), set()))
+
+
 def test_a_restore_whose_attempt_loses_deletes_only_its_transaction_file(table: DoorTable, monkeypatch: pytest.MonkeyPatch) -> None:
     """A lost attempt deletes what it wrote ([[LH-564]]), and a Restore writes no data: the files it names as new over the
     version it follows are the restored version's, which that version still holds. So its lost attempt deletes only its
@@ -134,11 +203,11 @@ def test_a_restore_whose_attempt_loses_deletes_only_its_transaction_file(table: 
     finalize = table_claims.DoorTable.finalize_version
     lost: list[str] = []
 
-    def loses_once(door: DoorTable, request: CreateTableVersionRequest, *, turn: str | None = None) -> object:
+    def loses_once(door: DoorTable, request: CreateTableVersionRequest) -> object:
         if not lost:
             lost.append(request.manifest_path)
             raise ConcurrentModificationError("another commit took the version first")
-        return finalize(door, request, turn=turn)
+        return finalize(door, request)
 
     monkeypatch.setattr(table_claims.DoorTable, "finalize_version", loses_once)
 
@@ -157,11 +226,11 @@ def test_a_lost_finalize_whose_version_is_ambiguous_keeps_what_it_wrote(table: D
     finalize = table_claims.DoorTable.finalize_version
     lost: list[int] = []
 
-    def loses_once(door: DoorTable, request: CreateTableVersionRequest, *, turn: str | None = None) -> object:
+    def loses_once(door: DoorTable, request: CreateTableVersionRequest) -> object:
         if not lost:
             lost.append(request.version)
             raise ConcurrentModificationError("another commit took the version first")
-        return finalize(door, request, turn=turn)
+        return finalize(door, request)
 
     def ambiguous(location: str, so: StorageOptions, version: int) -> str | None:
         return "" if version in lost else committed_manifest_digest(location, so, version)
@@ -207,8 +276,8 @@ def test_a_finalize_refused_after_its_version_landed_keeps_that_commits_record(
     finalize = table_claims.DoorTable.finalize_version
     refused_after: list[int] = []
 
-    def landed_then_refused(door: DoorTable, request: CreateTableVersionRequest, *, turn: str | None = None) -> object:
-        landed = finalize(door, request, turn=turn)
+    def landed_then_refused(door: DoorTable, request: CreateTableVersionRequest) -> object:
+        landed = finalize(door, request)
         if not refused_after:
             refused_after.append(request.version)
             raise refusal
