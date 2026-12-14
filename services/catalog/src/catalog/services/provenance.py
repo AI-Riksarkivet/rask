@@ -23,8 +23,8 @@ from uuid import UUID
 
 import anyio.from_thread
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import func, or_, text
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import Uuid, any_, func, literal, or_, text
+from sqlalchemy.dialects.postgresql import ARRAY, insert
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -405,10 +405,11 @@ async def links_among(session: AsyncSession, tables: Sequence[UUID]) -> list[Fou
 
 
 async def seen(session: AsyncSession, tables: Sequence[UUID]) -> dict[UUID, SeenTable]:
-    """Where each of ``tables`` was last seen, for those provenance names."""
+    """Where each of ``tables`` was last seen, for those provenance names: one array bind, as an erasure's walk names every
+    table derived from its source, with no bound."""
     if not tables:
         return {}
-    rows = await session.exec(select(ProvenanceTableRow).where(col(ProvenanceTableRow.table_uuid).in_(list(set(tables)))))
+    rows = await session.exec(select(ProvenanceTableRow).where(col(ProvenanceTableRow.table_uuid) == any_(literal(sorted(set(tables)), ARRAY(Uuid)))))
     return {row.table_uuid: SeenTable(uuid=row.table_uuid, name=row.name, location=row.location) for row in rows}
 
 

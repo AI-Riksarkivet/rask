@@ -16,7 +16,7 @@ import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.core.config import DATABASE_APPLICATION_NAME
-from catalog.services import commit_rows
+from catalog.services import commit_rows, provenance
 from lakehouse.database import Database
 from lakehouse.records import committed_files as recorded_files
 from lakehouse.storage.stored_objects import ObjectIdentity
@@ -91,11 +91,14 @@ def test_an_author_whose_twins_row_is_forgotten_under_it_is_recorded(
 #: Past both measured limits: psycopg's 65,535 parameters (13,108 files of 5 binds) and Postgres's nesting of an expanded
 #: ``(uuid, version) IN (...)`` (about 10,000 pairs).
 _MANY = 20_000
+#: Past the 65,535 parameters one statement binds: a single-column list bound value by value fails only here.
+_MORE_THAN_A_STATEMENT_BINDS = 70_000
 
 
 def test_a_commits_rows_take_any_number_of_files_and_authors_in_one_statement(catalog_database: PostgresDatabase, catalog_pool: Database) -> None:
-    """A commit of many files records them all, and a pass that confirms many versions forgets all their authors, each
-    in one call: a list a caller sizes is one array bind."""
+    """A commit of many files records them all, a pass that confirms many versions forgets all their authors, and an
+    erasure's walk over more derived tables than a statement binds reads where provenance saw them, each in one call: a
+    list a caller sizes is one array bind."""
     table, transaction = str(uuid.uuid4()), str(uuid.uuid4())
     seeding.put_table(catalog_database.url, table, name="lance_catalog$db$t", location=f"file:///estate/{table}")
     committed = recorded_files.CommittedFiles(
@@ -110,4 +113,5 @@ def test_a_commits_rows_take_any_number_of_files_and_authors_in_one_statement(ca
     catalog_pool.write_blocking(partial(commit_rows.forget_authors, table_uuid=table, commits=authors))
 
     held = catalog_pool.read_blocking(partial(recorded_files.of_table, table_uuid=table))
-    assert (recorded, [len(commit.files) for commit in held], seeding.commit_authors_of(catalog_database.url, table)) == (True, [_MANY], [])
+    seen = catalog_pool.read_blocking(partial(provenance.seen, tables=[uuid.uuid4() for _ in range(_MORE_THAN_A_STATEMENT_BINDS)]))
+    assert (recorded, [len(commit.files) for commit in held], seeding.commit_authors_of(catalog_database.url, table), seen) == (True, [_MANY], [], {})
