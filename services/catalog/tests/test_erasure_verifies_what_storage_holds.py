@@ -580,7 +580,6 @@ def _table(root: Path, first: pa.Table, *more: pa.Table, catalog_pool: Database)
         table=first,
         root=str(root),
         mode="create",
-        control=registry,
         claims=judged(registry, catalog_pool),
         holder="$".join(_TABLE_ID),
     )
@@ -703,7 +702,6 @@ def _created(root: Path, table: Callable[[Path], pa.Table], *, external: bool, c
         table=payload,
         root=str(root),
         mode="create",
-        control=ControlRoot(control_root=str(_control(root))),
         claims=judged(ControlRoot(control_root=str(_control(root))), catalog_pool),
         holder="$".join(_TABLE_ID),
         external_blob_bases=bases if external else None,

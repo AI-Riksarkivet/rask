@@ -77,7 +77,6 @@ def client(tmp_path: Path, emitted: list[dict[str, Any]], monkeypatch: pytest.Mo
             table=rows,
             root=str(tmp_path / "data"),
             mode="create",
-            control=registry,
             claims=judged(registry, catalog_pool),
             holder="$".join(table_id),
         )

@@ -1,8 +1,7 @@
 """The unconditional half of a control-root record: one JSON document per key, written, read and deleted.
 
-The records about a table's commits keep it (:mod:`lakehouse.records.commit_records`,
-:mod:`lakehouse.records.file_identities`, and the turns and fences that key their records by :func:`record_key`); every
-governance record is a row of the catalog's database (ADR 0230). A record a caller addresses by object is keyed by a hash
+A table's commit turns and history fences keep it, keying their records by :func:`record_key`; every governance record,
+and every record about a table's commits, is a row of the catalog's database (ADR 0230). A record a caller addresses by object is keyed by a hash
 of ``kind:canonical_id``, because ids are user-shaped and contain ``$``.
 
 **The key bytes are a persistence contract.** Records already written to control roots are addressed by these digests:

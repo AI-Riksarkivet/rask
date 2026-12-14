@@ -844,16 +844,15 @@ with none fails the render as an undefined template.
   refused HEAD raising where an absent one answers "not there". A table's MemWAL directory is found by listing its root
   (`lakehouse.lancekit.branch_layout.is_mem_wal_dir`), which the list grant covers. Each history grant is anchored on its file's
   suffix because a grant's `*` spans `/`, and a writer may name a data directory `_versions`: no data, deletion, index or
-  blob file ends in `.manifest`, `.json` or `.txn`. Get on the control-root records it judges by (`_file_identities`,
-  `_maintenance_files`); its base records, trash, warehouses, projects and policies are rows of the catalog's database it
-  reads as `rask_maintenance`, and its due list and cadence stamps rows it writes there (ADR 0230 §9),
-  and no backup; put and delete only on `<control bucket>/_maintenance_files/*` (its copy of the commit records it has
-  read, `lakehouse.records.file_identities`, which no erasure or hold reads). What a pass,
+  blob file ends in `.manifest`, `.json` or `.txn`. It reads no control-root record and puts and deletes nothing under its
+  own identity: its base records, trash, warehouses, projects, policies and each table's committed files are rows of the
+  catalog's database it reads as `rask_maintenance`, and its due list, cadence stamps and the forgetting of a reclaimed
+  commit's files are rows it writes there (ADR 0230 §9, revision 0038); no backup. What a pass,
   the audit and the scan read under it was measured on pylance 13.0.0 behind a counting proxy: opens, version lists,
   `explain_cleanup_old_versions`, transactions, `tracked_files()` and the compaction planner read only listings,
   `_versions/` and `_refs/`, and index health reads `describe_indices()`, which reads no index file; a table's whole pass
   over a table with a tag, a branch, a deletion and an index (re-measured 2026-11-12) got only `.manifest` and `.json`
-  keys under them, the `__manifest` index and the control records. A data file, an index file, a deletion vector and a
+  keys under them and the `__manifest` index. A data file, an index file, a deletion vector and a
   backup are out of its reach, so a compromised maintenance pod reads no tenant's rows.
   Owner, 2026-11-03: a compromised maintenance pod must not be able to defeat an erasure or a hold, so every other
   maintenance write is signed by a catalog vend (the table's `maintain` tier, or a session deleting one due trash

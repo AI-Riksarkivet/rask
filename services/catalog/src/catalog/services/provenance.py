@@ -30,9 +30,9 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.core.provenance_commits import Commit
 from catalog.core.rows import ProvenanceRow, ProvenanceTableRow
+from catalog.services import commit_rows
 from lakehouse.database import Database
 from lakehouse.lancekit.base_refs import decoded_path
-from lakehouse.records import commit_records
 
 
 __all__ = [
@@ -476,14 +476,14 @@ async def commits_among(session: AsyncSession, table: UUID, *, versions: Sequenc
 
 async def recorded_since(session: AsyncSession, table: UUID, *, since: datetime) -> frozenset[tuple[str, int]]:
     """Each commit of ``table`` the catalog recorded at or after ``since``, as the ref's key a commit's mark is kept under
-    (`lakehouse.records.commit_records.ref_key`) and its version.
+    (`catalog.services.commit_rows.ref_key`) and its version.
 
     ``since`` is judged against ``recorded_at``, the database's own clock when the row was written, never the commit's
     time, which its writer stamped on its own clock: a row is recorded after its commit lands, so a commit the store
     stamped inside a window has its row recorded inside it, whatever the writer's clock said.
     """
     rows = await _execute(session, _RECORDED_SINCE, {"table": table, "since": since})
-    return frozenset((commit_records.ref_key(row.ref or None, row.incarnation or None), int(row.version)) for row in rows)
+    return frozenset((commit_rows.ref_key(row.ref or None, row.incarnation or None), int(row.version)) for row in rows)
 
 
 async def recorded_among(session: AsyncSession, table: UUID, *, branch: str | None, branch_identifier: str | None, versions: Sequence[int]) -> frozenset[int]:

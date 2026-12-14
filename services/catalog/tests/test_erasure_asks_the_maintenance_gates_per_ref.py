@@ -108,7 +108,6 @@ def test_the_door_reads_the_store_the_table_lives_in_with_the_requests_options(t
         table=rows(SUBJECT),
         root=str(tmp_path / "data"),
         mode="create",
-        control=ControlRoot(control_root=str(tmp_path / "control"), storage_options={}),
         claims=judged(ControlRoot(control_root=str(tmp_path / "control"), storage_options={}), catalog_pool),
         holder="db$subjects",
     )

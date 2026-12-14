@@ -234,9 +234,6 @@ ignore_imports =
     lakehouse.records.clone_sources -> lakehouse.storage.objectfs
     lakehouse.records.clone_sources -> lakehouse.storage.options
     lakehouse.records.clone_sources -> lakehouse.storage.stored_objects
-    lakehouse.records.commit_records -> lakehouse.storage.conditional_records
-    lakehouse.records.commit_records -> lakehouse.storage.options
-    lakehouse.records.commit_records -> lakehouse.storage.stored_objects
     lakehouse.records.commit_turns -> lakehouse.storage.conditional_records
     lakehouse.records.commit_turns -> lakehouse.process.own_threads
     lakehouse.records.commit_turns -> lakehouse.storage.options
@@ -245,10 +242,9 @@ ignore_imports =
     lakehouse.records.data_directories -> lakehouse.lancekit.base_refs
     lakehouse.records.data_directories -> lakehouse.storage.options
     lakehouse.records.data_directories -> lakehouse.storage.stored_objects
-    lakehouse.records.file_identities -> lakehouse.storage.conditional_records
-    lakehouse.records.file_identities -> lakehouse.storage.objectfs
-    lakehouse.records.file_identities -> lakehouse.storage.options
-    lakehouse.records.file_identities -> lakehouse.storage.stored_objects
+    lakehouse.records.committed_files -> lakehouse.database
+    lakehouse.records.committed_files -> lakehouse.storage.options
+    lakehouse.records.committed_files -> lakehouse.storage.stored_objects
     lakehouse.records.governed_objects -> lakehouse.database
     lakehouse.records.history_fences -> lakehouse.storage.conditional_records
     lakehouse.records.history_fences -> lakehouse.storage.options

@@ -329,7 +329,7 @@ def _judge_as_single_version(monkeypatch) -> None:
     """
     from catalog.core.namespace import RegisteredDataset
 
-    monkeypatch.setattr("catalog.services.commit_reconcile.mark_registered_heads", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr("catalog.services.commit_reconcile.registered_heads", lambda *_args, **_kwargs: {})
     monkeypatch.setattr(
         "catalog.services.table_bases.registered_dataset_facts", lambda _location, _storage_options: RegisteredDataset(mixed=False, stable_row_ids=True)
     )
@@ -377,6 +377,23 @@ def test_a_committed_write_whose_read_back_panics_answers_committed(
     assert (inserted.status_code, inserted.json().get("version"), lance.dataset(location).count_rows()) == (200, 2, 3), inserted.text
     # What the read was for is counted as missed, never answered as the write's failure.
     assert counted is None or any(record.getMessage() == counted for record in caplog.records), [record.getMessage() for record in caplog.records]
+
+
+def test_a_create_whose_table_ended_before_its_files_were_recorded_counts_them_unrecorded(
+    real_ns_client: TestClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The create door's write landed and its table's row is gone by the time its files are recorded: nothing is
+    recorded, and the miss is counted as every other miss of a landed write's files is."""
+
+    async def ended(*_args: object, **_kwargs: object) -> bool:
+        return False
+
+    _ensure_namespace(real_ns_client, "lance_catalog$db")
+    monkeypatch.setattr("lakehouse.records.committed_files.record", ended)
+
+    created = real_ns_client.post("/v1/table/lance_catalog$db$t/create", content=encode_arrow_stream(pa.table({"id": [1]})), headers=ARROW_STREAM)
+
+    assert (created.status_code, [record.getMessage() for record in caplog.records].count("committed_files_unrecorded")) == (200, 1), created.text
 
 
 def _panic_once_after(monkeypatch: pytest.MonkeyPatch, committed: str, read: str) -> None:

@@ -54,7 +54,6 @@ class _Keyed:
             table=pa.table({"id": pa.array([1], pa.int64())}),
             root=root,
             mode="create",
-            control=control,
             claims=judged(control, catalog_pool),
             holder="$".join(TABLE_ID),
         )

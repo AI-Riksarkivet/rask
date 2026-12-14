@@ -267,9 +267,12 @@ _COMPLETION_UNKNOWN: Final = "40003"
 #: A statement the server cancelled, past the session's `statement_timeout` or at an operator's cancel: its transaction
 #: did not commit, and the same request asked again may be answered.
 _STATEMENT_CANCELLED: Final = "57014"
+#: A write the server refused as read-only: a standby the pool reached through a switchover, or a database an operator
+#: made read-only. Nothing applied, and the same request asked again once a primary answers may be.
+_WRITE_REFUSED_READ_ONLY: Final = "25006"
 
 
-def _answered(exc: sa_exc.SQLAlchemyError, *, committing: bool) -> LanceNamespaceError | None:
+def _answered(exc: sa_exc.SQLAlchemyError, *, committing: bool, read_only: bool = False) -> LanceNamespaceError | None:
     """The spec's error for what the database answered when ``exc`` was raised, ``committing`` a write's commit or not;
     ``None`` for a failure that is no answer of the database's, which is raised as it is: SQLAlchemy refusing how the session
     was used (one used after its transaction failed), or the client's own fault with no SQLSTATE.
@@ -277,7 +280,9 @@ def _answered(exc: sa_exc.SQLAlchemyError, *, committing: bool) -> LanceNamespac
     Every statement the server refuses is a refusal, whatever the reason: a constraint the write broke, a lock it could
     not take, and the code's own mistake the server names (a syntax error, a missing GRANT) alike. The answer is the 500 a
     fault gets, naming the refusal's class and SQLSTATE and never the server's words, which quote the values (`refusal`). A door that maps a refusal of its
-    own (a constraint it broke) catches the statement's error inside its block, before the block's end answers it.
+    own (a constraint it broke) catches the statement's error inside its block, before the block's end answers it. A write
+    refused as read-only (25006) in a read-write session is the one refusal answered as unanswered: a standby takes no
+    write, and nothing applied. In a ``read_only`` session it is the code's own write or row lock, a refusal like any other.
 
     psycopg's ``OperationalError`` family holds refusals too (a password, a serialization failure, a deadlock, a lock not
     available, a limit), each carrying its SQLSTATE. A failure on the client's side of the connection (refused, reset,
@@ -292,7 +297,7 @@ def _answered(exc: sa_exc.SQLAlchemyError, *, committing: bool) -> LanceNamespac
         return None
     sqlstate, severity = exc.orig.sqlstate, exc.orig.diag.severity_nonlocalized
     if committing:
-        if severity == "FATAL" and sqlstate == _IDLE_IN_TRANSACTION_ENDED:
+        if (severity == "FATAL" and sqlstate == _IDLE_IN_TRANSACTION_ENDED) or (sqlstate == _WRITE_REFUSED_READ_ONLY and not read_only):
             return DatabaseUnansweredError()
         if severity == "ERROR" and sqlstate is not None and sqlstate != _COMPLETION_UNKNOWN and not sqlstate.startswith(_COMMIT_UNKNOWN_CLASSES):
             return refusal(exc.orig)
@@ -302,7 +307,7 @@ def _answered(exc: sa_exc.SQLAlchemyError, *, committing: bool) -> LanceNamespac
     if sqlstate is None:
         # The server sent nothing: a connection's failure is the outage, and anything else the client's own fault.
         return DatabaseUnansweredError() if isinstance(exc, sa_exc.OperationalError | sa_exc.InterfaceError) else None
-    if sqlstate.startswith("08") or sqlstate in _SESSION_ENDED or sqlstate == _STATEMENT_CANCELLED:
+    if sqlstate.startswith("08") or sqlstate in _SESSION_ENDED or sqlstate == _STATEMENT_CANCELLED or (sqlstate == _WRITE_REFUSED_READ_ONLY and not read_only):
         return DatabaseUnansweredError()
     return refusal(exc.orig)
 
@@ -334,12 +339,13 @@ def refusal(answer: psycopg.Error) -> InternalError:
 
 
 @contextmanager
-def _answered_as_the_spec(*, committing: bool = False) -> Generator[None]:
-    """Raise a failure of the database's as the spec's error for what it answered (:func:`_answered`)."""
+def _answered_as_the_spec(*, committing: bool = False, read_only: bool = False) -> Generator[None]:
+    """Raise a failure of the database's as the spec's error for what it answered (:func:`_answered`) in a session that is
+    ``read_only`` or not."""
     try:
         yield
     except sa_exc.SQLAlchemyError as exc:
-        if (answered := _answered(exc, committing=committing)) is None:
+        if (answered := _answered(exc, committing=committing, read_only=read_only)) is None:
             raise
         if isinstance(answered, InternalError):
             # A refusal names its class and SQLSTATE itself; the driver's error would print the values it quotes (`refusal`).
@@ -534,7 +540,7 @@ class Database:
             SecondTransactionError: A transaction is already open in this context.
         """
         async with self._session() as session:
-            with _answered_as_the_spec():
+            with _answered_as_the_spec(read_only=True):
                 await self._begin(session, _READ_ONLY)
                 yield session
                 await session.commit()

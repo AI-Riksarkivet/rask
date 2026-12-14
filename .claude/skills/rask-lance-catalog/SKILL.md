@@ -607,15 +607,15 @@ the rule:
   since `LanceDataset.commit` of one rebases past a racing writer without its key check (a duplicate key landed). A
   restore is planned as Lance's `Restore`, and `drop_index` keeps the `dir` backend's own refusals (a system index 406,
   a missing one 404). **Every commit of an operation the doors announce records the caller it was authorized for**
-  ([[LH-550]], ADR 0187), at `_commit_authors/<table uuid>/<transaction uuid>/<version>.json`
-  (`lakehouse.records.commit_records`) naming the ref's key (`ref_key`: the branch and its incarnation, `""` for
+  ([[LH-550]], ADR 0187), as a row of `rask.commit_authors` keyed by the table's uuid, the transaction's uuid and the
+  version (`catalog.services.commit_rows`, revision 0037; the key is the create-if-absent) naming the ref's key (`ref_key`: the branch and its incarnation, `""` for
   main), so a version put past every door under another commit's transaction uuid (pylance 13.0.0 commits any uuid it is
   given, measured) matches no record; a record written before its finalize also names the SHA-256 of the manifest the
   catalog judged, which the backend lands unchanged (measured), and the reconciler signs only when that manifest is the
   one committed there, so a writer past every door that lands an in-flight commit's version first under its uuid matches
   nothing. A commit keeps one when the door stamps it with its author (`rask.author`). Written once (one held for another caller or
-  ref refuses `version/create` 400 code 13, as does a staged commit naming no transaction or a non-canonical uuid) and
-  ended with the table by `end_object_records`: `commit_stamped` and `version/create` (every stock commit, one naming
+  ref refuses `version/create` 400 code 13, as does a staged commit naming no transaction or a non-canonical uuid; a
+  row is written only while its table's row stands, else 409 code 14) and ended with the table by its row's cascade: `commit_stamped` and `version/create` (every stock commit, one naming
   itself as `rask.author` included) before the finalize, an attempt whose finalize did not land deleting its record (at
   `version/create` only the request that created it, and only when the version it was staged for does not hold the
   manifest it judged, which a finalize whose answer was lost landed); the
@@ -633,12 +633,15 @@ the rule:
   under `commit-id-key` (a secret only the catalog reads; a stack with no store derives under the empty key) over the
   table's uuid, the ref, its incarnation and the version (`catalog.core.commit_ids`), and its `eventTime` is the
   commit's own time, so every announcement of one commit is one run, under one envelope id, on the commit feed. The `catalog-commit-reconcile` timer's tick
-  (`catalog.api.commit_reconcile`) lists the entries doors filed before their commits (`_commit_pending/`, one a request,
-  removed once older than a door's lease and the grace; a door that cannot file one answers 503), reads the row
+  (`catalog.api.commit_reconcile`) lists the filings doors made before their commits (rows of `rask.commit_pending`, one
+  a request, removed once older than a door's lease and the grace on the database's clock; a door that cannot file one
+  makes no commit), reads the row
   holding the location each entry names, while it holds the entry's uuid (`table_rows.at_path`; the `catalog-commit-walk`
   timer takes every table's row instead, `table_rows.every_table`, which is what counts a version committed past every
   door), reads each ref's
-  versions after its mark (`_commit_marks/`) older than `LANCE_COMMIT_RECONCILE_GRACE_SECONDS`, looks each up among the
+  versions after its mark (`rask.commit_marks`, raised only, and dropped where it stands above the ref's head, so the ref is read again
+  within the horizon; a register writes its marks
+  at each ref's head in its row's transaction) older than `LANCE_COMMIT_RECONCILE_GRACE_SECONDS`, looks each up among the
   table's rows of `rask.provenance` recorded inside the horizon (one query a table, `provenance.recorded_since`, through
   `Database.read_blocking` from the pass's thread; keyed by the table's uuid, ref, incarnation and version, so a renamed
   table is not announced again), and announces every one the catalog holds no provenance of from the version log alone,
@@ -659,14 +662,14 @@ the rule:
   confirmed announced, unannounced by design (a `Clone`, a pure disarm of commit-path cleanup),
   confirmed by its recorded author (a listing-floor raise, announced nowhere; any other config-only commit needs a
   recorded author, ADR 0204) or unauthored,
-  and only once each confirmed version's author record is deleted: a delete the store refuses holds the mark below it.
-  A registered table's first mark is its register's ([[LH-550]]): the register door mints the table's uuid, marks each
-  ref at its head (`commit_reconcile.mark_registered_heads`, answered by `store_refusal` as its two other guards are, the
-  read of the row holding a clone's source and the filing of the clone's ending: 503 code 17 where the store or the
-  catalog's database did not answer, 500 code 18 for any other failure; a dataset pylance
-  refuses over its feature flags is left to the judge, which refuses it, 400 for flag 256 and 503 for any other) and
-  only then writes the table's row holding the location (`registering.claim_the_location`, owing `register`), before
-  its native register, which is what makes a table one the tick reads. The door then admits the dataset, files its
+  and in the transaction that deletes each confirmed version's author row: a database that refuses it moves no mark.
+  A registered table's first mark is its register's ([[LH-550]]): the register door mints the table's uuid, reads each
+  ref's head (`commit_reconcile.registered_heads`, answered by `store_refusal` as its two other guards are, the read of
+  the row holding a clone's source and the filing of the clone's ending: 503 code 17 where the store or the catalog's
+  database did not answer, 500 code 18 for any other failure; a dataset pylance refuses over its feature flags is left
+  to the judge, which refuses it, 400 for flag 256 and 503 for any other) and writes the marks there in the transaction
+  of the table's row holding the location (`registering.claim_the_location`, owing `register`, through
+  `table_claims.claim`'s `then`), before its native register, which is what makes a table one the tick reads. The door then admits the dataset, files its
   announcements and records the admission on the row (`registering.record_the_admission`, `{"admitted": true}` in
   `owed_detail`); the catalog's timer completes a stopped register only once its row records it admitted and its name
   resolves to the location, and otherwise detaches it, forgets its base record and tags, revokes its grants and ends
@@ -812,7 +815,7 @@ tuples both declarations ask for held). `docs/OPERATORS.md` § 2 is the operator
 | maintenance's due list, cadence stamps and each table's last pass | rows of `rask.maintenance_due`, `rask.cadence_stamps` and `rask.maintenance_outcomes` (`lakehouse.records.maintenance_due.DueRow`, `lakehouse.records.maintenance_policies.CadenceStampRow`, `lakehouse.records.maintenance_outcomes.OutcomeRow`: when the pass ran, whether it failed, the step and the failure's class, never its message, and how many in a row failed; revision 0036), maintenance's own, each deleted with its table's row; the catalog serves the last pass at the table's tasks door |
 | principals' profiles | rows of `rask.principal_profiles` (`catalog.core.rows.PrincipalProfileRow`, revision 0035): the name and email a principal's own verified token gave at `GET /management/v1/me`, at most once a quarter hour, its kind derived from its idp id; read by `POST /management/v1/principals/search` (the text in the body, off every access log and span) for a caller who may grant somewhere (`door_gates.require_may_grant_somewhere`); and by `POST /management/v1/principals/names` (keys in the body), a name shown only where its key already is (owner, 2026-12-13): to the principal itself, the estate admin, a role's assignee to a caller holding `can_list_roles` on the role's project and a member to a caller holding `can_read_assignments` there, every other key answered with no name; the offboarding door nulls the name and email in the transaction that records the deletion, both it and a sighting holding the principal's advisory lock (`principal_profiles.hold_principal`), and the search reads a principal holding a deletion record as having none |
 | timer windows, idempotency keys | rows of `rask.timer_windows` and `rask.idempotency_keys` (`catalog.core.rows.TimerWindowRow`, `IdempotencyKeyRow`) |
-| the records about a commit | JSON objects on the control root, the second phase of the move (ADR 0230): the records a backup copies (`lakehouse.records.control_prefixes.RECORD_PREFIXES`: `_commit_authors/`, `_commit_marks/`, `_file_identities/`, maintenance's `_maintenance_files/`) and the leases, which lapse and are never restored (`LEASE_PREFIXES`: `_commit_turns/`, `_commit_pending/`, `_history_fences/`) |
+| the records about a commit | rows of `rask.commit_authors`, `rask.commit_pending`, `rask.commit_marks` (revision 0037, `catalog.services.commit_rows`, the catalog's alone) and `rask.committed_files` (revision 0038, `lakehouse.records.committed_files`: the catalog inserts, maintenance reads and deletes), each a child of its table's `rask.governed_objects` row under `ON DELETE CASCADE` (ADR 0230 §4, [[LH-639]]); maintenance keeps no copy. The leases still on the control root lapse and are never restored (`LEASE_PREFIXES`: `_commit_turns/`, `_history_fences/`); the retired record prefixes stay named in `control_prefixes` for the control-root backup and the path guards |
 | authz | OpenFGA, on the platform's Postgres (the `postgres` fixture in development) |
 
 The catalog's governance records are rows of its own Postgres database (`catalog`, schema `rask`, ADR 0230, #859): each
@@ -875,7 +878,7 @@ amendment lists every revision that touches rows and why each is tested or owed 
 and every bucket taken inside the read-only window, after every credential vended before it expired (a maintain-tier
 session can delete until then), so any instant of the window is the same state. A store taken at another time is a
 degraded restore, never a restore point: an older one leaves rows naming bytes that are gone, a newer one carries the
-commit reconcile's marks (`_commit_marks/`) past commits the databases never recorded, which are then never announced and
+commit reconcile's marks (`rask.commit_marks`, which a pass drops where one stands above a ref's head) past commits the databases never recorded, which are then never announced and
 answer 404 at the provenance door. The roles come from the platform's provisioning and never from a dump, then a forced
 new database credential for every consumer and a rollout of every pod. A commit's run id and envelope id are derived
 from its transaction's uuid as well as its version (`catalog.core.commit_ids`), so a commit that takes a discarded
@@ -1069,10 +1072,9 @@ governing their data. The project-scoped surface is the console's project page, 
   `catalog.services.object_endings` ends with the rest, and its labels, maintenance's due row and its cadence stamps
   (`rask.maintenance_due`, `rask.cadence_stamps`), which its row's delete deletes, a write of either racing that delete
   writing nothing (`governed_objects.written_while_it_stands`); an erasure obligation and its release (each naming
-  `uuid`/`table_uuid`); on the control root its commit turns and commit marks
-  (`lakehouse.records.object_records.OBJECT_RECORD_PREFIXES`), its history fence after its rows
-  (`object_records.end_history_fence`), and maintenance's copy of the table's commit records (`_maintenance_files/`, which
-  `file_identities.end` deletes with the records). A door resolves the uuid from the name it is addressed by
+  `uuid`/`table_uuid`); a table's commit authors, filings, marks and committed files, which its row's delete deletes;
+  on the control root its commit turns (`lakehouse.records.object_records.OBJECT_RECORD_PREFIXES`) and its history fence
+  after its rows (`object_records.end_history_fence`). A door resolves the uuid from the name it is addressed by
   as the request resolved it (`ResolvedTable.require_uuid`, `objects.identify_namespace`; a deliberate fresh read is
   `objects.standing`) and refuses `InternalError` for an object that records none,
   never reading it as unprotected. A rename moves no record and no grant (only, into another namespace, its parent
@@ -1385,22 +1387,20 @@ governing their data. The project-scoped surface is the console's project page, 
   `_versions/`. The catalog finalizes what the writer staged (`version/create`, below). `maintain` (`can_vend_maintain`) gets and deletes on the whole prefix for
   cleanup and puts nothing of the table (ADR 0204, [[LH-575]]: maintenance's commits are the catalog's, at its maintainer
   doors), with an explicit Deny of delete on `<prefix>/_refs/*` (`lakehouse.lancekit.table_layout.REFS_GLOB`), plus, on
-  the control root, the table's history fence (get/put) and its committed-file records `_file_identities/<uuid>/*`
-  (get/delete) (`vending.TableRecords`, [[LH-219]]), and get/delete on the table's own data directories, those of its declared bases its base record holds as
+  the control root, the table's history fence (get/put) (`vending.TableRecords`, [[LH-219]]), and get/delete on the table's own data directories, those of its declared bases its base record holds as
   `data` entries (`vending.VendableBases`, [[LH-286]]); every other base is read-only at every tier. The warehouse scope
   probe signs with `probe` (`vending.SessionTier`): get, put and delete in its probe prefix, which no door vends, since a
   door's `tier` query takes only `vending.Tier`. The management vend door checks the one rung its
   tier names, never either. A put over an existing key is the residue no session policy can refuse, so it is DETECTED
   ([[LH-419]], ADR 0184): every catalog commit records each file it adds under the table's root (data files, blob sidecars,
   deletion files, index files and its transaction file), with the ETag and size the store answers, before its version is
-  announced (`lakehouse.records.file_identities`, `_file_identities/<table
-  uuid>/<transaction uuid>.json`, written by `version/create` before it judges a stock commit's files, by
+  announced (rows of `rask.committed_files`, `lakehouse.records.committed_files`, one a file, written by `version/create` before it judges a stock commit's files, by
   `commit_stamped` before its finalize, and by the create door and an unkeyed `/insert`, which Lance commits itself,
   just after it lands, logging `committed_files_unrecorded` at ERROR and counting `catalog.committed_files.unrecorded`,
   which warns, when that write fails), and each pass of the table reads every recorded file again against one listing
   of the table's root (`maintenance.services.committed_files`, `lakehouse.storage.stored_objects.listed_identities`: a request per
-  thousand objects rather than a HEAD per file), reading only the records written since its last through maintenance's
-  own copy (`file_identities.recorded_and_copied`, `_maintenance_files/<table uuid>.json`). The store's event of a write
+  thousand objects rather than a HEAD per file), the table's rows read in one query (`committed_files.of_table`), and a
+  reclaimed commit's rows forgotten on maintenance's own role. The store's event of a write
   under the table (on `store.events`, which the store's operator configures per bucket, `objectStore.events`) holds
   that pass `commitPassDelaySeconds` out (`maintenance.services.store_events`, ADR 0198 decision 3); a delete is not
   acted on, and the table's daily recheck backs up an event that never arrives. A recorded file
@@ -1442,8 +1442,8 @@ governing their data. The project-scoped surface is the console's project page, 
   be the hold, and no retry reads it otherwise), and 503 code 17 when the store did not answer the policy read; and
   maintenance's probe asks no vend for such a table.
   **The trash is the catalog's to end, and maintenance deletes only a due record's bytes** ([[XC-084]], ADR 0197).
-  Maintenance's own canned policy writes only its due list, its copy of the commit records (`_maintenance_files/`)
-  and its policy state (`lance.objectStorePolicy.maintenance`, `chart/templates/_helpers.tpl`), so it asks four doors
+  Maintenance's own canned policy writes nothing (`lance.objectStorePolicy.maintenance`, `chart/templates/_helpers.tpl`):
+  its due list, cadence stamps and committed-file rows are the catalog's database's, so it asks four doors
   under `/management/v1/trash/{kind}/{uuid}` (`api/v1/endpoints/trash_reclaim.py`, judgement
   `services/trash_reclaim.py`, client `maintenance.services.credentials`), each asking `can_reclaim_trash` on the
   estate root, which only the `reclaimer` estate role opens (granted to maintenance's ServiceAccount by the catalog's

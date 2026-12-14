@@ -1,6 +1,6 @@
 """The files a version adds under its table's root, as the store holds them when the catalog commits it ([[LH-419]]).
 
-Every catalog commit records them before its version is announced (``lakehouse.records.file_identities``), and
+Every catalog commit records them before its version is announced (``lakehouse.records.committed_files``, rows of the catalog's database), and
 maintenance's sweep reads each one again: ``version/create`` reads them before it judges a stock commit's files, a door's
 stamped commit (``tables.commits.commit_stamped``) before its finalize, and a write Lance commits in one call (the create
 door's ``write_dataset``, an unkeyed ``/insert``) just after it lands (:func:`record_landed`).
@@ -28,7 +28,7 @@ from catalog.services import client_fragments
 from lakehouse.lancekit import base_refs
 from lakehouse.lancekit.branch_layout import BRANCH_CONTAINER
 from lakehouse.process.supervision import is_fault
-from lakehouse.records import file_identities
+from lakehouse.records.committed_files import CommittedFiles, as_stored
 from lakehouse.storage.objectfs import fs_and_base
 from lakehouse.storage.options import StorageOptions
 
@@ -54,7 +54,7 @@ def added(
     so: StorageOptions,
     transaction_uuid: str,
     read_version: int,
-) -> file_identities.CommittedFiles:
+) -> CommittedFiles:
     """What ``after`` adds over ``before`` (``None`` for a table's first version) on ``branch`` (``None`` for main), the
     version whose transaction ``transaction_uuid`` was planned on ``read_version``.
 
@@ -72,7 +72,7 @@ def added(
         *_listed(root, so, listed),
         transaction_file(branch, read_version, transaction_uuid),
     ]
-    return file_identities.as_stored(root, so, transaction_uuid, paths=paths)
+    return as_stored(root, so, transaction_uuid, paths=paths)
 
 
 def table_root(table_location: str) -> str:
@@ -99,7 +99,7 @@ _WRITES_ITS_OWN_FILES: Final = (
 )
 
 
-def written_by(transaction: Transaction, committed: file_identities.CommittedFiles | None, *, branch: str | None) -> list[str]:
+def written_by(transaction: Transaction, committed: CommittedFiles | None, *, branch: str | None) -> list[str]:
     """The files a commit of ``transaction`` that never landed wrote itself ([[LH-564]]): its transaction file, and every
     file ``committed`` names when its operation writes its own new files."""
     own = [transaction_file(branch, transaction.read_version, transaction.uuid)]
@@ -113,7 +113,7 @@ def _ref_prefix(branch: str | None) -> str:
 
 
 def record_landed(
-    record: Callable[[file_identities.CommittedFiles], None], after: lance.LanceDataset, *, table_location: str, branch: str | None, so: StorageOptions
+    record: Callable[[CommittedFiles], None], after: lance.LanceDataset, *, table_location: str, branch: str | None, so: StorageOptions
 ) -> Transaction | None:
     """Record, through ``record``, what ``after`` added over the version before it: a version Lance committed itself.
     Answers the version's transaction, which its author is recorded under (:mod:`catalog.services.commit_authors`), or

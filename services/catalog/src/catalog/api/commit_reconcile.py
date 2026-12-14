@@ -35,11 +35,12 @@ The same tick watches every released erasure obligation for a late derived table
 found only since, is listed on the obligation and counted on ``catalog.erasure.late_derived``, which pages, and a watch
 that could not read what it judges counts ``catalog.erasure.late_derived_unwatched``, which pages too.
 
-THE TICK READS THE TABLES A DOOR FILED A COMMIT FOR, and no other ([[XC-204]]). Every door files an entry before a commit
-it announces can land (`lakehouse.records.commit_records.file_pending`), so a table no entry names took no commit since
-the tick last looked and costs it nothing: one listing of the entries, then the tables they name. An entry is removed
-once it is older than a door's lease and the grace together, by a tick that read its table, or once no row holds the
-table. A version committed past
+THE TICK READS THE TABLES A DOOR FILED A COMMIT FOR, and no other ([[XC-204]]). Every door files a row of
+``rask.commit_pending`` before a commit it announces can land (`catalog.services.commit_rows.file_pending`), so a table no
+filing names took no commit since the tick last looked and costs it nothing: one query of the filings, then the tables
+they name. A filing is removed once it is older than a door's lease and the grace together, on the database's clock, by
+a tick that read its table, or once no row holds the table at the location it names; the table's ending deletes its
+filings with its row. A version committed past
 every door files no entry, so a second timer walks every table's row (:func:`walk`), at a period of its own: it is
 what counts a version no door made, and what finds a lost announcement should an entry ever be lost.
 
@@ -56,16 +57,17 @@ announced it under a fresh id.
 """
 
 import logging
-from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Literal
+from uuid import UUID
 
 from fastapi import Request
 from fastapi.concurrency import run_in_threadpool
 from lance_namespace import DescribeTableRequest, NamespaceNotFoundError, PermissionDeniedError, TableNotFoundError
 from opentelemetry import metrics
 from pydantic import BaseModel, ConfigDict, Field, SkipValidation
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.api.dependencies import ObjectUuids, Resolver, app_wire, declared_base_judge, namespace_for_table
 from catalog.api.signing_gate import commit_ids_of
@@ -73,7 +75,7 @@ from catalog.api.ticks import Tick
 from catalog.core import native
 from catalog.core.config import Settings
 from catalog.core.lineage_emit import LineageEmitter, UnsignedMarkerError, WrittenCommit, run_inputs, seal_write_event
-from catalog.services import commit_reconcile, erasure_derived, request_lease, table_claims
+from catalog.services import commit_reconcile, commit_rows, erasure_derived, request_lease
 from catalog.services.events_owed import OwedEvent
 from catalog.services.owed_publisher import OwedPublisher, Reannounced, Reannouncement, said
 from catalog.services.tables import versions
@@ -84,7 +86,8 @@ from lakehouse.governed import fga_ids
 from lakehouse.governed.audit import AuditAction, AuditOutcome, about_table, audit
 from lakehouse.lancekit.base_refs import decoded_path, key_uri, store_of
 from lakehouse.process.correlation import continuing
-from lakehouse.records import commit_records, table_rows
+from lakehouse.records import table_rows
+from lakehouse.records.governed_objects import hold_standing
 from lakehouse.records.table_rows import TableRow, claimed_path
 from lakehouse.storage.options import StorageOptions
 
@@ -214,35 +217,28 @@ async def _live_tables(request: Request, settings: Settings, rows: list[TableRow
 
 
 class _Filed(BaseModel):
-    """One table entries are filed for, beside what the row holding the location they name says of it now."""
+    """One table filings name, beside what the row holding the location they name says of it now."""
 
     model_config = ConfigDict(frozen=True)
 
-    pending: commit_records.PendingTable
-    #: The row that still holds the location for the table; ``None`` when no entry reads, or no row holds it for the table.
+    pending: commit_rows.PendingTable
+    #: The row that still holds the location for the table; ``None`` when no row holds it for the table.
     row: TableRow | None
-    #: Whether the location is read and no row there holds it for the table: it is dropped for good or was never made, so
-    #: no pass will read it and its entries only wait to lapse.
-    gone: bool
 
 
-async def _filed(database: Database, pending: Sequence[commit_records.PendingTable]) -> list[_Filed]:
-    """Each of ``pending`` beside the row holding the location its entries name, read in one statement.
+async def _filed(database: Database, *, lapse: timedelta) -> list[_Filed]:
+    """Every table a filing names, beside the row holding the location its filings name, read in one transaction.
 
     Raises:
         ServiceUnavailableError: The catalog's database did not answer.
     """
-    located = {table.table_uuid: claimed_path(table.location) for table in pending if table.location is not None}
     async with database.reading() as session:
-        holding = await table_rows.at_keys(session, set(located.values()))
+        pending = await commit_rows.pending_tables(session, lapse=lapse)
+        holding = await table_rows.at_keys(session, {claimed_path(table.location) for table in pending})
     filed: list[_Filed] = []
     for table in pending:
-        if table.table_uuid not in located:
-            filed.append(_Filed(pending=table, row=None, gone=False))
-            continue
-        held = holding.get(located[table.table_uuid])
-        gone = held is None or held.uuid != table.table_uuid
-        filed.append(_Filed(pending=table, row=None if gone else held, gone=gone))
+        held = holding.get(claimed_path(table.location))
+        filed.append(_Filed(pending=table, row=held if held is not None and held.uuid == table.table_uuid else None))
     return filed
 
 
@@ -304,20 +300,19 @@ async def tick(ctx: Tick) -> CommitReconcileTick:
     this pass did not read (its store did not answer, its warehouse is deactivated, it is in the trash, a rename is in
     flight) keeps them, so the tick after it is readable again looks for what it holds.
     """
-    store = table_claims.control_root(ctx.settings)
-    lapse = _lapse(ctx.settings)
-    pending = await run_in_threadpool(partial(commit_records.pending_tables, store.control_root, store.storage_options, lapse=lapse))
     database = app_wire(ctx.request, "database", Database)
-    filed = await _filed(database, pending)
+    filed = await _filed(database, lapse=_lapse(ctx.settings))
     done = await _reconcile(ctx, [table.row for table in filed if table.row is not None], event="commit_reconcile_tick")
-    settled = [table for table in filed if table.gone or table.pending.table_uuid in done.read]
-    lapsed = [path for table in settled for path in table.pending.lapsed]
-    await run_in_threadpool(commit_records.settle_pending, store.control_root, store.storage_options, lapsed)
+    settled = [table for table in filed if table.row is None or table.pending.table_uuid in done.read]
+    lapsed = [filing for table in settled for filing in table.pending.lapsed]
+    if lapsed:
+        async with database.writing() as session:
+            await commit_rows.settle_pending(session, lapsed)
     return done.tick
 
 
 def _lapse(settings: Settings) -> timedelta:
-    """How long a pending entry stands before a pass that read its table removes it: a door's lease and the grace."""
+    """How long a filing stands before a pass that read its table removes it: a door's lease and the grace."""
     return request_lease.LEASE + timedelta(seconds=settings.commit_reconcile_grace_seconds)
 
 
@@ -326,22 +321,27 @@ async def walk(ctx: Tick) -> CommitReconcileTick:
     holds a row for, and
     count each version no door made.
 
-    A table the walk could not read is filed (:func:`commit_records.file_pending`), so the tick reads it again within its
+    A table the walk could not read is filed (:func:`commit_rows.file_pending`), so the tick reads it again within its
     own period and a table that stays unreadable keeps counting, rather than waiting a walk's period for each try.
     """
-    store = table_claims.control_root(ctx.settings)
-    async with app_wire(ctx.request, "database", Database).reading() as session:
+    database = app_wire(ctx.request, "database", Database)
+    async with database.reading() as session:
         rows = await table_rows.every_table(session)
     done = await _reconcile(ctx, rows, event="commit_walk")
-    for row in done.unread:
-        # Only where the tick runs to read the entry and remove it.
-        if ctx.settings.commit_reconcile_period_seconds:
-            await run_in_threadpool(
-                partial(
-                    commit_records.file_pending, store.control_root, store.storage_options, row.uuid, location=key_uri(store_of(ctx.settings.root), row.path)
-                )
-            )
+    # Only where the tick runs to read the filing and remove it.
+    if ctx.settings.commit_reconcile_period_seconds:
+        for row in done.unread:
+            # One transaction a row, so the walk holds one table's row at a time and never several in an order another
+            # transaction's deletes could cross.
+            async with database.writing() as session:
+                await _file_unread(session, row, root=ctx.settings.root)
     return done.tick
+
+
+async def _file_unread(session: AsyncSession, row: TableRow, *, root: str) -> None:
+    """File the table of ``row`` while its row still stands, for the tick to read it again."""
+    if await hold_standing(session, UUID(row.uuid)):
+        await commit_rows.file_pending(session, row.uuid, location=key_uri(store_of(root), row.path))
 
 
 class _Done(BaseModel):
@@ -449,6 +449,7 @@ async def _reconcile_table(table: _LiveTable, *, tick_pass: _Pass) -> _Reconcile
                 location=table.location,
                 table_uuid=table_uuid,
                 recorded=commit_reconcile.recorded_commits(settings, tick_pass.database, table_uuid=table_uuid, now=tick_pass.now),
+                database=tick_pass.database,
             )
         )
     except Exception as exc:  # noqa: BLE001 — one table this tick cannot read must not stop the others

@@ -4,6 +4,7 @@ caller was verified; and the lineage half, how a table's location and its OpenLi
 and which dataset namespaces name the world outside the catalog."""
 
 import re
+import uuid
 from collections.abc import Mapping
 from typing import Final
 
@@ -29,6 +30,16 @@ PLATFORM_PREFIX: Final = "rask."
 #: property, so no caller sets or changes one. Every service that names an object by its uuid reads it, so it is declared
 #: once.
 UUID_PROPERTY: Final = "rask.uuid"
+
+
+def is_canonical_uuid(value: str) -> bool:
+    """Whether ``value`` is a uuid spelled as Lance mints a transaction's and the catalog mints an object's: lower-case hex
+    in hyphenated groups. A stock client chooses its own transaction's uuid, and a key built from two spellings of one
+    uuid would name two things."""
+    try:
+        return str(uuid.UUID(value)) == value
+    except ValueError, TypeError, AttributeError:
+        return False
 
 
 def uuid_of(properties: object) -> str | None:
@@ -117,6 +128,7 @@ __all__ = [
     "CONTROL_ID_RE",
     "PLATFORM_PREFIX",
     "UUID_PROPERTY",
+    "is_canonical_uuid",
     "is_catalog_dataset_namespace",
     "is_safe_project",
     "location_identifier",

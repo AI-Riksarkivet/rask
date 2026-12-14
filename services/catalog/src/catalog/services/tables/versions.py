@@ -15,11 +15,10 @@ from catalog.core.base_judge import BaseJudge
 from catalog.core.namespace import open_resolved_dataset, open_resolved_dataset_unchecked
 from catalog.core.schema_facet import SchemaFields, facet_fields
 from catalog.core.version_retention import recorded_branch
-from catalog.services import table_claims
+from catalog.services import commit_rows, table_claims
 from lakehouse.lancekit.versions import committed_at
 from lakehouse.problems.outage import store_refusal
 from lakehouse.process.supervision import is_fault
-from lakehouse.records import commit_records
 from lakehouse.storage.options import StorageOptions
 from lakehouse.storage.outage import reads_as_store_outage
 
@@ -300,7 +299,7 @@ def payload_schema_fields(schema: pa.Schema, table_id: list[str]) -> SchemaField
 
 def commit_ref_key(location: str, so: StorageOptions, table_id: list[str], *, branch: str | None) -> str:
     """The key the commit reconciler reads ``branch`` (``None`` = main) of the table at ``location`` by
-    (:func:`commit_records.ref_key`): ``""`` for main, else the branch and its current incarnation, read off the table's
+    (:func:`catalog.services.commit_rows.ref_key`): ``""`` for main, else the branch and its current incarnation, read off the table's
     branch listing as a pass reads it.
 
     Raises:
@@ -316,7 +315,7 @@ def commit_ref_key(location: str, so: StorageOptions, table_id: list[str], *, br
             raise ServiceUnavailableError("the object store did not answer listing the table's branches") from exc
         log.warning("commit_ref_unread", extra={"table": table_id, "location": location, "error": str(exc)[:300]})
         raise table_claims.TableChangedError("the table changed while the request was served: its branches could not be listed") from exc
-    return commit_records.ref_key(branch, identifier_of(listed.get(branch)))
+    return commit_rows.ref_key(branch, identifier_of(listed.get(branch)))
 
 
 #: Per-operation fields worth surfacing in a commit log, keyed by the pylance operation class name. Read

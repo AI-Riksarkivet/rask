@@ -15,9 +15,9 @@ blob sidecar, a deletion file, an index file, a transaction file, a branch's dat
 of its size, or deleted and put back, as a holder of the table's vend can. The pass names that file and no other. The
 store's events of an overwrite and of two keys no table holds, handled as a replica handles them
 (``maintenance.services.store_events``), hold the pass of that table alone, a table under a namespace named like a Lance
-directory too, and that pass names the file even when its policy's cadence skips the rest of it. A record is forgotten
-once no retained version names its files, under the table's vend ([[LH-219]]); when the catalog refuses that vend, the
-record is kept and the pass carries the refusal.
+directory too, and that pass names the file even when its policy's cadence skips the rest of it. The records are rows of
+the catalog's database the pass reads in one query, and a commit's are forgotten on maintenance's own role once no
+retained version names its files.
 """
 
 import json
@@ -41,12 +41,11 @@ from pydantic import SecretStr
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records import file_identities
 from lakehouse.storage.client import S3Client
 from lakehouse.storage.credential import S3KeyPair
 from lakehouse.storage.objectfs import lance_storage_options
 from maintenance.core.config import MaintenanceSettings
-from maintenance.services import credentials, table_pass
+from maintenance.services import table_pass
 from maintenance.services.expiry import DatasetResult
 from maintenance.services.queue import TaskQueue
 from maintenance.services.queue_wire import Task
@@ -147,8 +146,8 @@ class _Estate:
         return str(self.client.post(f"/v1/table/{quote(_TABLE, safe='$')}/describe", json={}).json()["properties"][UUID_PROPERTY])
 
     def recorded(self) -> list[str]:
-        """The transaction uuids of the commits whose records the control root still holds."""
-        return sorted(file_identities.listed_records(f"s3://{self.bucket}", self.key, self.table_uuid()))
+        """The transaction uuids of the commits whose added files the catalog's database still records."""
+        return seeding.committed_file_transactions(self.database.url, self.table_uuid())
 
     def settings(self, **extra: object) -> MaintenanceSettings:
         return MaintenanceSettings.model_validate(
@@ -408,45 +407,21 @@ def _vended(location: str) -> httpx.Response:
     return httpx.Response(200, json=vended(VENDED, location=location))
 
 
-def _refused(_location: str) -> httpx.Response:
-    return httpx.Response(403, json={"title": "Forbidden", "status": 403, "detail": "the caller may not maintain the table"})
-
-
 @contextmanager
-def _maintain_door_answering(*answers: httpx.Response) -> Generator[respx.MockRouter]:
-    """The maintain-tier door answering each ask in turn: the expiry's, then the forget's."""
+def _maintain_door_answering(answer: httpx.Response) -> Generator[respx.MockRouter]:
+    """The maintain-tier door answering the expiry's ask."""
     with respx.mock() as router:
-        router.post(url__regex=MAINTAIN_TIER_DOOR, params={"tier": "maintain"}).mock(side_effect=list(answers))
+        router.post(url__regex=MAINTAIN_TIER_DOOR, params={"tier": "maintain"}).mock(return_value=answer)
         yield router
 
 
-@pytest.mark.parametrize(
-    ("forget_answer", "kept", "refusal"),
-    [
-        pytest.param(_vended, ("overwrite",), (None, None), id="forgotten-under-the-tables-vend"),
-        pytest.param(_refused, ("create", "overwrite"), ("vend_denied", _TABLE), id="kept-and-refused-when-its-vend-is-refused"),
-    ],
-)
-def test_a_record_is_forgotten_once_no_retained_version_names_its_files(
-    estate: _Estate,
-    monkeypatch: pytest.MonkeyPatch,
-    forget_answer: Callable[[str], httpx.Response],
-    kept: tuple[str, ...],
-    refusal: tuple[str | None, str | None],
-) -> None:
-    # The forget asks the catalog for a vend of its own, as it does once the expiry's is past the pass's reuse window.
-    monkeypatch.setattr(credentials, "VEND_REUSE_SECONDS", 0.0)
+def test_a_record_is_forgotten_once_no_retained_version_names_its_files(estate: _Estate) -> None:
     location = estate.create(_rows("bob"))
     estate.write("create?mode=Overwrite", _rows("eve"))
     table = lance.dataset(location, storage_options=estate.key.in_clear())
-    create, overwrite = table.read_transaction(1), table.read_transaction(2)
-    assert create is not None and overwrite is not None, "precondition: each version names its transaction"
-    transactions = {"create": create.uuid, "overwrite": overwrite.uuid}
+    overwrite = table.read_transaction(2)
+    assert overwrite is not None, "precondition: each version names its transaction"
 
-    passed = estate.passed(location, reclaiming=True, door=_maintain_door_answering(_vended(location), forget_answer(location)))
+    passed = estate.passed(location, reclaiming=True, door=_maintain_door_answering(_vended(location)))
 
-    assert (passed.overwritten_files, (passed.refused_by, passed.refused_table_id), estate.recorded()) == (
-        [],
-        refusal,
-        sorted(transactions[commit] for commit in kept),
-    )
+    assert (passed.overwritten_files, passed.refused_by, estate.recorded()) == ([], None, [overwrite.uuid])

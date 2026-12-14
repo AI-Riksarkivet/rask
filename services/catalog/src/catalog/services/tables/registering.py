@@ -33,7 +33,7 @@ from catalog.core.config import Settings
 from catalog.core.formats import refuse_properties_kept_nowhere, reject_unsupported_properties
 from catalog.core.modes import RegisterMode
 from catalog.core.namespace import RegisteredDataset, registered_dataset_facts
-from catalog.services import clone_endings, commit_reconcile, object_endings, table_bases, table_claims
+from catalog.services import clone_endings, commit_reconcile, commit_rows, object_endings, table_bases, table_claims
 from catalog.services import table_rows as table_rows_catalog
 from lakehouse.database import Database
 from lakehouse.lancekit.base_refs import key_uri, store_of
@@ -299,22 +299,20 @@ async def require_registered_where_claimed(registration: Registration, owed: tab
 
 
 async def claim_the_location(registration: Registration) -> table_claims.Marked:
-    """Mark the table's heads, then claim the location the backend will hold it at for the registration's row.
+    """Claim the location the backend will hold the table at for the registration's row, its commit marks at each ref's
+    head written with it.
 
     Raises:
         InvalidInputError: Another table's row holds the location, one containing it, or one beneath it.
         ConcurrentModificationError: Another claim held an overlapping location past the wait, or a clone's ending
             stands at the location.
     """
-    # The commit marks first, at each ref's head ([[LH-550]]): every version the dataset holds now was committed past
-    # every door, and the row is what makes the table one the commit reconciler reads.
-    await run_in_threadpool(
-        partial(
-            commit_reconcile.mark_registered_heads, registration.settings, registration.so, location=registration.location, table_uuid=registration.table_uuid
-        )
-    )
-    # Then the row ([[LH-204]]): a table that holds the location, a trashed one included, or one a rename is moving,
-    # refuses this registration even when the manifest shows no other row at the location.
+    # The commit marks at each ref's head ([[LH-550]]), read before and written in the row's own transaction: every
+    # version the dataset holds now was committed past every door, and the row is what makes the table one the commit
+    # reconciler reads, so no pass reads it without its marks.
+    heads = await run_in_threadpool(commit_reconcile.registered_heads, registration.location, registration.so)
+    # The row ([[LH-204]]): a table that holds the location, a trashed one included, or one a rename is moving, refuses
+    # this registration even when the manifest shows no other row at the location.
     try:
         owed = await run_in_threadpool(
             partial(
@@ -325,6 +323,7 @@ async def claim_the_location(registration: Registration) -> table_claims.Marked:
                 table=registration.canonical,
                 laid_out=False,
                 step="register",
+                then=partial(commit_rows.raise_marks, table_uuid=registration.table_uuid, refs=heads),
             )
         )
     except table_rows_catalog.LocationHeldError as held:

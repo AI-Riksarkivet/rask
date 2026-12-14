@@ -28,8 +28,8 @@ from pydantic import BaseModel
 
 from lakehouse.database import Database
 from lakehouse.events.control_emit import ControlEmitter
+from lakehouse.naming import is_canonical_uuid
 from lakehouse.records import table_rows, trash
-from lakehouse.records.commit_records import is_canonical_uuid
 from maintenance.core.config import MaintenanceSettings, MaintenanceStore
 from maintenance.services.bucket_events import report_bucket_events
 from maintenance.services.clone_endings import finish_clone_endings

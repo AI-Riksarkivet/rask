@@ -32,6 +32,7 @@ __all__ = [
     "NamespaceRow",
     "ObjectKind",
     "OwedStep",
+    "hold_standing",
     "namespace_rows",
     "standing",
     "written_while_it_stands",
@@ -138,6 +139,14 @@ async def namespace_rows(session: AsyncSession) -> dict[str, NamespaceRow]:
 def standing(object_uuid: uuid.UUID) -> ColumnElement[bool]:
     """Whether the object ``object_uuid`` still has its row, the guard of a write of a row beneath it."""
     return exists().where(col(GovernedObjectRow.object_uuid) == object_uuid)
+
+
+async def hold_standing(session: AsyncSession, object_uuid: uuid.UUID) -> bool:
+    """Whether the object ``object_uuid`` still has its row, which the session's transaction then holds against its
+    ending until it ends (``FOR KEY SHARE``, the lock a foreign key's check takes): rows written beneath it in that
+    transaction are never refused for a row deleted under them, and an ending waits for them and deletes them with it."""
+    held = select(GovernedObjectRow.object_uuid).where(col(GovernedObjectRow.object_uuid) == object_uuid).with_for_update(key_share=True)
+    return (await session.exec(held)).first() is not None
 
 
 async def written_while_it_stands(session: AsyncSession, statement: ReturningInsert[uuid.UUID]) -> bool:

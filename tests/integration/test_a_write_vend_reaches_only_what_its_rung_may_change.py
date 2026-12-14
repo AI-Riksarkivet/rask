@@ -45,7 +45,7 @@ from moto.sts.models import sts_backends
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records import file_identities, history_fences
+from lakehouse.records import control_prefixes, history_fences
 from lakehouse.records.record_store import record_key
 from tests import seeding
 from tests.iam_verdict import permits
@@ -183,29 +183,21 @@ def test_a_vend_permits_only_what_its_tier_may_change(estate: _Estate, tier: _Ti
 
 
 def test_a_maintain_vend_writes_only_its_own_tables_records_on_the_control_root(estate: _Estate) -> None:
-    """The reclaim holds its table's history fence and forgets the records of its committed files under the vend
-    (`lakehouse.records.history_fences`, `lakehouse.records.file_identities`), so the vend reaches those two of its own table; it puts no
-    committed-file record, since one it could put would record a replaced file as committed, and reaches no other table's.
-    The control root here is the table's bucket."""
+    """The reclaim holds its table's history fence under the vend (`lakehouse.records.history_fences`), so the vend
+    reaches that record of its own table and no other table's. The records of a table's committed files are rows of the
+    catalog's database (`lakehouse.records.committed_files`), so the vend reaches none of the keys they were once kept
+    under. The control root here is the table's bucket."""
     mine, other = estate.table_uuid(), uuid.uuid4().hex
 
     _, policy = estate.vend("maintain")
 
     asked = {
         "holds-its-fence": ("s3:PutObject", history_fences.fence_key(mine)),
-        "forgets-its-records": ("s3:DeleteObject", f"{file_identities.records_of(mine)}/txn.json"),
-        "records-no-file": ("s3:PutObject", f"{file_identities.records_of(mine)}/txn.json"),
         "holds-no-other-fence": ("s3:PutObject", history_fences.fence_key(other)),
-        "forgets-no-other-records": ("s3:DeleteObject", f"{file_identities.records_of(other)}/txn.json"),
+        "reaches-no-committed-file-record": ("s3:DeleteObject", f"{control_prefixes.FILE_IDENTITIES}/{mine}/txn.json"),
     }
     granted = {name: permits(policy, action, estate.bucket, key) for name, (action, key) in asked.items()}
-    assert granted == {
-        "holds-its-fence": True,
-        "forgets-its-records": True,
-        "records-no-file": False,
-        "holds-no-other-fence": False,
-        "forgets-no-other-records": False,
-    }, policy
+    assert granted == {"holds-its-fence": True, "holds-no-other-fence": False, "reaches-no-committed-file-record": False}, policy
 
 
 @pytest.mark.parametrize(

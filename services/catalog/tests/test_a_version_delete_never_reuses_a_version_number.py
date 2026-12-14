@@ -70,7 +70,6 @@ def ns(tmp_path: Path, catalog_pool: Database) -> LanceNamespace:
         table=pa.table({"id": pa.array([1], pa.int64())}),
         root=root,
         mode="create",
-        control=registry,
         claims=judged(registry, catalog_pool),
         holder="db$alpha",
     )

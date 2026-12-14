@@ -75,7 +75,6 @@ def _created(root: Path, catalog_pool: Database) -> LanceNamespace:
         table=rows(SUBJECT, "bob"),
         root=str(root),
         mode="create",
-        control=registry,
         claims=judged(registry, catalog_pool),
         holder="db$subjects",
     )

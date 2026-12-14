@@ -49,7 +49,7 @@ from lakehouse.lancekit.table_layout import BRANCH_STAGING_GLOB, FINAL_MANIFEST_
 from lakehouse.naming import PLATFORM_PREFIX
 from lakehouse.problems.ns_errors import ProblemExtensions
 from lakehouse.problems.outage import store_refusal
-from lakehouse.records import file_identities, history_fences
+from lakehouse.records import history_fences
 from lakehouse.records.base_registry import BaseJudgement, BaseRole, BaseStanding
 from lakehouse.storage import store_session
 from lakehouse.storage.credential import S3KeyPair
@@ -172,9 +172,9 @@ class TableRecords(BaseModel):
     """Where one table's records are kept on the control root, which its maintain-tier vend may write ([[LH-219]]).
 
     Maintenance signs every write of a reclaim with the table's vend, so the vend reaches the table's history fence, to
-    get and put (:mod:`lakehouse.records.history_fences`), and the records of its committed files, to get and delete
-    (:mod:`lakehouse.records.file_identities`). It never puts one of those: a holder that could would record a replaced file as
-    the one committed. No other record on the control root, and none of another table.
+    get and put (:mod:`lakehouse.records.history_fences`). No other record on the control root, and none of another
+    table: the records of its committed files are rows maintenance forgets on its own database role
+    (:mod:`lakehouse.records.committed_files`).
     """
 
     model_config = ConfigDict(frozen=True)
@@ -198,12 +198,6 @@ class TableRecords(BaseModel):
                 "Effect": "Allow",
                 "Action": ["s3:GetObject", "s3:PutObject"],
                 "Resource": f"arn:aws:s3:::{root}/{history_fences.fence_key(self.table_uuid)}",
-            },
-            {
-                "Sid": "CommittedFileRecords",
-                "Effect": "Allow",
-                "Action": ["s3:GetObject", "s3:DeleteObject"],
-                "Resource": f"arn:aws:s3:::{root}/{file_identities.records_of(self.table_uuid)}/*",
             },
         ]
 

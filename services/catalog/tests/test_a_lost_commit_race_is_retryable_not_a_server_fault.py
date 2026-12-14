@@ -13,8 +13,10 @@ measured at a few seconds, because nothing large is written.
 
 import threading
 import time
+import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 
 import pyarrow as pa
@@ -31,8 +33,10 @@ from lance_namespace import (
     UpdateTableRequest,
     connect,
 )
+from sqlmodel import col, select
+from sqlmodel.ext.asyncio.session import AsyncSession
 
-from catalog.services import table_claims
+from catalog.services import commit_rows, table_claims
 from catalog.services.table_claims import DoorTable
 from catalog.services.tables.commits import committed_manifest_digest
 from catalog.services.tables.creation import create_table
@@ -40,7 +44,7 @@ from catalog.services.tables.schema import add_columns, drop_columns
 from catalog.services.tables.writes import delete_from_table, insert_into_table, restore, update_table
 from lakehouse.arrow_ipc import encode_arrow_stream
 from lakehouse.database import Database
-from lakehouse.records import commit_records, file_identities
+from lakehouse.records import committed_files as recorded_files
 from lakehouse.records.control_root import ControlRoot
 from lakehouse.storage.options import StorageOptions
 from tests.door_tables import door_table, judged
@@ -73,7 +77,6 @@ def ns(tmp_path: Path, catalog_pool: Database):  # noqa: ANN201 — LanceNamespa
         table=pa.table({"id": pa.array([1, 2, 3], pa.int64())}, schema=SCHEMA),
         root=str(tmp_path / "data"),
         mode="create",
-        control=ControlRoot(control_root=str(tmp_path / "control"), storage_options={}),
         claims=judged(ControlRoot(control_root=str(tmp_path / "control"), storage_options={}), catalog_pool),
         holder="$".join(TABLE_ID),
     )
@@ -109,16 +112,16 @@ def test_concurrent_add_columns_each_land_once_and_a_lost_attempt_leaves_nothing
     names = set(table.open(StorageOptions()).schema.names)
     assert {f"c{i}" for i in range(WRITERS)} <= names, names
     table_uuid = table.resolved.require_uuid()
-    signed = [_signed(table, str(tmp_path / "control"), table_uuid, version) for version in landed]
-    kept = list((tmp_path / "control" / commit_records.AUTHORS_PREFIX / table_uuid).rglob("*.json"))
-    assert (signed, len(kept)) == ([("alice", True)] * WRITERS, WRITERS)
+    signed = [_signed(table, table_uuid, version) for version in landed]
+    kept = table.database.read_blocking(partial(_authors_kept, table_uuid=table_uuid))
+    assert (signed, kept) == ([("alice", True)] * WRITERS, WRITERS)
     latest = table.open(StorageOptions())
     root = Path(table.location.removeprefix("file://"))
     committed = {t.uuid for t in (latest.read_transaction(v["version"]) for v in latest.versions()) if t is not None}
     transactions = {path.name.split("-", 1)[1].removesuffix(".txn") for path in (root / "_transactions").iterdir()}
     named = {data_file.path for fragment in latest.get_fragments() for data_file in fragment.data_files()}
     data = {path.name for path in (root / "data").iterdir()}
-    records = set(file_identities.listed_records(str(tmp_path / "control"), StorageOptions(), table_uuid))
+    records = {commit.transaction_uuid for commit in table.database.read_blocking(partial(recorded_files.of_table, table_uuid=table_uuid))}
     staged = [path.name for path in (root / "_versions").iterdir() if ".manifest-" in path.name]
     assert (transactions, data, records - committed, staged) == (committed, named, set(), [])
 
@@ -226,17 +229,22 @@ def test_a_finalize_refused_after_its_version_landed_keeps_that_commits_record(
     (landed,) = refused_after
     latest = table.open(StorageOptions())
     ids = sorted(latest.to_table(columns=["id"]).column("id").to_pylist())
-    signed = _signed(table, str(tmp_path / "control"), table.resolved.require_uuid(), landed)
+    signed = _signed(table, table.resolved.require_uuid(), landed)
     assert (outcome, latest.version, ids, signed) == (answer or landed, landed, [11, 12, 13], ("alice", True))
 
 
-def _signed(table: DoorTable, control: str, table_uuid: str, version: int) -> tuple[str, bool]:
+def _signed(table: DoorTable, table_uuid: str, version: int) -> tuple[str, bool]:
     """The author recorded for ``version``, and whether the record names the manifest that landed there."""
     transaction = table.open(StorageOptions(), version=version).read_transaction(version)
     assert transaction is not None
-    record = commit_records.recorded(control, StorageOptions(), table_uuid, transaction_uuid=transaction.uuid, version=version, ref="")
+    record = table.database.read_blocking(partial(commit_rows.recorded, table_uuid=table_uuid, transaction_uuid=transaction.uuid, version=version, ref=""))
     assert record is not None, version
     return record.author, record.manifest == committed_manifest_digest(table.location, StorageOptions(), version)
+
+
+async def _authors_kept(session: AsyncSession, *, table_uuid: str) -> int:
+    """How many author rows the table holds."""
+    return len((await session.exec(select(commit_rows.CommitAuthorRow).where(col(commit_rows.CommitAuthorRow.table_uuid) == uuid.UUID(table_uuid)))).all())
 
 
 #: An unkeyed table, so ``/insert`` appends through Lance's own commit rather than a stamped one of its own.
@@ -309,7 +317,6 @@ def test_a_commit_lands_while_insert_appends_in_a_tight_loop_and_every_append_la
         table=seeded,
         root=str(tmp_path / "data"),
         mode="create",
-        control=registry,
         claims=judged(registry, catalog_pool),
         holder="$".join(APPENDED_TO),
     )

@@ -573,3 +573,69 @@ def give_back(database_url: str) -> None:
     name = str(conninfo_to_dict(database_url)["dbname"])
     with psycopg.connect(make_conninfo(database_url, dbname="postgres"), autocommit=True) as owner:
         owner.execute(sql.SQL("ALTER DATABASE {} ALLOW_CONNECTIONS true").format(sql.Identifier(name)))
+
+
+def put_commit_author(database_url: str, table_uuid: str, *, transaction_uuid: str, version: int, author: str, manifest: str | None, ref: str = "") -> None:
+    """Hold ``author`` as the caller the commit of ``transaction_uuid`` at ``version`` was recorded for, in the catalog's
+    database at ``database_url``, as a door before its finalize records one."""
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        connection.execute(
+            f"INSERT INTO {SCHEMA}.commit_authors (table_uuid, transaction_uuid, version, ref, author, manifest)"  # noqa: S608 — the schema is a constant
+            " VALUES (%s, %s, %s, %s, %s, %s)",
+            (table_uuid, transaction_uuid, version, ref, author, manifest),
+        )
+
+
+def commit_marks(database_url: str, table_uuid: str) -> dict[str, int]:
+    """The table ``table_uuid``'s commit marks, by ref, as the catalog's database at ``database_url`` holds them."""
+    with psycopg.connect(database_url) as connection:
+        found = connection.execute(f"SELECT ref, version FROM {SCHEMA}.commit_marks WHERE table_uuid = %s", (table_uuid,)).fetchall()  # noqa: S608 — the schema is a constant
+    return {ref: int(version) for ref, version in found}
+
+
+def put_commit_mark(database_url: str, table_uuid: str, *, ref: str, version: int) -> None:
+    """Hold ``version`` as the table ``table_uuid``'s mark of ``ref``, replacing any, in the catalog's database at
+    ``database_url``."""
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        connection.execute(
+            f"INSERT INTO {SCHEMA}.commit_marks (table_uuid, ref, version) VALUES (%s, %s, %s)"  # noqa: S608 — the schema is a constant
+            " ON CONFLICT (table_uuid, ref) DO UPDATE SET version = excluded.version",
+            (table_uuid, ref, version),
+        )
+
+
+def commit_filings(database_url: str) -> list[tuple[str, str]]:
+    """Every door's filing of a commit it was about to make, as its table's uuid and the location it names, oldest first."""
+    with psycopg.connect(database_url) as connection:
+        found = connection.execute(f"SELECT table_uuid, location FROM {SCHEMA}.commit_pending ORDER BY filed_at, filing").fetchall()  # noqa: S608 — the schema is a constant
+    return [(str(table_uuid), location) for table_uuid, location in found]
+
+
+def committed_file_transactions(database_url: str, table_uuid: str) -> list[str]:
+    """The transactions whose added files the catalog's database at ``database_url`` records for the table ``table_uuid``."""
+    with psycopg.connect(database_url) as connection:
+        found = connection.execute(
+            f"SELECT DISTINCT transaction_uuid FROM {SCHEMA}.committed_files WHERE table_uuid = %s ORDER BY 1",  # noqa: S608 — the schema is a constant
+            (table_uuid,),
+        ).fetchall()
+    return [str(transaction) for (transaction,) in found]
+
+
+def commit_author(database_url: str, table_uuid: str, *, transaction_uuid: str, version: int) -> dict[str, Any] | None:
+    """The author row of the commit of ``transaction_uuid`` at ``version`` of the table ``table_uuid`` (its ``author``,
+    ``ref`` and ``manifest``), as the catalog's database at ``database_url`` holds it, or ``None``."""
+    with psycopg.connect(database_url) as connection, connection.cursor(row_factory=dict_row) as cursor:
+        return cursor.execute(
+            f"SELECT author, ref, manifest FROM {SCHEMA}.commit_authors WHERE table_uuid = %s AND transaction_uuid = %s AND version = %s",  # noqa: S608 — the schema is a constant
+            (table_uuid, transaction_uuid, version),
+        ).fetchone()
+
+
+def commit_authors_of(database_url: str, table_uuid: str) -> list[tuple[str, int]]:
+    """Every author row the table ``table_uuid`` holds, as its transaction's uuid and version, in version order."""
+    with psycopg.connect(database_url) as connection:
+        found = connection.execute(
+            f"SELECT transaction_uuid, version FROM {SCHEMA}.commit_authors WHERE table_uuid = %s ORDER BY version, transaction_uuid",  # noqa: S608 — the schema is a constant
+            (table_uuid,),
+        ).fetchall()
+    return [(str(transaction), int(version)) for transaction, version in found]

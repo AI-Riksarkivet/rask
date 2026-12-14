@@ -35,9 +35,7 @@ def namespace(tmp_path: Path) -> LanceNamespace:
     """``db$t``, ten rows, on a real ``dir`` namespace."""
     ns = lance_namespace.connect("dir", {"root": str(tmp_path / "data")})
     ns.create_namespace(CreateNamespaceRequest(id=["db"]))
-    create_table(
-        ns, StorageOptions(), ["db", "t"], table=pa.table({"id": pa.array(range(_ROWS), pa.int64())}), root=str(tmp_path / "data"), mode="create", control=None
-    )
+    create_table(ns, StorageOptions(), ["db", "t"], table=pa.table({"id": pa.array(range(_ROWS), pa.int64())}), root=str(tmp_path / "data"), mode="create")
     return ns
 
 

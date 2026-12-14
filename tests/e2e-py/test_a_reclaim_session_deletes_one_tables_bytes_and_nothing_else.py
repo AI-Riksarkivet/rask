@@ -36,7 +36,7 @@ from throwaway_rustfs import ThrowawayStore, admin, s3_client
 
 from catalog.core.vending import ReclaimScope
 from lakehouse.database import Database
-from lakehouse.records import file_identities, object_records
+from lakehouse.records import object_records
 from lakehouse.records.record_store import put_record, record_key
 from lakehouse.storage.credential import S3KeyPair
 from lakehouse.storage.objectfs import lance_storage_options
@@ -147,8 +147,7 @@ def reclaim(rustfs_store: ThrowawayStore, postgres_database: PostgresDatabase) -
     )
     for key in (
         record_key("_history_fences", "table", table_uuid),
-        f"_file_identities/{table_uuid}/txn.json",
-        f"{file_identities.COPY_PREFIX}/{table_uuid}.json",
+        record_key("_commit_turns", "table", table_uuid),
         record_key("_history_fences", "table", other_uuid),
     ):
         put_record(control_root, own, key, record={"kept": "until the reclaim"})
@@ -215,11 +214,11 @@ def test_the_purge_deletes_a_trashed_tables_bytes_under_its_reclaim_session(
     ("method", "place", "key"),
     [
         pytest.param("delete_object", "data", "ns/sibling/_versions/1.manifest", id="another-tables-bytes"),
-        pytest.param("delete_object", "control", "commit-marks", id="a-record-kept-under-its-uuid"),
+        pytest.param("delete_object", "control", "commit-turns", id="a-record-kept-under-its-uuid"),
     ],
 )
 def test_a_reclaim_session_is_refused_a_write_outside_its_tables_bytes(reclaim: _Reclaim, method: str, place: str, key: str) -> None:
-    named = record_key("_commit_marks", "table", reclaim.uuid) if key == "commit-marks" else key
+    named = record_key("_commit_turns", "table", reclaim.uuid) if key == "commit-turns" else key
     body = {"Body": b"{}"} if method == "put_object" else {}
     write = partial(getattr(s3_client(reclaim.store, *reclaim.issued), method), Bucket=reclaim.data if place == "data" else reclaim.control, Key=named, **body)
 

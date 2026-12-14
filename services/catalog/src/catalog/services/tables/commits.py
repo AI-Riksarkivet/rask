@@ -43,13 +43,13 @@ from catalog.core.run_context import AUTHOR_PROPERTY, IDEMPOTENCY_ANSWER_PROPERT
 from catalog.core.table_objects import dataset_fs, delete_table_object, discard_detached_manifest, object_store_path
 from catalog.core.vending import classified_columns, labelled_fields
 from catalog.core.version_retention import recorded_branch
-from catalog.services import committed_files, contracts, table_claims
-from catalog.services.object_uuids import UnidentifiedObjectError
+from catalog.services import commit_rows, committed_files, contracts, table_claims
 from catalog.services.tables.versions import commit_ref_key
 from lakehouse.lancekit import branch_layout, manifest_names
 from lakehouse.lancekit.commit_verdict import CommitVerdict, classify_commit_failure, is_retryable_conflict
 from lakehouse.lancekit.lance_session import open_dataset
-from lakehouse.records import commit_records, commit_turns, file_identities
+from lakehouse.records import commit_turns
+from lakehouse.records.committed_files import CommittedFiles
 from lakehouse.storage.options import StorageOptions
 
 
@@ -338,7 +338,7 @@ def _attempt_once[T](
     except _PlannedOnAStaleVersion:
         return _AttemptOutcome[T](landed=None, turn=next_turn())
     attempt = _commit_detached(commit, dataset, transaction, turn=turn)
-    wrote: file_identities.CommittedFiles | None = None
+    wrote: CommittedFiles | None = None
     recorded = finalizing = False
     try:
         _judge_attempt(commit, attempt)
@@ -383,7 +383,7 @@ def _file_the_attempt(commit: _StampedCommit) -> None:
 
 
 def _discard_an_attempt_refused_before_its_finalize(
-    commit: _StampedCommit, dataset: lance.LanceDataset, attempt: _Attempt, *, wrote: file_identities.CommittedFiles | None
+    commit: _StampedCommit, dataset: lance.LanceDataset, attempt: _Attempt, *, wrote: CommittedFiles | None
 ) -> None:
     """Delete what an attempt refused before its finalize wrote, reading what it added where it was refused first."""
     if wrote is None:
@@ -427,7 +427,7 @@ def _write_the_finalize_manifest(commit: _StampedCommit, attempt: _Attempt) -> _
         manifest_path=f"{object_store_path(attempt.location)}/_versions/{manifest_names.detached_name(attempt.finalize_id)}",
         manifest_size=len(body),
     )
-    return _PlantedFinalize(request=request, judged=commit_records.manifest_digest(body))
+    return _PlantedFinalize(request=request, judged=commit_rows.manifest_digest(body))
 
 
 def _record_attempt_author(commit: _StampedCommit, attempt: _Attempt, planted: _PlantedFinalize, *, author: str) -> None:
@@ -439,7 +439,7 @@ def _record_attempt_author(commit: _StampedCommit, attempt: _Attempt, planted: _
 
 
 def _finalize_attempt(
-    commit: _StampedCommit, attempt: _Attempt, planted: _PlantedFinalize, *, wrote: file_identities.CommittedFiles | None, next_turn: Callable[[], str | None]
+    commit: _StampedCommit, attempt: _Attempt, planted: _PlantedFinalize, *, wrote: CommittedFiles | None, next_turn: Callable[[], str | None]
 ) -> _Finalized:
     """Finalize the planted attempt under its turn: whether it landed, and the turn the next attempt plans under."""
     try:
@@ -457,9 +457,7 @@ def _finalize_attempt(
     return _Finalized(landed=True, turn=attempt.turn)
 
 
-def _discard_a_lost_finalize_unless_it_landed(
-    commit: _StampedCommit, attempt: _Attempt, planted: _PlantedFinalize, *, wrote: file_identities.CommittedFiles | None
-) -> bool:
+def _discard_a_lost_finalize_unless_it_landed(commit: _StampedCommit, attempt: _Attempt, planted: _PlantedFinalize, *, wrote: CommittedFiles | None) -> bool:
     """Whether a lost finalize landed after all; one that did not forgets its author and deletes what it wrote."""
     discard_detached_manifest(attempt.location, commit.so, attempt.finalize_id)
     landed = _landed_digest(commit.table, commit.so, location=attempt.location, version=attempt.version)
@@ -478,7 +476,7 @@ def _discard_unlanded_attempt(
     so: StorageOptions,
     transaction: Transaction,
     *,
-    wrote: file_identities.CommittedFiles | None,
+    wrote: CommittedFiles | None,
     branch: str | None,
 ) -> None:
     """Delete what a commit attempt that never landed wrote ([[LH-564]]): its transaction file, and every file it added when
@@ -500,16 +498,16 @@ def _discard_unlanded_attempt(
 
 def _forget_committed_files(table: table_claims.DoorTable, transaction: Transaction) -> None:
     """Forget the committed-files record of an attempt :func:`_discard_unlanded_attempt` discarded. It raises nothing, for
-    the same reason: a delete the store refuses is logged and leaves the record."""
+    the same reason: a delete the database does not answer is logged and leaves the record."""
     try:
         table.forget_committed_files(transaction.uuid)
-    except (OSError, UnidentifiedObjectError) as exc:
+    except LanceNamespaceError as exc:
         log.warning("committed_files_unforgotten", extra={"table": table.segments, "transaction": transaction.uuid, "error": str(exc)[:300]})
 
 
 def _read_attempt_files(
     table: table_claims.DoorTable, so: StorageOptions, before: lance.LanceDataset, *, after: lance.LanceDataset, transaction: Transaction, branch: str | None
-) -> file_identities.CommittedFiles | None:
+) -> CommittedFiles | None:
     """What a refused attempt added, read on its way out; ``None`` when the store does not answer, which leaves the files it
     wrote but its transaction file to Lance's rule rather than replace the refusal."""
     try:
@@ -545,17 +543,18 @@ def _landed_digest(table: table_claims.DoorTable, so: StorageOptions, *, locatio
 def _forget_unlanded_author(table: table_claims.DoorTable, so: StorageOptions, transaction_uuid: str, *, location: str, version: int, judged: str) -> None:
     """Delete the author an attempt recorded before a finalize that did not land, unless the version holds the very
     manifest it judged, which a store that did not answer may hide (ADR 0187). Every attempt plans a transaction of its
-    own, so no other attempt relies on the record. A read or a delete the store refuses is logged and leaves it."""
+    own, so no other attempt relies on the record. A read the store refuses, or a delete the database does not answer, is
+    logged and leaves it."""
     try:
         if committed_manifest_digest(location, so, version) == judged:
             return
         table.forget_author(transaction_uuid, version=version)
-    except OSError as exc:
+    except (OSError, LanceNamespaceError) as exc:
         log.warning("commit_author_unforgotten", extra={"table": table.segments, "transaction": transaction_uuid, "version": version, "error": str(exc)[:300]})
 
 
 def committed_manifest_digest(location: str, so: StorageOptions, version: int) -> str | None:
-    """The :func:`commit_records.manifest_digest` of the manifest committed as ``version`` on the ref whose own location is
+    """The :func:`commit_rows.manifest_digest` of the manifest committed as ``version`` on the ref whose own location is
     ``location`` (the table's root, or a branch's ``tree/<name>``); ``None`` when the ref holds no such version. A version
     found under both naming schemes is ambiguous and answers ``""``, which names no manifest: Lance opens one of them by
     the table's scheme, and a record must not be matched against the other.
@@ -568,7 +567,7 @@ def committed_manifest_digest(location: str, so: StorageOptions, version: int) -
     for name in manifest_names.committed_names(version):
         try:
             with fs.open_input_stream(f"{base.rstrip('/')}/_versions/{name}") as source:
-                found.append(commit_records.manifest_digest(source.read()))
+                found.append(commit_rows.manifest_digest(source.read()))
         except FileNotFoundError:
             continue
     if not found:

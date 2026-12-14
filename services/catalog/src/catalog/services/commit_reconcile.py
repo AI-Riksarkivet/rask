@@ -2,7 +2,7 @@
 
 The catalog announces a write after its commit, by writing the event as a row it owes the bus and publishing it (ADR
 0230 §7), and a crash between the commit and the row loses the announcement. The version itself is not lost: the catalog recorded the
-caller it authorized every commit for (:mod:`lakehouse.records.commit_records`, ADR 0187), a catalog door's commit
+caller it authorized every commit for (:mod:`catalog.services.commit_rows`, ADR 0187), a catalog door's commit
 names its lineage operation (``rask.operation``), and an announcement's run id is derived from the commit itself
 (:mod:`catalog.core.commit_ids`). So each table's own version log is the outbox: a pass reads each ref's versions after
 its mark, looks for each among the commits the catalog recorded announcing, and hands the caller every version it holds
@@ -31,7 +31,7 @@ still owed is that row, under the one event id the derived run id gives both, so
 A REGISTERED table is looked at only after its register ([[LH-550]]). The versions a register attaches were committed
 past every door, so the catalog announced none of them and vouches for no ``rask.author`` they carry; the register's own
 ``register_table`` marker is their announcement. The register door marks each ref at the head it found
-(:func:`mark_registered_heads`) before the table's claim makes it one a pass reads.
+(:func:`registered_heads`) in the transaction of the table's claim, which makes it one a pass reads.
 
 Every function is BLOCKING IO; callers threadpool it.
 """
@@ -49,8 +49,8 @@ from pydantic import BaseModel, ConfigDict
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.core import lineage_emit, run_context, table_objects
-from catalog.core.config import CatalogStore, Settings
-from catalog.services import maintenance_commits, managed_versions, provenance
+from catalog.core.config import Settings
+from catalog.services import commit_rows, maintenance_commits, managed_versions, provenance
 from catalog.services.tables import commits, versions
 from lakehouse.database import Database
 from lakehouse.lancekit import auto_cleanup
@@ -59,7 +59,7 @@ from lakehouse.lancekit.features import flags_from_open_error
 from lakehouse.lancekit.lance_session import fresh_session, open_dataset
 from lakehouse.lancekit.manifest_names import committed_version
 from lakehouse.problems.outage import store_refusal
-from lakehouse.records import commit_records
+from lakehouse.records.governed_objects import hold_standing
 from lakehouse.storage import stored_objects
 from lakehouse.storage.options import StorageOptions, on_s3
 
@@ -138,7 +138,7 @@ class RecordedCommits:
         self._recorded: frozenset[tuple[str, int]] | None = None
 
     def holds(self, ref: str, version: int) -> bool:
-        """Whether the catalog recorded the commit of ``version`` on ``ref`` (:func:`commit_records.ref_key`'s key).
+        """Whether the catalog recorded the commit of ``version`` on ``ref`` (:func:`commit_rows.ref_key`'s key).
 
         Raises:
             ServiceUnavailableError: The database did not answer: the pass decides nothing for this table.
@@ -159,7 +159,7 @@ class RecordedCommits:
             ServiceUnavailableError: The database did not answer: the pass decides nothing for this table.
             InternalError: The database refused the read.
         """
-        key = commit_records.ref_key(branch, branch_identifier)
+        key = commit_rows.ref_key(branch, branch_identifier)
         held = frozenset(version for version in versions if self.holds(key, version))
         rest = [version for version in versions if version not in held]
         if not rest:
@@ -183,28 +183,24 @@ def _listed_refs(dataset: lance.LanceDataset) -> list[tuple[str | None, str | No
     return [(None, None), *((name, versions.identifier_of(listed[name])) for name in sorted(listed))]
 
 
-def mark_registered_heads(settings: CatalogStore, so: StorageOptions, *, location: str, table_uuid: str) -> None:
-    """Mark every ref of the dataset at ``location`` at its head, under ``table_uuid``: a pass then looks only for the
-    commits made after the register that attaches it ([[LH-550]]).
-
-    Each ref is keyed as :func:`reconcile_table` keys it, main and each branch by its incarnation. A location holding no
-    committed version has no head to mark, and a pass finds nothing there until a commit lands.
+def registered_heads(location: str, so: StorageOptions) -> dict[str, int]:
+    """Each ref's head version of the dataset at ``location``, keyed as :func:`reconcile_table` keys a mark, main and each
+    branch by its incarnation: a register marks each there, so a pass looks only for the commits made after the register
+    that attaches it ([[LH-550]]). A location holding no committed version has no head to mark, and a pass finds nothing
+    there until a commit lands.
 
     Raises:
-        ServiceUnavailableError: The store did not answer a read of a ref's head or the mark's write; no mark was written.
-        InternalError: A ref's head could not be read, or the mark could not be written, for any other reason; no mark
-            was written.
+        ServiceUnavailableError: The store did not answer a read of a ref's head.
+        InternalError: A ref's head could not be read for any other reason.
     """
     try:
-        heads = _registered_heads(location, so)
-        if heads:
-            commit_records.write_marks(settings.registry_root, settings.storage_options(), table_uuid, marks=commit_records.CommitMarks(refs=heads))
+        return _heads_of(location, so)
     except (OSError, ValueError) as exc:
         log.warning("registered_heads_unmarked", extra={"location": location, "error": str(exc)[:300]})
         raise store_refusal(exc, reading=f"marking the heads of the dataset at {location!r}", so="it was not registered") from exc
 
 
-def _registered_heads(location: str, so: StorageOptions) -> dict[str, int]:
+def _heads_of(location: str, so: StorageOptions) -> dict[str, int]:
     """Each ref's head version, keyed as a mark keys it.
 
     None when the location holds no committed version, or when pylance refuses to open the dataset over its feature
@@ -220,7 +216,7 @@ def _registered_heads(location: str, so: StorageOptions) -> dict[str, int]:
             return {}
         raise
     return {
-        commit_records.ref_key(branch, identifier): (dataset if branch is None else dataset.checkout_version((branch, None))).version
+        commit_rows.ref_key(branch, identifier): (dataset if branch is None else dataset.checkout_version((branch, None))).version
         for branch, identifier in _listed_refs(dataset)
     }
 
@@ -240,7 +236,7 @@ def scan_ref(
     announced: Callable[[str | None, str | None, Sequence[int]], frozenset[int]],
     horizon: timedelta,
     grace: timedelta,
-    record_of: Callable[[str, int, str], commit_records.CommitAuthor | None],
+    record_of: Callable[[str, int, str], commit_rows.CommitAuthor | None],
     authenticates: bool,
 ) -> RefScan:
     """Every version of ``branch`` after ``mark``, older than ``grace`` and younger than ``horizon``, that the catalog
@@ -256,6 +252,15 @@ def scan_ref(
     ListTableVersions). Never the manifest's own ``timestamp``, which its writer wrote on its own clock: a writer whose
     clock ran a day behind made each of its versions read as past the horizon, confirmed unread and never announced.
 
+    A MARK ABOVE ITS REF'S HEAD IS DROPPED: one standing above the highest version the listing holds was never confirmed
+    against these versions, so the pass reads the ref again from its start within the horizon, as for a ref with no
+    mark; a lower mark costs a re-read, never a skipped version. Clamping it to the head instead would confirm a head no
+    pass judged. A supported restore (#907) puts the store and the database back to one point together, so no mark
+    stands above a head; one does only where a store was restored alone, and there the version numbers the restore
+    reused are still matched to the provenance of the commits that first held them
+    (:func:`catalog.services.provenance.recorded_among` matches by version number), which dropping the mark does not
+    undo.
+
     A version announced is confirmed, whoever made it. The horizon lies inside the commit topic's retention: a version
     older is past it, so no follower could read its announcement now, and the pass confirms it unread. ``record_of`` answers,
     for a transaction's uuid, the version it holds and the ref's key, the record of the author the catalog authorized that
@@ -270,12 +275,13 @@ def scan_ref(
     Raises:
         ReconcileReadError: The ref's ``_versions/`` could not be listed, or a retained version could not be read or is
             not in that listing; the mark stops before it.
-        OSError: A recorded author, or the manifest it names, could not be read.
-        commit_records.UnreadableAuthorRecordError: An author record is kept for a version and does not read as one.
+        OSError: The manifest a recorded author names could not be read.
+        ServiceUnavailableError: The catalog's database did not answer a read of a recorded author.
     """
-    key = commit_records.ref_key(branch, branch_identifier)
+    key = commit_rows.ref_key(branch, branch_identifier)
     ref_location = managed_versions.CommitRef(table_location=location, branch=branch).location
     stamped, at = _stamped_versions(ref_location, so)
+    mark = _none_above_the_head(mark, stamped)
     if branch is None and mark is not None and stamped and max(stamped) <= mark:
         # Main's own listing holds no manifest after the mark, so the ref's version log is not read for one.
         return RefScan(branch=branch, branch_identifier=branch_identifier, mark=mark)
@@ -325,6 +331,13 @@ def scan_ref(
     )
 
 
+def _none_above_the_head(mark: int | None, stamped: dict[int, datetime]) -> int | None:
+    """``mark``, or ``None`` where it stands above the highest version the ref's listing holds."""
+    if mark is None or not stamped or mark <= max(stamped):
+        return mark
+    return None
+
+
 class _RefReading(BaseModel):
     """What :func:`scan_ref` judges every retained version of one ref by, read once per pass."""
 
@@ -339,7 +352,7 @@ class _RefReading(BaseModel):
     after: datetime
     # The versions the pass looks for whose commit the catalog recorded, read once for the ref.
     recorded: frozenset[int]
-    record_of: Callable[[str, int, str], commit_records.CommitAuthor | None]
+    record_of: Callable[[str, int, str], commit_rows.CommitAuthor | None]
     authenticates: bool
 
 
@@ -366,6 +379,9 @@ def _judge_version(reading: _RefReading, handle: lance.LanceDataset, version: in
     if commit is None:
         return _VersionFinding()
     if commit.operation in _AUTHORED_UNANNOUNCED:
+        if when < reading.after:
+            # Past the horizon, as every other version: its author is judged only while a follower could still be told.
+            return _VersionFinding(forget=commit)
         record = reading.record_of(commit.transaction_uuid, version, reading.key)
         counted = _signed_for(record, reading.ref_location, reading.so, version=version) is None and reading.authenticates
         return _VersionFinding(unauthored=counted, forget=commit if record is not None else None)
@@ -379,7 +395,7 @@ def _judge_version(reading: _RefReading, handle: lance.LanceDataset, version: in
     return _VersionFinding(missing=commit.model_copy(update={"author": author}))
 
 
-def _signed_for(record: commit_records.CommitAuthor | None, ref_location: str, so: StorageOptions, *, version: int) -> str | None:
+def _signed_for(record: commit_rows.CommitAuthor | None, ref_location: str, so: StorageOptions, *, version: int) -> str | None:
     """The author a re-announcement of ``version`` is signed for: the one ``record`` names, when the record was read off the
     landed version or names the manifest committed there; ``None`` otherwise, a version put past every door under another
     commit's transaction uuid included.
@@ -530,19 +546,24 @@ def reconcile_table(
     location: str,
     table_uuid: str,
     recorded: RecordedCommits,
+    database: Database,
 ) -> TableReconcile:
-    """Scan every ref of the table at ``location`` against the commits the catalog ``recorded`` announcing, forget the
-    recorded author of every commit the scan confirmed, and keep each mark it confirmed.
+    """Scan every ref of the table at ``location`` against the commits the catalog ``recorded`` announcing; then, in one
+    transaction of ``database``, forget the recorded author of every commit the scan confirmed and keep each mark it
+    confirmed: a mark raised, or one that stood above its ref's head lowered to what the re-read confirmed, or dropped
+    where it confirmed nothing.
 
     The window is the grace (``LANCE_COMMIT_RECONCILE_GRACE_SECONDS``) at the young end and the horizon
     (``LANCE_COMMIT_RECONCILE_HORIZON_SECONDS``, inside the commit topic's retention) at the old end. A ref whose log cannot be
     read keeps the mark it had and is named in ``unreadable``. A table only declared has no ref to read.
+
+    Raises:
+        ServiceUnavailableError: The catalog's database did not answer; no author was forgotten and no mark moved.
     """
     if not table_objects.holds_a_version(location, so):
         # A table only declared holds no version, so nothing of it was announced or lost.
         return TableReconcile()
-    control, control_so = settings.registry_root, settings.storage_options()
-    marks = commit_records.read_marks(control, control_so, table_uuid)
+    marks = database.read_blocking(partial(commit_rows.read_marks, table_uuid=table_uuid))
     root = open_dataset(location, storage_options=so.in_clear() or None, session=fresh_session())
     scans: list[RefScan] = []
     unreadable: list[str] = []
@@ -555,38 +576,42 @@ def reconcile_table(
                     root=root,
                     branch=branch,
                     branch_identifier=identifier,
-                    mark=marks.refs.get(commit_records.ref_key(branch, identifier)),
+                    mark=marks.refs.get(commit_rows.ref_key(branch, identifier)),
                     announced=recorded.among,
                     horizon=timedelta(seconds=settings.commit_reconcile_horizon_seconds),
                     grace=timedelta(seconds=settings.commit_reconcile_grace_seconds),
-                    record_of=lambda transaction_uuid, version, ref: commit_records.recorded(
-                        control, control_so, table_uuid, transaction_uuid=transaction_uuid, version=version, ref=ref
+                    record_of=lambda transaction_uuid, version, ref: database.read_blocking(
+                        partial(commit_rows.recorded, table_uuid=table_uuid, transaction_uuid=transaction_uuid, version=version, ref=ref)
                     ),
                     authenticates=settings.oidc_enabled,
                 )
             )
-        except (ReconcileReadError, commit_records.UnreadableAuthorRecordError) as exc:
+        except ReconcileReadError as exc:
             log.error("commit_reconcile_ref_unreadable", extra={"table": segments, "branch": branch, "error": str(exc)[:300]})
-            unreadable.append(commit_records.ref_key(branch, identifier))
-    kept: dict[str, int] = {}
+            unreadable.append(commit_rows.ref_key(branch, identifier))
+    raised: dict[str, int] = {}
+    lowered: dict[str, int | None] = {}
     for scan in scans:
-        mark = _forgotten_up_to(scan, control, control_so, table_uuid=table_uuid)
-        if mark is not None:
-            kept[commit_records.ref_key(scan.branch, scan.branch_identifier)] = mark
-    if any(marks.refs.get(key) != value for key, value in kept.items()):
-        commit_records.write_marks(control, control_so, table_uuid, marks=commit_records.CommitMarks(refs={**marks.refs, **kept}))
+        key = commit_rows.ref_key(scan.branch, scan.branch_identifier)
+        held = marks.refs.get(key)
+        if scan.mark is None:
+            if held is not None:
+                lowered[key] = None
+        elif held is None or scan.mark > held:
+            raised[key] = scan.mark
+        elif scan.mark < held:
+            lowered[key] = scan.mark
+    forgotten = [(commit.transaction_uuid, commit.version) for scan in scans for commit in scan.forget]
+    if raised or lowered or forgotten:
+        database.write_blocking(partial(_keep, table_uuid=table_uuid, forgotten=forgotten, raised=raised, lowered=lowered))
     return TableReconcile(scans=tuple(scans), unreadable=tuple(unreadable))
 
 
-def _forgotten_up_to(scan: RefScan, control: str, control_so: StorageOptions, *, table_uuid: str) -> int | None:
-    """Forget the recorded author of each commit ``scan`` confirmed announced; answer the ref's mark, held below the
-    first version whose record the store refused to delete, so the next pass reads that version and forgets it then."""
-    mark = scan.mark
-    for commit in scan.forget:
-        try:
-            commit_records.forget_author(control, control_so, table_uuid, transaction_uuid=commit.transaction_uuid, version=commit.version)
-        except OSError as exc:
-            log.warning("commit_author_unforgotten", extra={"table": table_uuid, "version": commit.version, "branch": scan.branch, "error": str(exc)[:300]})
-            if mark is not None and commit.version <= mark:
-                mark = commit.version - 1
-    return mark
+async def _keep(session: AsyncSession, *, table_uuid: str, forgotten: list[tuple[str, int]], raised: dict[str, int], lowered: dict[str, int | None]) -> None:
+    """Forget the authors of the ``forgotten`` commits and move the table's marks, in one transaction: a mark moves only with
+    the authors of the versions it confirmed. Nothing for a table whose row is gone, whose rows went with it."""
+    if not await hold_standing(session, UUID(table_uuid)):
+        return
+    await commit_rows.forget_authors(session, table_uuid, forgotten)
+    await commit_rows.raise_marks(session, table_uuid, raised)
+    await commit_rows.lower_marks(session, table_uuid, lowered)

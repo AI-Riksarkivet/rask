@@ -75,7 +75,6 @@ def namespace(tmp_path: Path, catalog_pool: Database) -> LanceNamespace:
         table=_rows(1),
         root=str(tmp_path / "data"),
         mode="create",
-        control=registry,
         claims=judged(registry, catalog_pool),
         holder="db$rows",
     )

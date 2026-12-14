@@ -33,16 +33,17 @@ __all__ = [
 ]
 
 
-# The records: one object each, the estate's governance and bookkeeping.
+# The retired records: rows of the catalog's database since revisions 0037 and 0038 (ADR 0230 §4), so no lakehouse code
+# reads or writes them. They stay named while the control-root backup that copies them stands, and so that no path guard
+# or walk treats what an upgraded estate left under them as a table's bytes.
 COMMIT_AUTHORS: Final = "_commit_authors"
 COMMIT_MARKS: Final = "_commit_marks"
 FILE_IDENTITIES: Final = "_file_identities"
-#: Maintenance's own copy of the committed-file records it has read.
 MAINTENANCE_FILES: Final = "_maintenance_files"
 
-# The leases and caches: each record holds for a time judged on the store's clock, then lapses.
+# The leases: each record holds for a time judged on the store's clock, then lapses.
 COMMIT_TURNS: Final = "_commit_turns"
-#: The commits a door was about to make, one entry a request, which the commit reconciler reads its tables from ([[XC-204]]).
+#: Retired with the records above: a door's filing of a commit it is about to make is a row (revision 0037).
 COMMIT_PENDING: Final = "_commit_pending"
 HISTORY_FENCES: Final = "_history_fences"
 

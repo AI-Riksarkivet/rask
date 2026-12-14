@@ -67,7 +67,6 @@ def ns(tmp_path: Path, catalog_pool: Database):  # noqa: ANN201 — LanceNamespa
         table=pa.table({"id": pa.array([1], pa.int64()), "s": pa.array(["a"])}, schema=MAIN_SCHEMA),
         root=str(tmp_path / "data"),
         mode="create",
-        control=ControlRoot(control_root=str(tmp_path / "control"), storage_options={}),
         claims=judged(ControlRoot(control_root=str(tmp_path / "control"), storage_options={}), catalog_pool),
         holder="$".join(TABLE_ID),
     )

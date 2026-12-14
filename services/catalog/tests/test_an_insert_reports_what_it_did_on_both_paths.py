@@ -57,7 +57,6 @@ def ns(tmp_path: Path, catalog_pool: Database):  # noqa: ANN201 — LanceNamespa
         table=_rows(1),
         root=str(tmp_path / "data"),
         mode="create",
-        control=registry,
         claims=judged(registry, catalog_pool),
         holder="$".join(TABLE_ID),
     )

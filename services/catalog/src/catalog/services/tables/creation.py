@@ -35,7 +35,7 @@ from catalog.core.modes import CreateMode
 from catalog.core.namespace import disarm_commit_path_cleanup
 from catalog.core.provenance_stamp import declare_dataset_id
 from catalog.core.table_objects import RESERVED_MARKER, dataset_fs, delete_table_object, holds_a_version
-from catalog.services import commit_authors, committed_files, contracts, table_bases, table_claims, table_rows
+from catalog.services import commit_authors, commit_rows, committed_files, contracts, table_bases, table_claims, table_rows
 from catalog.services.object_uuids import UnidentifiedTableError
 from lakehouse.database import Database
 from lakehouse.lancekit.base_refs import decoded_path
@@ -44,9 +44,9 @@ from lakehouse.lancekit.lance_session import open_dataset
 from lakehouse.naming import CATALOG_DELIMITER
 from lakehouse.problems.ns_errors import PartiallyAppliedError
 from lakehouse.process.supervision import is_fault
-from lakehouse.records import base_registry, commit_records, file_identities
+from lakehouse.records import base_registry
+from lakehouse.records import committed_files as recorded_files
 from lakehouse.records import table_rows as lakehouse_rows
-from lakehouse.records.control_root import ControlRoot
 from lakehouse.storage.errors import store_call
 from lakehouse.storage.options import StorageOptions, object_client, on_s3
 from lakehouse.storage.uri import s3_object
@@ -431,7 +431,6 @@ def create_table(
     properties: dict[str, str] | None = None,
     external_blob_bases: list[str] | None = None,
     data_bases: list[str] | None = None,
-    control: ControlRoot | None,
     claims: table_claims.TableClaims | None = None,
     holder: str = "",
     transaction_properties: dict[str, str] | None = None,
@@ -475,15 +474,15 @@ def create_table(
     the declaration is a RegisterTable, which keeps none, as the spec allows (`lance_docs/ns_catalog/spec.yaml:2719-2724`),
     so the response names none either.
 
-    ``control`` is the control root a governed write records its committed files and author on; with it, a fresh write
-    records the bases it registers in the catalog's database ([[LH-279]]): the record is the catalog's word on which
-    foreign bases the table may declare, written BEFORE the manifest and removed again when the write fails. Required
-    and never defaulted — the governed door passes it; ``None`` is an explicit choice for a caller outside governance (a
-    test building a fixture), which leaves the table with no record at all. The table's row, which carries its uuid ([[LH-519]], ADR 0173 §6), is
-    read from ``claims``: a table this call declares is given the uuid its location is named after (``table_uuid``, where
-    the caller minted it to record before the write), and one an earlier request declared keeps the uuid its row records. The create stays owed on the row through the first write and is
-    settled once it lands; a failed first write ends the row with the name it drops. ``holder`` is the table's canonical
-    id, required whenever ``control`` is given.
+    ``claims`` makes a write governed: it records its committed files and author in the catalog's database once it lands,
+    and a fresh write records the bases it registers there ([[LH-279]]): the record is the catalog's word on which foreign
+    bases the table may declare, written BEFORE the manifest and removed again when the write fails. The governed door
+    passes it; none is a caller outside governance (a test building a fixture), which leaves the table with no record at
+    all. The table's row, which carries its uuid ([[LH-519]], ADR 0173 §6), is read from ``claims``: a table this call
+    declares is given the uuid its location is named after (``table_uuid``, where the caller minted it to record before
+    the write), and one an earlier request declared keeps the uuid its row records. The create stays owed on the row
+    through the first write and is settled once it lands; a failed first write ends the row with the name it drops.
+    ``holder`` is the table's canonical id, required whenever ``claims`` is given.
 
     ``transaction_properties`` ride the commit that writes the data (the run a governed create names).
     ``recorded_author`` is the caller the door authorized the write for, recorded as its author once it lands (ADR 0187);
@@ -507,10 +506,8 @@ def create_table(
     Raises:
         ConcurrentModificationError: The table an ``Overwrite`` resolved changed since.
     """
-    if control is not None and not holder:
+    if claims is not None and not holder:
         raise ValueError("a governed create names the table that holds its location and data directories")
-    if control is not None and claims is None:
-        raise ValueError("a governed create reads the table's row")
     external_blob_bases = external_blob_bases or []
     normalized = CreateMode.parse(mode)
     existing = overwriting.location if overwriting is not None else existing_location(ns, segments)
@@ -527,7 +524,6 @@ def create_table(
                     claims=claims,
                     overwriting=overwriting,
                     holder=holder,
-                    control=control,
                     external_blob_bases=external_blob_bases,
                     data_bases=data_bases,
                     properties=properties,
@@ -561,7 +557,6 @@ def create_table(
                 properties=properties,
                 external_blob_bases=external_blob_bases,
                 data_bases=data_bases,
-                control=control,
                 claims=claims,
                 owed=owed,
                 transaction_properties=transaction_properties,
@@ -593,7 +588,6 @@ def create_table(
             properties=properties,
             external_blob_bases=external_blob_bases,
             data_bases=data_bases,
-            control=control,
             claims=claims,
             owed=declared.owed,
             transaction_properties=transaction_properties,
@@ -613,7 +607,6 @@ class _Overwriting(BaseModel):
     claims: SkipValidation[table_claims.TableClaims | None]
     overwriting: SkipValidation[table_claims.DoorTable | None]
     holder: str
-    control: ControlRoot | None
     external_blob_bases: list[str]
     data_bases: list[str] | None
     properties: dict[str, str] | None
@@ -652,7 +645,7 @@ def _overwrite(table: pa.Table, existing: str, *, so: StorageOptions, segments: 
         properties=writing.properties,
         transaction_properties=writing.transaction_properties,
     )
-    _record_written(writing.control, existing, so, written=dataset, author=writing.recorded_author, table_uuid=table_uuid)
+    _record_written(writing.claims, existing, so, written=dataset, author=writing.recorded_author, table_uuid=table_uuid)
     return CreatedTable(response=CreateTableResponse(location=existing, version=dataset.version), committed=True)
 
 
@@ -691,28 +684,32 @@ def _before_commit(hook: Callable[[str, str], None] | None, location: str, table
 
 
 def _record_written(
-    control: ControlRoot | None, location: str, so: StorageOptions, *, written: lance.LanceDataset, author: str | None, table_uuid: str | None
+    claims: table_claims.TableClaims | None, location: str, so: StorageOptions, *, written: lance.LanceDataset, author: str | None, table_uuid: str | None
 ) -> None:
     """Record what the create door's write added ([[LH-419]]) and the author it was made for (ADR 0187), under the table's
-    uuid; nothing for a caller outside governance. ``write_dataset`` writes and commits in one call, so both are recorded
-    once it lands (:func:`committed_files.record_landed`, :func:`commit_authors.record_landed`)."""
-    if control is None or table_uuid is None:
+    uuid in the catalog's database; nothing for a caller outside governance. ``write_dataset`` writes and commits in one
+    call, so both are recorded once it lands (:func:`committed_files.record_landed`, :func:`commit_authors.record_landed`)."""
+    if claims is None or table_uuid is None:
         return
+    database = claims.database
 
-    def record_files(committed: file_identities.CommittedFiles) -> None:
-        file_identities.record(control.control_root, control.storage_options, table_uuid, committed=committed)
+    def record_files(committed: recorded_files.CommittedFiles) -> None:
+        if not database.file_blocking(partial(recorded_files.record, table_uuid=table_uuid, committed=committed)):
+            # Counted unrecorded by `committed_files.record_landed`, as every other miss of a landed write's files is.
+            raise table_claims.TableChangedError(f"table {table_uuid} ended before what its create added was recorded")
 
     def record_author(transaction_uuid: str, version: int) -> None:
         if author is not None:
-            commit_records.record_author(
-                control.control_root,
-                control.storage_options,
-                table_uuid,
-                transaction_uuid=transaction_uuid,
-                version=version,
-                ref="",
-                author=author,
-                manifest=None,
+            database.file_blocking(
+                partial(
+                    commit_rows.record_author,
+                    table_uuid=table_uuid,
+                    transaction_uuid=transaction_uuid,
+                    version=version,
+                    ref="",
+                    author=author,
+                    manifest=None,
+                )
             )
 
     transaction = committed_files.record_landed(record_files, written, table_location=location, branch=None, so=so)
@@ -742,7 +739,6 @@ def _write_blob_into(
     properties: dict[str, str] | None,
     external_blob_bases: list[str],
     data_bases: list[str] | None = None,
-    control: ControlRoot | None,
     claims: table_claims.TableClaims | None,
     owed: table_claims.Marked | None,
     transaction_properties: dict[str, str] | None = None,
@@ -777,7 +773,7 @@ def _write_blob_into(
     directories: list[str] = []
     table_uuid = owed.row.uuid if owed is not None else None
     # The table's records are kept only for a governed write, which reads its row from ``claims``.
-    governed = claims if control is not None else None
+    governed = claims
     try:
         # ONE DIRECTORY PER TABLE under each approved base ([[LH-252]]), minted here because the record
         # below and the manifest must name the same path.
@@ -812,7 +808,7 @@ def _write_blob_into(
                 raise InvalidInputError(f"the table's schema holds a type Lance does not store: {clean_lance_message(str(exc))}") from exc
             raise
         raise InternalError("the table's first write panicked in Lance; the create was rolled back and may be retried") from exc
-    _record_written(control, location, so, written=dataset, author=recorded_author, table_uuid=table_uuid)
+    _record_written(claims, location, so, written=dataset, author=recorded_author, table_uuid=table_uuid)
     if claims is not None:
         settle_the_create(claims.database, owed)
     return CreateTableResponse(location=location, version=dataset.version)

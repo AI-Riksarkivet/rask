@@ -55,7 +55,6 @@ def table(tmp_path: Path, catalog_pool: Database) -> DoorTable:
         table=rows,
         root=str(tmp_path),
         mode="create",
-        control=registry,
         claims=judged(registry, catalog_pool),
         holder="db$t",
     )

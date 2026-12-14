@@ -43,8 +43,8 @@ class Discovery(BaseModel):
 #: `IncompleteScan` — and `report_is_clean` refuses to certify an estate with anything incomplete, which
 #: gates the #79 purge. Measured on the deployed release 2026-09-16: three incomplete entries, all
 #: backup snapshots, against 932 orphan files across 8 datasets the purge could not touch.
-#: `_file_identities` holds the catalog's per-table file records ([[LH-419]]) and `_maintenance_files` maintenance's copy
-#: of them: control-root JSON, never a dataset.
+#: The record prefixes whose records are rows of the catalog's database (`_file_identities`, `_maintenance_files`, …) hold
+#: only control-root JSON an upgraded estate left, never a dataset.
 #: The set is the estate's one list (:data:`lakehouse.records.control_prefixes.CONTROL_PREFIXES`), which the
 #: catalog's destructive drop and the purge refuse a location crossing.
 

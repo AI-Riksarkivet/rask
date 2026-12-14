@@ -23,7 +23,6 @@ from lance_namespace import (
     CreateTableVersionResponse,
     DescribeTableVersionRequest,
     DescribeTableVersionResponse,
-    InternalError,
     InvalidInputError,
     ListTableVersionsRequest,
     ListTableVersionsResponse,
@@ -49,7 +48,7 @@ from catalog.api.pagination import ListLimit, paginate_versions
 from catalog.api.security import CurrentToken
 from catalog.core import run_context, version_retention
 from catalog.core.identifiers import parse_identifier, reconcile_body_id
-from catalog.services import maintenance, managed_versions, provenance
+from catalog.services import commit_rows, maintenance, managed_versions, provenance
 from catalog.services.table_claims import DoorTable
 from catalog.services.tables import versions
 from lakehouse.governed import fga_ids
@@ -57,7 +56,6 @@ from lakehouse.governed.audit import AuditAction, AuditOutcome, about_table, aud
 from lakehouse.governed.door_caller import caller_subject
 from lakehouse.lancekit import branch_layout
 from lakehouse.process.own_threads import ThreadSet
-from lakehouse.records import commit_records
 from lakehouse.records.history_fences import HistoryWork
 from lakehouse.storage import stored_objects
 from lakehouse.storage.options import StorageOptions
@@ -412,12 +410,10 @@ async def _record_the_staged_author(commit: _StagedCommit) -> bool:
                     manifest=commit.staged.manifest_digest,
                 )
             )
-        except commit_records.AuthorRecordedError as exc:
+        except commit_rows.AuthorRecordedError as exc:
             raise InvalidInputError(
                 f"commit refused: its transaction {commit.staged.transaction_uuid} is another commit's at version {commit.staged.version}"
             ) from exc
-        except commit_records.UnreadableAuthorRecordError as exc:
-            raise InternalError(f"commit refused: {exc}") from exc
     return created
 
 

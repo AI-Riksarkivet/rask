@@ -245,7 +245,7 @@ async def create_governed_table(
             table_claims.claims_of(context.settings, database),
             overwritten,
             judge=declared_base_judge(context.settings, database),
-            file_commit=door_commit_filer(context.settings),
+            file_commit=door_commit_filer(context.settings, database),
             database=database,
         )
     operation = OVERWRITE_TABLE if overwrote_existing else CREATE_TABLE
@@ -271,8 +271,7 @@ async def create_governed_table(
         properties=shape.properties,
         external_blob_bases=[external_base] if external_base else [],
         data_bases=data_base or None,
-        # Where the write's committed files and author are recorded, with the catalog's own credential and never through a vend.
-        control=table_claims.control_root(context.settings),
+        # The write is governed: its committed files and author are recorded in the catalog's database, never through a vend.
         claims=table_claims.claims_of(context.settings, database),
         holder=table_id,
         transaction_properties=_attempted(run_context.commit_properties(run, author=created_by, operation=operation), planned),
@@ -280,7 +279,7 @@ async def create_governed_table(
         recorded_author=created_by,
         overwriting=overwriting,
         before_commit=before_commit,
-        file_commit=door_commit_filer(context.settings),
+        file_commit=door_commit_filer(context.settings, database),
         before_register=grants,
         after_register=partial(grants.parent_as_authorized, ns),
         before_writing_declared=_writer_of_declared(context, segments=segments, database=database),

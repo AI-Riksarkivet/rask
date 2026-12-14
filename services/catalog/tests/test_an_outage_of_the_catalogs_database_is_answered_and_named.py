@@ -22,6 +22,7 @@ import time
 import uuid
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -32,10 +33,14 @@ import lance_namespace
 import psycopg
 import pyarrow as pa
 import pytest
+from lance_namespace import InternalError
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+from psycopg import sql
 from vending_catalog import VendingStore, refused_key, vending_catalog_env, vending_store
 
 from catalog.core.config import DATABASE_APPLICATION_NAME
+from lakehouse.database import Database
+from lakehouse.records.governed_objects import hold_standing
 from tests.catalog_sessions import until_waiting_on_a_lock
 from tests.control_emitter_double import ControlEmitterDouble
 from tests.governed_catalog import GovernedCatalog
@@ -214,3 +219,31 @@ def test_a_door_the_pool_gives_no_connection_in_time_answers_unavailable_and_the
         (held.connections, held.limit),
         (waited, after.timeouts - before.timeouts),
     ) == ((UNAVAILABLE, 200), ({"used": 1, "idle": 0}, 1), ({"": 4, "TimeoutError": 1}, 1))
+
+
+def test_a_database_that_takes_no_write_answers_a_writing_door_unavailable(
+    administered: tuple[GovernedCatalog, ControlEmitterDouble], catalog_database: PostgresDatabase
+) -> None:
+    """A write the server refuses as read-only, as a standby reached through a switchover refuses it (SQLSTATE 25006),
+    applied nothing and is healed by a retry once a primary answers: the door answers it unavailable, never as a fault."""
+    catalog, _ = administered
+    read_only = sql.Identifier(catalog_database.name)
+    with psycopg.connect(catalog_database.url, autocommit=True) as owner:
+        owner.execute(sql.SQL("ALTER DATABASE {} SET default_transaction_read_only = on").format(read_only))
+        # The catalog's sessions began before the setting; its pool connects again on the next checkout.
+        owner.execute(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = %s AND application_name = %s",
+            (catalog_database.name, DATABASE_APPLICATION_NAME),
+        )
+        try:
+            refused = catalog.client.delete(f"{PRINCIPALS}/{DAVE}", headers=catalog.bearer("root"))
+        finally:
+            owner.execute(sql.SQL("ALTER DATABASE {} RESET default_transaction_read_only").format(read_only))
+
+    assert _answer(refused) == UNAVAILABLE
+
+
+def test_a_write_inside_a_read_is_the_codes_own_fault_and_never_an_outage(catalog_pool: Database) -> None:
+    """In a read-only transaction a 25006 is the code's own write or row lock, never a standby: a refusal, 500."""
+    with pytest.raises(InternalError):
+        catalog_pool.read_blocking(partial(hold_standing, object_uuid=uuid.uuid4()))

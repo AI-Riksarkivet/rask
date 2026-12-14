@@ -31,6 +31,7 @@ from lance_namespace import (
     CreateTableVersionResponse,
     InternalError,
     InvalidInputError,
+    LanceNamespaceError,
     ServiceUnavailableError,
     TableBranchNotFoundError,
     UnsupportedOperationError,
@@ -42,15 +43,16 @@ from catalog.core.base_judge import BaseJudge, require_sanctioned_bases
 from catalog.core.config import shared_lance_session
 from catalog.core.namespace import overlapping_segments
 from catalog.core.vending import labelled_fields
-from catalog.services import client_fragments, committed_files, contracts, maintenance, row_digests, table_claims
+from catalog.services import client_fragments, commit_rows, committed_files, contracts, maintenance, row_digests, table_claims
 from catalog.services.tables import commits, versions
 from lakehouse.lancekit import features, manifest_names
 from lakehouse.lancekit.auto_cleanup import AUTO_CLEANUP_PREFIX
 from lakehouse.lancekit.branch_layout import BRANCH_CONTAINER
 from lakehouse.lancekit.features import CREATE_FORMAT, table_file_format
 from lakehouse.lancekit.lance_session import open_dataset
-from lakehouse.naming import PLATFORM_PREFIX
-from lakehouse.records import base_registry, commit_records, commit_turns, file_identities
+from lakehouse.naming import PLATFORM_PREFIX, is_canonical_uuid
+from lakehouse.records import base_registry, commit_turns
+from lakehouse.records.committed_files import CommittedFiles
 from lakehouse.storage.options import StorageOptions
 from lakehouse.storage.outage import reads_as_store_outage
 
@@ -78,8 +80,8 @@ class CommitRef(BaseModel):
 
     @property
     def key(self) -> str:
-        """The key the commit reconciler reads the ref by (:func:`commit_records.ref_key`)."""
-        return commit_records.ref_key(self.branch, self.identifier)
+        """The key the commit reconciler reads the ref by (:func:`commit_rows.ref_key`)."""
+        return commit_rows.ref_key(self.branch, self.identifier)
 
     @property
     def location(self) -> str:
@@ -146,7 +148,7 @@ class StagedVersion(BaseModel):
     properties: dict[str, str] = {}
     #: The staged transaction's own uuid, canonical, which keys the author the catalog records for the commit (ADR 0187).
     transaction_uuid: str = ""
-    #: The :func:`commit_records.manifest_digest` of the bytes the finalize lands, which the author record names.
+    #: The :func:`commit_rows.manifest_digest` of the bytes the finalize lands, which the author record names.
     manifest_digest: str = ""
     #: The version the staged transaction was planned on, which names its transaction file.
     read_version: int = 0
@@ -287,7 +289,7 @@ def stage(ref: CommitRef, so: StorageOptions, request: CreateTableVersionRequest
         operation=operation,
         properties=properties,
         transaction_uuid=transaction.uuid,
-        manifest_digest=commit_records.manifest_digest(manifest),
+        manifest_digest=commit_rows.manifest_digest(manifest),
         read_version=transaction.read_version,
         max_fragment_id=manifest_bytes.varint_field(manifest_bytes.manifest_message(manifest), manifest_bytes.MAX_FRAGMENT_ID_FIELD),
         next_row_id=manifest_bytes.varint_field(manifest_bytes.manifest_message(manifest), manifest_bytes.NEXT_ROW_ID_FIELD),
@@ -358,7 +360,7 @@ def _planted_transaction_or_discard(location: str, so: StorageOptions, *, detach
     except BaseException:
         _discard(location, so, detached_id, finalize_id)
         raise
-    if transaction is None or not commit_records.is_canonical_uuid(transaction.uuid):
+    if transaction is None or not is_canonical_uuid(transaction.uuid):
         _discard(location, so, detached_id, finalize_id)
         # Every stock writer pylance builds names one (a uuid4, canonical); the catalog keys the commit's author by it.
         raise InvalidInputError("commit refused: the staged manifest names no transaction with a canonical uuid, which the catalog records its author under")
@@ -951,7 +953,7 @@ class Verdict(BaseModel):
 
     adds_data: bool
     #: Read before any of the version's files is judged, so a file replaced after the read is found later ([[LH-419]]).
-    files: file_identities.CommittedFiles
+    files: CommittedFiles
 
 
 def judge(
@@ -1096,14 +1098,14 @@ def finalize(
 def forget_unlanded_author(table: table_claims.DoorTable, staged: StagedVersion, so: StorageOptions) -> None:
     """Delete the author recorded for ``staged`` once its finalize did not land, unless the version it was staged for holds
     the very manifest it judged: a finalize whose answer was lost landed it (ADR 0187). Any other content there, a writer's
-    who read the transaction's uuid off the staged manifest included, matches the record nowhere. A read or a delete the
-    store refuses is logged and leaves the record.
+    who read the transaction's uuid off the staged manifest included, matches the record nowhere. A read the store refuses,
+    or a delete the database does not answer, is logged and leaves the record.
     """
     try:
         if commits.committed_manifest_digest(staged.location, so, staged.version) == staged.manifest_digest:
             return
         table.forget_author(staged.transaction_uuid, version=staged.version)
-    except OSError as exc:
+    except (OSError, LanceNamespaceError) as exc:
         log.warning(
             "commit_author_unforgotten",
             extra={"table": table.segments, "transaction": staged.transaction_uuid, "version": staged.version, "error": str(exc)[:300]},

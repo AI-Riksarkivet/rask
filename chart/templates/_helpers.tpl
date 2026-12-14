@@ -811,17 +811,11 @@ action RustFS 1.0.3 checks is `s3:GetBucketNotification`, on the bucket's own re
 buckets include every warehouse bucket the catalog creates at runtime, which no render can name, so it is granted on the
 buckets as the estate's reads already are. */ -}}
 {{- define "lance.objectStorePolicy.maintenance" -}}
-{{- $control := .Values.objectStore.bucket -}}
-{{- $own := list (printf "arn:aws:s3:::%s/_maintenance_files/*" $control) -}}
-{{- $judged := list -}}
-{{- range (list "_file_identities" "_maintenance_files") }}{{- $judged = append $judged (printf "arn:aws:s3:::%s/%s/*" $control .) }}{{- end -}}
 {{- toJson (list
   (dict "Sid" "ListAccountForReconcileDriftReport" "Effect" "Allow" "Action" (list "s3:ListAllMyBuckets") "Resource" (list "arn:aws:s3:::*"))
   (dict "Sid" "ListEveryBucketItSweeps" "Effect" "Allow" "Action" (list "s3:ListBucket" "s3:GetBucketLocation") "Resource" (list "arn:aws:s3:::*"))
   (dict "Sid" "ReadEachTablesHistoryAndNoData" "Effect" "Allow" "Action" (list "s3:GetObject") "Resource" (list "arn:aws:s3:::*/_versions" "arn:aws:s3:::*/_versions/*.manifest" "arn:aws:s3:::*/_refs/*.json" "arn:aws:s3:::*/_transactions/*.txn" "arn:aws:s3:::*/__manifest/*" "arn:aws:s3:::*/tree"))
-  (dict "Sid" "ReadTheRecordsItJudgesBy" "Effect" "Allow" "Action" (list "s3:GetObject") "Resource" $judged)
-  (dict "Sid" "ReadEachBucketsEventConfiguration" "Effect" "Allow" "Action" (list "s3:GetBucketNotification") "Resource" (list "arn:aws:s3:::*"))
-  (dict "Sid" "WriteItsOwnRecordsAndNothingElse" "Effect" "Allow" "Action" (list "s3:PutObject" "s3:DeleteObject") "Resource" $own)) -}}
+  (dict "Sid" "ReadEachBucketsEventConfiguration" "Effect" "Allow" "Action" (list "s3:GetBucketNotification") "Resource" (list "arn:aws:s3:::*"))) -}}
 {{- end -}}
 
 {{- define "lance.objectStorePolicy.backup-control-root" -}}

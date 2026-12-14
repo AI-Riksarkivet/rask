@@ -179,6 +179,23 @@ Lakekeeper writes a drop, its soft-delete mark and its clean-up task in one tran
    design for coordinating commits beside the object store is a key-value store that reserves each version with a
    put-if-not-exists; a row a table version is that store, and the second phase is judged against it after the commit
    path is measured.
+   *Amended 2026-12-13 ([[LH-639]] slices 1 and 2):* the second phase moves the records, not the commit. Each kind is a
+   table of its own with its own key and lifetime, a child of its table's row in `rask.governed_objects` under
+   `ON DELETE CASCADE`, so a table's ending deletes them with its row; a version row holding them all was not chosen,
+   since an author is keyed by transaction and version, a filing precedes both, and a file record is shared by a retried
+   attempt's later version. Revision 0037: a commit's author (`rask.commit_authors`, its key the create-if-absent, a
+   transaction typed `uuid`), a door's filing of a commit it is about to make (`rask.commit_pending`, lapsed on the
+   database's clock) and the commit reconciler's marks (`rask.commit_marks`, raised with `GREATEST`; a mark above its
+   ref's head is dropped and the ref read again within the horizon, since a clamp to the head would confirm a version no
+   pass judged; a supported restore puts the store and the database back together, so only a store restored alone leaves
+   one); a register reads its heads first and writes their marks in its row's
+   transaction. Revision 0038: the files a commit added (`rask.committed_files`, one row a file), which maintenance
+   reads in one query and forgets on its own role (`SELECT, DELETE`, never `INSERT`); its copy of the records
+   (`_maintenance_files/`) is deleted, not moved, and with it its only write under its own store identity and the
+   committed-file statement of a maintain vend. A row is written only while its table's row stands (`FOR KEY SHARE`),
+   else the door answers 409 code 14. Nothing is migrated (owner, 2026-12-13): the records on the store are discarded.
+   The control-root backup keeps naming the retired prefixes until it goes. A write refused as read-only (SQLSTATE
+   25006) is answered 503, as the outage it is. The commit turn and the history fence stay on the store for now.
 5. **Provenance stays as it is**: lineage's feed and edge list are Lance tables (ADR 0158).
 6. **Authorization stays in OpenFGA and events on NATS JetStream.** A request spans the database, Lance, the
    authorizer and the bus, so the order of those steps is designed, by one rule: a failure leaves a grant missing or a

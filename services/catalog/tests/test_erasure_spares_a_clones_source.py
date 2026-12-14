@@ -42,7 +42,6 @@ def namespace(tmp_path: Path, catalog_pool: Database) -> LanceNamespace:
         table=rows(SUBJECT, "bob"),
         root=str(tmp_path / "data"),
         mode="create",
-        control=ControlRoot(control_root=str(tmp_path / "control")),
         claims=judged(ControlRoot(control_root=str(tmp_path / "control")), catalog_pool),
         holder="db$subjects",
     )

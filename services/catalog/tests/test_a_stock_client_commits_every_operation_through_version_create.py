@@ -50,7 +50,7 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel
 
 from catalog.core import manifest_bytes
-from catalog.services import contracts, table_claims
+from catalog.services import commit_rows, contracts, table_claims
 from catalog.services.tables import commits
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.governed import fga_reads, fga_writes
@@ -58,10 +58,11 @@ from lakehouse.governed.audit import AUDIT_LOGGER
 from lakehouse.lancekit import manifest_wire
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.process.own_threads import ThreadSet
-from lakehouse.records import commit_records, commit_turns
+from lakehouse.records import commit_turns
 from lakehouse.storage import conditional_records
 from lakehouse.storage.client import S3Client
 from lakehouse.storage.options import StorageOptions
+from tests import seeding
 from tests.callers import person
 from tests.catalog_sessions import until_waiting_on_a_lock
 from tests.control_emitter_double import ControlEmitterDouble
@@ -313,7 +314,9 @@ def _rows(dataset: lance.LanceDataset) -> list[tuple[int, str]]:
     return list(zip(table["id"].to_pylist(), table["v"].to_pylist(), strict=True))
 
 
-def test_append_delete_merge_insert_update_and_restore_each_commit_through_version_create(served: Served, caplog: pytest.LogCaptureFixture) -> None:
+def test_append_delete_merge_insert_update_and_restore_each_commit_through_version_create(
+    served: Served, caplog: pytest.LogCaptureFixture, catalog_database: PostgresDatabase
+) -> None:
     with caplog.at_level(logging.INFO, logger="lance.audit"):
         stock = _created(served)
         # The append names its own author, which `version/create` admits for the caller it verified.
@@ -338,23 +341,18 @@ def test_append_delete_merge_insert_update_and_restore_each_commit_through_versi
     named = {(getattr(r, "audit.resource"), getattr(r, "audit.table", None)) for r in caplog.records if getattr(r, "audit.action", None) == "commit_version"}
     assert named == {(f"table:{table_uuid}", "lance_catalog$db$t")}
     # The catalog recorded its verified caller as each version's author, the one naming itself included (ADR 0187).
-    from catalog.core.config import get_settings
-
     # Each names the manifest it judged, which is the one that landed: the backend finalizes those bytes unchanged.
-    settings = get_settings()
+    recorded = _record_of(catalog_database, table_uuid)
     signed = []
     for version in range(1, 7):
         transaction = restored.read_transaction(version)
         assert transaction is not None
-        record = commit_records.recorded(
-            settings.registry_root, settings.storage_options(), table_uuid, transaction_uuid=transaction.uuid, version=version, ref=""
-        )
+        record = recorded(transaction.uuid, version, "")
         assert record is not None, version
         signed.append((record.author, record.manifest == commits.committed_manifest_digest(restored.uri, StorageOptions(), version)))
     assert signed == [("dex~alice", True)] * 6
     # And filed each commit before finalizing it, so the reconciler's next tick reads this table ([[XC-204]]).
-    filed = commit_records.pending_tables(settings.registry_root, settings.storage_options(), lapse=timedelta(0))
-    assert [(pending.table_uuid, len(pending.lapsed)) for pending in filed] == [(table_uuid, 6)]
+    assert [table for table, _location in seeding.commit_filings(catalog_database.url)] == [table_uuid] * 6
 
 
 def test_a_stock_client_renames_a_labelled_column_and_its_label_goes_with_it(served: Served) -> None:
@@ -782,55 +780,6 @@ def _commit_an_index(stock: lance_namespace.LanceNamespace, index: Index) -> Non
     )
 
 
-def _append_under_a_transaction_recorded_for_another_commit(stock: lance_namespace.LanceNamespace) -> None:
-    """An append staged as version 4 under a transaction the catalog recorded at version 4 for another caller's commit, still
-    in flight: its uuid is on that commit's staged manifest, which every reader of the table sees (ADR 0187)."""
-    from catalog.core.config import get_settings
-
-    settings, dataset = get_settings(), _opened(stock)
-    held = str(uuid.uuid4())
-    table_uuid = str((stock.describe_table(lance_namespace.DescribeTableRequest(id=_TABLE)).properties or {})[UUID_PROPERTY])
-    commit_records.record_author(
-        settings.registry_root,
-        settings.storage_options(),
-        table_uuid,
-        transaction_uuid=held,
-        version=dataset.version + 1,
-        ref="",
-        author="dex~bob",
-        manifest=commit_records.manifest_digest(b"the other commit's staged manifest"),
-    )
-    (written,) = lance.fragment.write_fragments(_keyed([5], ["e"]), dataset)
-    lance.LanceDataset.commit(
-        dataset,
-        Transaction(read_version=dataset.version, operation=lance.LanceOperation.Append([written]), uuid=held),
-        namespace_client=stock,
-        table_id=_TABLE,
-        namespace_client_managed_versioning=True,
-    )
-
-
-def _append_under_a_transaction_whose_record_is_unreadable(stock: lance_namespace.LanceNamespace) -> None:
-    """An append staged as version 4 under a transaction whose record at version 4 the store holds but that does not read
-    as one: it signs nothing, and is never taken for this commit's."""
-    from catalog.core.config import get_settings
-
-    settings, dataset = get_settings(), _opened(stock)
-    held = str(uuid.uuid4())
-    table_uuid = str((stock.describe_table(lance_namespace.DescribeTableRequest(id=_TABLE)).properties or {})[UUID_PROPERTY])
-    unreadable = Path(settings.registry_root) / commit_records.AUTHORS_PREFIX / table_uuid / held / f"{dataset.version + 1}.json"
-    unreadable.parent.mkdir(parents=True)
-    unreadable.write_bytes(b'{"author": ')
-    (written,) = lance.fragment.write_fragments(_keyed([5], ["e"]), dataset)
-    lance.LanceDataset.commit(
-        dataset,
-        Transaction(read_version=dataset.version, operation=lance.LanceOperation.Append([written]), uuid=held),
-        namespace_client=stock,
-        table_id=_TABLE,
-        namespace_client_managed_versioning=True,
-    )
-
-
 def _replace_a_key_with_a_held_one(stock: lance_namespace.LanceNamespace) -> None:
     """A ``DataReplacement`` of the last fragment's one data file by a file whose key repeats the first fragment's: it adds
     no fragment, so only a key judge reading a replaced file sees the repeat."""
@@ -944,14 +893,6 @@ def _staged_with(
         pytest.param(_index_with_no_files, 400, 13, ("lance_catalog$db$t", 4), id="an-index-names-files-that-are-there"),
         pytest.param(_initialise_mem_wal, 406, 0, ("lance_catalog$db$t", 4), id="a-mem-wal-is-not-served"),
         pytest.param(_data_staged_under_an_index_label, 400, 13, ("lance_catalog$db$t", 4), id="an-index-commit-changes-no-data"),
-        pytest.param(
-            _append_under_a_transaction_recorded_for_another_commit,
-            400,
-            13,
-            ("lance_catalog$db$t", 4),
-            id="another-commits-transaction-is-not-reused",
-        ),
-        pytest.param(_append_under_a_transaction_whose_record_is_unreadable, 500, 18, ("lance_catalog$db$t", 4), id="an-unreadable-record-is-no-retrys"),
     ],
 )
 def test_a_refused_commit_leaves_the_table_at_its_version_and_answers_a_spec_error(
@@ -974,6 +915,54 @@ def test_a_refused_commit_leaves_the_table_at_its_version_and_answers_a_spec_err
     assert _rows(after) == [(1, "a"), (3, "c"), (4, "d")]
     assert _answer_to_the_staged_commit(served, *staged_at)[:2] == (status, code)
     assert _opened(stock).version == 3
+
+
+def test_a_transaction_recorded_for_another_commit_is_not_reused(served: Served, catalog_database: PostgresDatabase) -> None:
+    """An append staged as version 4 under a transaction the catalog recorded at version 4 for another caller's commit,
+    still in flight: its uuid is on that commit's staged manifest, which every reader of the table sees (ADR 0187). The
+    record's key is the create-if-absent, so the commit is refused as malformed and the table stays at its version."""
+    stock = _created(served)
+    lance.write_dataset(_keyed([4], ["d"]), namespace_client=stock, table_id=_TABLE, mode="append")
+    _opened(stock).delete("id = 2")
+    dataset, held = _opened(stock), str(uuid.uuid4())
+    table_uuid = str((stock.describe_table(lance_namespace.DescribeTableRequest(id=_TABLE)).properties or {})[UUID_PROPERTY])
+    seeding.put_commit_author(
+        catalog_database.url,
+        table_uuid,
+        transaction_uuid=held,
+        version=dataset.version + 1,
+        author="dex~bob",
+        manifest=commit_rows.manifest_digest(b"the other commit's staged manifest"),
+    )
+    (written,) = lance.fragment.write_fragments(_keyed([5], ["e"]), dataset)
+
+    with contextlib.suppress(OSError):
+        lance.LanceDataset.commit(
+            dataset,
+            Transaction(read_version=dataset.version, operation=lance.LanceOperation.Append([written]), uuid=held),
+            namespace_client=stock,
+            table_id=_TABLE,
+            namespace_client_managed_versioning=True,
+        )
+
+    assert (_opened(stock).version, _answer_to_the_staged_commit(served, "lance_catalog$db$t", 4)[:2]) == (3, (400, 13))
+    assert seeding.commit_author(catalog_database.url, table_uuid, transaction_uuid=held, version=4) == {
+        "author": "dex~bob",
+        "ref": "",
+        "manifest": commit_rows.manifest_digest(b"the other commit's staged manifest"),
+    }
+
+
+def _record_of(database: PostgresDatabase, table_uuid: str) -> Callable[[str, int, str], commit_rows.CommitAuthor | None]:
+    """What the reconcile's scan asks of a recorded author, answered from the table's author rows in ``database``."""
+
+    def recorded(transaction_uuid: str, version: int, ref: str) -> commit_rows.CommitAuthor | None:
+        found = seeding.commit_author(database.url, table_uuid, transaction_uuid=transaction_uuid, version=version)
+        if found is None or found["ref"] != ref:
+            return None
+        return commit_rows.CommitAuthor(transaction_uuid=transaction_uuid, version=version, **found)
+
+    return recorded
 
 
 def _indexed_then_appended(stock: lance_namespace.LanceNamespace) -> None:
@@ -1382,7 +1371,9 @@ def test_what_lands_is_what_was_judged_whatever_the_writer_puts_over_its_staged_
     assert _rows(landed) == [(1, "a"), (2, "b"), (3, "c"), (4, "d")]
 
 
-def test_a_commit_whose_answer_is_lost_lands_once_and_the_client_gets_its_version_back(served: Served, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_commit_whose_answer_is_lost_lands_once_and_the_client_gets_its_version_back(
+    served: Served, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase
+) -> None:
     """[[LH-491]]: after a failed commit attempt Lance reads the target version back and keeps the commit as its own
     when the transaction there, the manifest's inline one, equals the one it staged (``verify_commit_outcome`` in
     ``rust/lance/src/io/commit.rs`` at v13.0.0; ``lance_docs/lance/format/table/transaction.md`` § Commit Algorithm covers only the rebase
@@ -1411,50 +1402,12 @@ def test_a_commit_whose_answer_is_lost_lands_once_and_the_client_gets_its_versio
     assert (written.version, answered, [entry["version"] for entry in table.versions()]) == (2, [2], [1, 2])
     assert _rows(table) == [(1, "a"), (2, "b"), (3, "c"), (4, "d")]
     # The request whose answer was lost failed after its version landed, so its author record stands (ADR 0187).
-    from catalog.core.config import get_settings
-
-    settings, transaction = get_settings(), table.read_transaction(2)
-    assert transaction is not None
-    table_uuid = str((stock.describe_table(lance_namespace.DescribeTableRequest(id=_TABLE)).properties or {})[UUID_PROPERTY])
-    record = commit_records.recorded(settings.registry_root, settings.storage_options(), table_uuid, transaction_uuid=transaction.uuid, version=2, ref="")
-    assert record is not None
-    assert (record.author, record.manifest) == ("dex~alice", commits.committed_manifest_digest(table.uri, StorageOptions(), 2))
-
-
-def test_a_commit_whose_author_record_cannot_be_read_is_neither_announced_nor_counted_unauthored(served: Served) -> None:
-    """A door recorded the commit's author and the record no longer reads as one. Whether the commit was authorized is
-    unknown: the reconcile's scan raises, so the ref's mark stays before the version and the next tick reads it again,
-    where a version counted unauthored would be passed for good with no announcement."""
-    from catalog.core.config import get_settings
-    from catalog.services import commit_reconcile
-
-    stock = _created(served)
-    lance.write_dataset(_keyed([4], ["d"]), namespace_client=stock, table_id=_TABLE, mode="append")
-    table, settings = _opened(stock), get_settings()
     transaction = table.read_transaction(2)
     assert transaction is not None
     table_uuid = str((stock.describe_table(lance_namespace.DescribeTableRequest(id=_TABLE)).properties or {})[UUID_PROPERTY])
-    key = f"{commit_records.AUTHORS_PREFIX}/{table_uuid}/{transaction.uuid}/2.json"
-    filed = Path(settings.registry_root.removeprefix("file://")) / key
-    assert filed.is_file(), "the commit's door recorded no author, so there is nothing to corrupt"
-    filed.write_text('{"author": "dex~al')
-
-    with pytest.raises(commit_records.UnreadableAuthorRecordError, match=key):
-        commit_reconcile.scan_ref(
-            table.uri,
-            StorageOptions(),
-            root=table,
-            branch=None,
-            branch_identifier=None,
-            mark=1,
-            announced=lambda _branch, _identifier, _versions: frozenset(),
-            horizon=timedelta(hours=1),
-            grace=timedelta(0),
-            record_of=lambda transaction_uuid, version, ref: commit_records.recorded(
-                settings.registry_root, settings.storage_options(), table_uuid, transaction_uuid=transaction_uuid, version=version, ref=ref
-            ),
-            authenticates=True,
-        )
+    record = _record_of(catalog_database, table_uuid)(transaction.uuid, 2, "")
+    assert record is not None
+    assert (record.author, record.manifest) == ("dex~alice", commits.committed_manifest_digest(table.uri, StorageOptions(), 2))
 
 
 def test_a_main_ref_with_nothing_after_its_mark_is_answered_from_one_listing_of_its_versions(served: Served, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1486,13 +1439,43 @@ def test_a_main_ref_with_nothing_after_its_mark_is_answered_from_one_listing_of_
     assert scan == commit_reconcile.RefScan(branch=None, branch_identifier=None, mark=head)
 
 
-def test_a_version_landed_past_every_door_under_an_in_flight_commits_transaction_is_signed_for_no_one(served: Served, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_mark_above_its_refs_head_is_dropped_and_every_version_judged_again(served: Served, catalog_database: PostgresDatabase) -> None:
+    """A mark above the highest version a ref's listing holds was never confirmed against those versions (a store restored
+    alone beside a database that kept it): the pass drops it and judges every version within its horizon again, the one
+    committed since included, rather than confirming a head it never read."""
+    from catalog.services import commit_reconcile
+
+    stock = _created(served)
+    lance.write_dataset(_keyed([4], ["d"]), namespace_client=stock, table_id=_TABLE, mode="append")
+    table = _opened(stock)
+    head = table.version
+    table_uuid = str((stock.describe_table(lance_namespace.DescribeTableRequest(id=_TABLE)).properties or {})[UUID_PROPERTY])
+
+    scan = commit_reconcile.scan_ref(
+        table.uri,
+        StorageOptions(),
+        root=table,
+        branch=None,
+        branch_identifier=None,
+        mark=head + 4,
+        announced=lambda _branch, _identifier, _versions: frozenset(),
+        horizon=timedelta(hours=1),
+        grace=timedelta(0),
+        record_of=_record_of(catalog_database, table_uuid),
+        authenticates=True,
+    )
+
+    assert ([commit.version for commit in scan.missing], scan.mark) == (list(range(1, head + 1)), None)
+
+
+def test_a_version_landed_past_every_door_under_an_in_flight_commits_transaction_is_signed_for_no_one(
+    served: Served, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase
+) -> None:
     """ADR 0187: a writer past every door reads an in-flight stock commit's transaction uuid off its staged manifest and
     lands that version first, with other rows (pylance 13.0.0 commits a transaction under any uuid it is given,
     measured). The commit's finalize loses, and the delete of its author record is refused here, so a record names that
     transaction at that version; it names the manifest the catalog judged too, which is not the one there, so the
     reconciler signs the version for no one and signs the commit's retry, a version later, for its caller."""
-    from catalog.core.config import get_settings
     from catalog.services import commit_reconcile, managed_versions
 
     finalize = managed_versions.finalize
@@ -1506,12 +1489,12 @@ def test_a_version_landed_past_every_door_under_an_in_flight_commits_transaction
             forged.append(staged.version)
         return finalize(table, staged, *args, **kwargs)
 
-    def refused(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401 — the delete's own arguments
-        raise OSError("the store refused the delete")
+    async def refused(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401 — the delete's own arguments
+        raise lance_namespace.ServiceUnavailableError("the catalog's database did not answer the delete")
 
     stock = _created(served)
     monkeypatch.setattr(managed_versions, "finalize", beaten_to_its_version)
-    monkeypatch.setattr(commit_records, "forget_author", refused)
+    monkeypatch.setattr(commit_rows, "forget_authors", refused)
 
     lance.write_dataset(_keyed([4], ["d"]), namespace_client=stock, table_id=_TABLE, mode="append")
 
@@ -1519,7 +1502,6 @@ def test_a_version_landed_past_every_door_under_an_in_flight_commits_transaction
     (taken,) = forged
     held, retried = landed.read_transaction(taken), landed.read_transaction(taken + 1)
     assert held is not None and retried is not None and held.uuid == retried.uuid
-    settings = get_settings()
     table_uuid = str((stock.describe_table(lance_namespace.DescribeTableRequest(id=_TABLE)).properties or {})[UUID_PROPERTY])
     scan = commit_reconcile.scan_ref(
         landed.uri,
@@ -1531,9 +1513,7 @@ def test_a_version_landed_past_every_door_under_an_in_flight_commits_transaction
         announced=lambda _branch, _identifier, _versions: frozenset(),
         horizon=timedelta(hours=1),
         grace=timedelta(0),
-        record_of=lambda transaction_uuid, version, ref: commit_records.recorded(
-            settings.registry_root, settings.storage_options(), table_uuid, transaction_uuid=transaction_uuid, version=version, ref=ref
-        ),
+        record_of=_record_of(catalog_database, table_uuid),
         authenticates=True,
     )
     assert (scan.unauthored, [(commit.version, commit.author) for commit in scan.missing]) == ((taken,), [(taken + 1, "dex~alice")])
@@ -1541,11 +1521,12 @@ def test_a_version_landed_past_every_door_under_an_in_flight_commits_transaction
     assert [commit.version for commit in scan.forget] == [taken]
 
 
-def test_a_retry_of_an_in_flight_commit_leaves_the_record_its_twin_made(served: Served, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_retry_of_an_in_flight_commit_leaves_the_record_its_twin_made(
+    served: Served, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase
+) -> None:
     """ADR 0187: a request that finds its commit's author already recorded, a retry of that commit made while the first
     request is in flight, deletes nothing when it fails before its finalize: the first request lands its version, and
     the record names its author."""
-    from catalog.core.config import get_settings
 
     waited = table_claims.DoorTable.wait_for_doors_turn_in_loop
     posted: list[str] = []
@@ -1571,11 +1552,8 @@ def test_a_retry_of_an_in_flight_commit_leaves_the_record_its_twin_made(served: 
 
     transaction = written.read_transaction(written.version)
     assert transaction is not None
-    settings = get_settings()
     table_uuid = str((stock.describe_table(lance_namespace.DescribeTableRequest(id=_TABLE)).properties or {})[UUID_PROPERTY])
-    record = commit_records.recorded(
-        settings.registry_root, settings.storage_options(), table_uuid, transaction_uuid=transaction.uuid, version=written.version, ref=""
-    )
+    record = _record_of(catalog_database, table_uuid)(transaction.uuid, written.version, "")
     assert (twins, written.version, record.author if record is not None else None) == ([409], 2, "dex~alice")
 
 
@@ -1750,7 +1728,9 @@ def test_a_stock_writer_commits_while_a_turn_handed_to_another_stock_writer_is_h
     assert time.monotonic() - began < 5
 
 
-def test_a_stock_writer_whose_finalize_loses_is_handed_the_refs_next_turn(served: Served, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_stock_writer_whose_finalize_loses_is_handed_the_refs_next_turn(
+    served: Served, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, catalog_database: PostgresDatabase
+) -> None:
     """[[LH-259]] A stock writer's version can be taken after ``version/create`` found it free: by a writer committing
     while this one waits out a door's turn, right before its finalize. The finalize then loses, and the writer is handed
     the ref's next turn there, so its retry, staged again under its transaction, finalizes before the catalog's own
@@ -1788,14 +1768,14 @@ def test_a_stock_writer_whose_finalize_loses_is_handed_the_refs_next_turn(served
     # Each version keeps its commit's author record, and the attempt whose finalize lost deleted its own: the retry staged
     # again under the same transaction landed a version later (ADR 0187).
     table_uuid = str((stock.describe_table(lance_namespace.DescribeTableRequest(id=_APPENDED_TO)).properties or {})[UUID_PROPERTY])
-    control = str(tmp_path / "control")
+    recorded = _record_of(catalog_database, table_uuid)
     authors = []
     for version in (1, 2, 3):
         transaction = landed.read_transaction(version)
         assert transaction is not None
-        record = commit_records.recorded(control, StorageOptions(), table_uuid, transaction_uuid=transaction.uuid, version=version, ref="")
+        record = recorded(transaction.uuid, version, "")
         authors.append(record.author if record is not None else None)
-    kept = list((tmp_path / "control" / commit_records.AUTHORS_PREFIX / table_uuid).rglob("*.json"))
+    kept = seeding.commit_authors_of(catalog_database.url, table_uuid)
     assert (authors, len(kept)) == (["dex~alice"] * 3, 3)
 
 

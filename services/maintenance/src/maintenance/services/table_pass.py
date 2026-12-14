@@ -452,7 +452,7 @@ def maintain_dataset(uri: str, *, readings: PassReadings, settings: MaintenanceS
         after = DatasetOpener(uri, settings.storage_options())
         question = plan.due_question(table=named.table, uuid=named.owners.table_uuid, location=uri)
         result.due = refresh_due(question, settings, database=readings.database, now=readings.context.now, opened=after)
-        _check_committed_files(result, named, settings=settings, opened=after, vends=readings.vends)
+        _check_committed_files(result, named, settings=settings, opened=after, database=readings.database)
         _report_unrecorded_bases(uri, settings=settings, database=readings.database, opened=after)
     else:
         result.due = "unnamed"
@@ -460,35 +460,24 @@ def maintain_dataset(uri: str, *, readings: PassReadings, settings: MaintenanceS
     return result
 
 
-def _check_committed_files(
-    result: DatasetResult, named: NamedDataset, *, settings: MaintenanceSettings, opened: DatasetOpener, vends: credentials.PassVends
-) -> None:
+def _check_committed_files(result: DatasetResult, named: NamedDataset, *, settings: MaintenanceSettings, opened: DatasetOpener, database: Database) -> None:
     """Name each file a commit added that the store no longer holds as the catalog recorded it ([[LH-419]]), and forget
     each record no retained version needs.
 
     On the table's own pass only: a branch's files are recorded under its table, whose pass reads them. Whatever the
-    expiry did, so a table the expiry refuses is still read, and on a pass the policy cadence skips too. The read is under
-    maintenance's own session; forgetting is a write, signed by the table's vend ([[LH-219]]), asked for only when a
-    record is reclaimed.
+    expiry did, so a table the expiry refuses is still read, and on a pass the policy cadence skips too. The files are
+    read under maintenance's own session and the rows on its own database role, which also forgets a reclaimed one.
     """
-    options = settings.storage_options()
     try:
-        found = committed_files.check_and_copy(
-            result.uri,
-            named.owners.table_uuid,
-            open_table=opened,
-            data_options=options,
-            control_root=settings.resolved_control_root,
-            control_options=options,
-        )
-    except (OSError, ValueError) as exc:
+        found = committed_files.check(result.uri, named.owners.table_uuid, open_table=opened, data_options=settings.storage_options(), database=database)
+    except (OSError, LanceNamespaceError) as exc:
         log.warning("committed_files_unchecked", extra={"uri": result.uri, "table_id": result.table_id, "error": f"{type(exc).__name__}: {exc}"[:300]})
         if result.error is None:
             result.fail(FailedAt.COMMITTED_FILES, exc)
         return
     result.overwritten_files = found.overwritten
     if found.reclaimed:
-        _forget_reclaimed(result, table=named.table, table_uuid=named.owners.table_uuid, reclaimed=found.reclaimed, settings=settings, vends=vends)
+        _forget_reclaimed(result, table=named.table, table_uuid=named.owners.table_uuid, reclaimed=found.reclaimed, database=database)
 
 
 def _report_unrecorded_bases(uri: str, *, settings: MaintenanceStore, database: Database, opened: DatasetOpener) -> None:
@@ -513,22 +502,16 @@ def _report_unrecorded_bases(uri: str, *, settings: MaintenanceStore, database: 
         log.warning("maintenance_unrecorded_base", extra={"referrer": uri, "bases": unrecorded})
 
 
-def _forget_reclaimed(
-    result: DatasetResult, *, table: str, table_uuid: str, reclaimed: list[str], settings: MaintenanceSettings, vends: credentials.PassVends
-) -> None:
-    """Forget the ``reclaimed`` commits' records under the table's vend ([[LH-219]]).
+def _forget_reclaimed(result: DatasetResult, *, table: str, table_uuid: str, reclaimed: list[str], database: Database) -> None:
+    """Forget the ``reclaimed`` commits' records.
 
-    A record no retained version needs governs nothing, so an undecided vend or a failed delete leaves it for a later
-    pass and fails nothing: the versions the pass reclaimed stand. A refused vend is a refusal, recorded on the result as
-    the expiry records its own.
+    A record no retained version needs governs nothing, so a delete the database does not answer leaves it for a later
+    pass and fails nothing: the versions the pass reclaimed stand.
     """
     try:
-        vended = vends.write_options_for(result.uri, settings, table_id=table)
-        committed_files.forget(settings.resolved_control_root, vended, table_uuid=table_uuid, reclaimed=reclaimed)
-    except (credentials.VendUndecided, OSError) as exc:
+        committed_files.forget(database, table_uuid=table_uuid, reclaimed=reclaimed)
+    except LanceNamespaceError as exc:
         log.warning("committed_files_not_forgotten", extra={"uri": result.uri, "table_id": table, "error": f"{type(exc).__name__}: {exc}"[:300]})
-    except _VEND_STOPS as exc:
-        _record_vend_answer(result, exc, table_id=table)
 
 
 def _unnamed(uri: str, *, settings: MaintenanceCatalogDoor) -> DatasetResult:
@@ -562,7 +545,7 @@ def _skipped(uri: str, plan: DatasetPlan, named: NamedDataset, *, readings: Pass
     event holds this pass for them and the read costs one listing."""
     skipped = DatasetResult(uri=uri, skipped=plan.skipped)
     if readings.table_ids.of(uri) is not None:
-        _check_committed_files(skipped, named, settings=settings, opened=DatasetOpener(uri, settings.storage_options()), vends=readings.vends)
+        _check_committed_files(skipped, named, settings=settings, opened=DatasetOpener(uri, settings.storage_options()), database=readings.database)
     record_overwritten_files(len(skipped.overwritten_files))
     _record_dataset_outcome(skipped, subject=settings.catalog_service_identity)
     return skipped

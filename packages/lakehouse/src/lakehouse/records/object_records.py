@@ -15,9 +15,10 @@ Not listed, each for its own reason:
 - Grants live in OpenFGA; the catalog's ``authz.object_grants`` revokes them.
 - Everything else an object holds is a row of the catalog's database (ADR 0230): its trash, protection and location
   (``rask.governed_objects``), its contract and policy, its data directories and base record, which the catalog's
-  ``services.object_endings`` ends with these, under the same uuid; its due row and cadence stamps go by their foreign
-  key's cascade. A clone's ending (:mod:`catalog.services.clone_ending_records`) is filed BY the ending of the object, to
-  outlive it until the clone's holds are released, and an erasure obligation stays as the record of a request.
+  ``services.object_endings`` ends with these, under the same uuid; its due row and cadence stamps, and a table's commit
+  authors, filings, marks and committed files, go by their foreign key's cascade. A clone's ending
+  (:mod:`catalog.services.clone_ending_records`) is filed BY the ending of the object, to outlive it until the clone's
+  holds are released, and an erasure obligation stays as the record of a request.
 
 Every function is BLOCKING IO; callers threadpool it.
 """
@@ -25,7 +26,7 @@ Every function is BLOCKING IO; callers threadpool it.
 import logging
 from typing import Final
 
-from lakehouse.records import commit_records, commit_turns, file_identities, history_fences
+from lakehouse.records import commit_turns, history_fences
 from lakehouse.records.record_store import delete_record, record_key
 from lakehouse.storage.options import StorageOptions
 
@@ -41,26 +42,15 @@ __all__ = [
 
 
 #: Every control-root registry holding one record per object under its uuid.
-OBJECT_RECORD_PREFIXES: Final = (
-    commit_turns.PREFIX,
-    commit_records.MARKS_PREFIX,
-)
+OBJECT_RECORD_PREFIXES: Final = (commit_turns.PREFIX,)
 
 
 def end_object_records(control_root: str, storage_options: StorageOptions, kind: str, *, uuid: str) -> list[str]:
-    """Delete every record the object ``uuid`` names holds, and return the prefixes of the records that existed.
-
-    A table also holds one record per stock commit whose author the catalog recorded (:mod:`commit_records`), one per
-    commit that added a file (:mod:`file_identities`), each under a directory of its uuid, which go with the rest.
-    """
+    """Delete every record the object ``uuid`` names holds, and return the prefixes of the records that existed."""
     ended: list[str] = []
     for prefix in OBJECT_RECORD_PREFIXES:
         if delete_record(control_root, storage_options, record_key(prefix, kind, uuid)):
             ended.append(prefix)
-    if kind == "table" and commit_records.end_authors(control_root, storage_options, uuid):
-        ended.append(commit_records.AUTHORS_PREFIX)
-    if kind == "table" and file_identities.end(control_root, storage_options, uuid):
-        ended.append(file_identities.PREFIX)
     return ended
 
 

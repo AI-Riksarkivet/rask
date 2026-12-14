@@ -10,9 +10,8 @@ before that commit.
   its bucket's ``__manifest`` naming it and its namespace, the claim on its bucket and its own datasets, each by key, and
   the policy that governs it in one query of the catalog's database: the same number of store requests at 4 tables as at
   12, and once eight more warehouses and a policy on every other table are there, since a pass that listed the registries
-  would read each record. The files its commits recorded are
-  checked against one listing of its root, and of the records only the one the commit wrote is read, maintenance's copy
-  holding the rest (`lakehouse.records.file_identities.recorded_and_copied`), so a table of 13 commits reads one. The pass opens
+  would read each record. The files its commits recorded are rows of the catalog's database, read in one query
+  (`lakehouse.records.committed_files.of_table`) and checked against one listing of its root. The pass opens
   each dataset once before its expiry and once after, and asks Lance's count of its reclaimable versions once where it
   holds no vend. Measured 2026-11-29: 46 for a table of 4 versions, and 158 for one of 25. What still grows with a table is Lance's
   own cleanup accounting, which reads each retained version's manifest (`explain_cleanup_old_versions` and `versions`,
@@ -39,7 +38,6 @@ import pytest
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
 from lakehouse.database import Database
 from lakehouse.naming import UUID_PROPERTY
-from lakehouse.records import file_identities
 from maintenance.core.config import get_settings as maintenance_settings
 from maintenance.services.audit import run_audit
 from maintenance.services.queue import TaskQueue
@@ -131,11 +129,6 @@ class _Estate:
         self._pass(table)
         return self.store.taken()
 
-    def records_read(self, seen: list[StoreRequest], table: int) -> int:
-        """How many of the ``table``-th table's commit records the requests ``seen`` read."""
-        held = f"/{file_identities.records_of(self.tables[table].uuid)}/"
-        return sum(1 for request in seen if request.method == "GET" and held in request.path)
-
     def _commit(self, table: str, door: str) -> None:
         answer = self.both.catalog.post(f"/v1/table/{table}/{door}", content=ROWS, headers={"Content-Type": ARROW_STREAM_MEDIA_TYPE})
         assert answer.status_code == 200, answer.text
@@ -186,14 +179,13 @@ def test_a_commits_pass_costs_a_fixed_handful_and_an_idle_estate_opens_no_table(
             estate.crowd(8, spared={5})
             crowded_pass = estate.a_commits_pass(5)
             estate.deepen(0, 8)
-            deep_pass = estate.a_commits_pass(0)
+            estate.a_commits_pass(0)
             estate.deepen(0, 11)
             versions_25_pass = estate.a_commits_pass(0)
 
     assert len(large_pass) == len(small_pass) <= _PASS_CEILING, f"a commit's pass cost {len(small_pass)} requests at 4 tables and {len(large_pass)} at 12"
     grown = Counter((request.method, request.path) for request in crowded_pass) - Counter((request.method, request.path) for request in large_pass)
     assert len(crowded_pass) == len(large_pass), f"a commit's pass read {sorted(grown)} beside 8 more warehouses and 10 policies"
-    assert estate.records_read(deep_pass, 0) == 1, f"a commit's pass read {estate.records_read(deep_pass, 0)} of its table's 13 commit records"
     assert len(versions_25_pass) <= _PASS_AT_25_VERSIONS, f"a commit's pass of a table of 25 versions cost {len(versions_25_pass)} requests"
     assert (estate.opened(small_audit), estate.opened(large_audit)) == ([], []), "the hourly audit read inside a table"
     assert len(large_audit) - len(small_audit) <= 12 - 4, f"the audit grew by {len(large_audit) - len(small_audit)} requests for 8 more tables"

@@ -539,15 +539,16 @@ def _door_table(ns: LanceNamespace, settings: Settings, resolved: ResolvedTable,
         table_claims.claims_of(settings, database),
         resolved,
         judge=declared_base_judge(settings, database),
-        file_commit=door_commit_filer(settings),
+        file_commit=door_commit_filer(settings, database),
         database=database,
     )
 
 
-def door_commit_filer(settings: Settings) -> table_claims.CommitFiler | None:
-    """What a door files a commit it is about to make with (`catalog.services.table_claims.commit_filer`); ``None`` where
-    the commit reconciler's timer is off, since nothing would read an entry or remove it."""
-    return table_claims.commit_filer(table_claims.control_root(settings)) if settings.commit_reconcile_period_seconds else None
+def door_commit_filer(settings: Settings, database: Database) -> table_claims.CommitFiler | None:
+    """What a door files a commit it is about to make with, in the catalog's ``database``
+    (`catalog.services.table_claims.commit_filer`); ``None`` where the commit reconciler's timer is off, since nothing
+    would read a filing or remove it."""
+    return table_claims.commit_filer(database) if settings.commit_reconcile_period_seconds else None
 
 
 DoorTableDep = Annotated[DoorTable, Depends(get_door_table)]

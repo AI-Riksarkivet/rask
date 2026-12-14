@@ -71,7 +71,6 @@ def _create(ns: LanceNamespace, root: str, table_id: list[str], catalog_pool: Da
         table=rows("bob", SUBJECT),
         root=root,
         mode="create",
-        control=registry,
         claims=judged(registry, catalog_pool),
         holder="$".join(table_id),
     )

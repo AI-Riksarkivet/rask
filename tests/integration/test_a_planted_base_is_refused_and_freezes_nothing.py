@@ -32,12 +32,13 @@ import uuid
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, Unpack
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import quote
 
 import boto3
 import httpx
 import lance
+import psycopg
 import pyarrow as pa
 import pytest
 import respx
@@ -64,7 +65,7 @@ from lakehouse.lancekit.base_refs import normalise
 from lakehouse.lancekit.features import manifest_base_path_refs
 from lakehouse.naming import UUID_PROPERTY
 from lakehouse.problems.ns_errors import DatabaseUnansweredError
-from lakehouse.records import base_registry, clone_sources, commit_records, trash
+from lakehouse.records import base_registry, clone_sources, trash
 from lakehouse.storage.client import S3Client
 from lakehouse.storage.credential import S3KeyPair
 from lakehouse.storage.objectfs import lance_storage_options
@@ -82,11 +83,10 @@ from tests.catalog_database_lifespan import opened_catalog_database
 from tests.integration import residue_task
 from tests.integration.maintenance_vend_doors import CATALOG_URL, catalog_doors
 from tests.postgres_server import PostgresDatabase
-from tests.store_answers import answered
 
 
 if TYPE_CHECKING:
-    from mypy_boto3_s3.type_defs import GetObjectRequestTypeDef, PutObjectRequestTypeDef
+    pass
 
 
 logging.getLogger("werkzeug").setLevel(logging.ERROR)
@@ -740,60 +740,27 @@ def test_a_drop_whose_clone_ending_cannot_be_filed_changes_nothing(estate: _Esta
     assert _clone_tags(estate, raw) == [clone_sources.tag_of(clone)]
 
 
-class _FailsAt:
-    """An S3 client answering ``failure`` to every read and write of a key holding ``marker``, and as the store does to
-    every other call."""
-
-    def __init__(self, inner: S3Client, *, marker: str, failure: ClientError) -> None:
-        self._inner = inner
-        self._marker = marker
-        self._failure = failure
-
-    def get_object(self, **request: Unpack[GetObjectRequestTypeDef]) -> object:
-        if self._marker in request["Key"]:
-            raise self._failure
-        return self._inner.get_object(**request)
-
-    def put_object(self, **request: Unpack[PutObjectRequestTypeDef]) -> object:
-        if self._marker in request["Key"]:
-            raise self._failure
-        return self._inner.put_object(**request)
-
-    def __getattr__(self, name: str) -> object:
-        return getattr(self._inner, name)
-
-
-def _the_marks(_source: str) -> str:
-    return f"{commit_records.MARKS_PREFIX}/"
+def _the_marks_refused(estate: _Estate, _monkeypatch: pytest.MonkeyPatch, _source: str) -> None:
+    """The catalog's database refusing the catalog's role every write of a commit mark, as an operator's revoked grant
+    leaves it, for the rest of the test."""
+    with psycopg.connect(estate.database_url, autocommit=True) as superuser:
+        superuser.execute("REVOKE INSERT ON rask.commit_marks FROM rask_catalog")
 
 
 type _Fault = Callable[[_Estate, pytest.MonkeyPatch, str], None]
 
 
-def _the_store_fails(failing: Callable[[str], str], failure: ClientError) -> _Fault:
-    """The store answering ``failure`` to every read and write of the keys ``failing`` names for a registration's source."""
-
-    def _arrange(_estate: _Estate, monkeypatch: pytest.MonkeyPatch, source: str) -> None:
-        real_client = storage_client.s3_client
-        monkeypatch.setattr(
-            storage_client, "s3_client", lambda *args, **kwargs: _FailsAt(real_client(*args, **kwargs), marker=failing(source), failure=failure)
-        )
-
-    return _arrange
-
-
 @pytest.mark.parametrize(
     ("fault", "answer"),
     [
-        pytest.param(_the_store_fails(_the_marks, answered(403, "AccessDenied")), (500, 18), id="the-heads-mark-refused"),
+        pytest.param(_the_marks_refused, (500, 18), id="the-heads-mark-refused"),
     ],
 )
 def test_a_registration_whose_guard_fails_registers_nothing_and_answers_by_the_failure(
     estate: _Estate, monkeypatch: pytest.MonkeyPatch, fault: _Fault, answer: tuple[int, int]
 ) -> None:
-    """A registration marks its dataset's heads and files the clone's ending before the table is one. A store that
-    refuses one of them is a fault no retry clears (500, code 18); a store that does not answer is an outage (503, code
-    17); either way the name holds no table."""
+    """A registration marks its dataset's heads in the transaction of the row that makes the table one. A database that
+    refuses the mark is a fault no retry clears (500, code 18), and the name holds no table."""
     raw, _ = _unregistered_clone(estate)
     fault(estate, monkeypatch, raw)
 

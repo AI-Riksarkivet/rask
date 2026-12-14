@@ -25,7 +25,6 @@ from lance_namespace import (
     LanceNamespace,
     LanceNamespaceError,
     NamespaceNotFoundError,
-    ServiceUnavailableError,
     TableNotFoundError,
 )
 from pydantic import BaseModel, ConfigDict, SkipValidation
@@ -36,7 +35,7 @@ from catalog.core.base_judge import BaseJudge
 from catalog.core.config import CatalogStore
 from catalog.core.namespace import open_resolved_dataset, open_resolved_dataset_unchecked
 from catalog.core.version_retention import recorded_branch
-from catalog.services import contracts, hidden_branch_rows, provenance, table_rows
+from catalog.services import commit_rows, contracts, hidden_branch_rows, provenance, table_rows
 from catalog.services.hidden_branch_rows import HiddenBranch
 from catalog.services.object_uuids import UnidentifiedTableError
 from catalog.services.table_governance import TableGovernance, read_governance
@@ -44,7 +43,7 @@ from lakehouse.database import Database
 from lakehouse.governed import fga_ids
 from lakehouse.naming import CATALOG_DELIMITER
 from lakehouse.process.own_threads import ThreadSet
-from lakehouse.records import commit_records, commit_turns, file_identities, history_fences
+from lakehouse.records import commit_turns, committed_files, history_fences
 from lakehouse.records import table_rows as rows
 from lakehouse.records.control_root import ControlRoot
 from lakehouse.records.table_rows import TableRow
@@ -109,7 +108,7 @@ class TableClaims(ControlRoot):
 
 
 def control_root(settings: CatalogStore) -> ControlRoot:
-    """The control root a table's commit turns, history fences and file records live on, written with its credential."""
+    """The control root a table's commit turns and history fences live on, written with its credential."""
     return ControlRoot(control_root=settings.registry_root, storage_options=settings.storage_options())
 
 
@@ -486,14 +485,18 @@ class DoorTable:
             log.info("table_history_fenced", extra={"table": self.segments, "work": work, "reason": str(exc)})
             raise ConcurrentModificationError(f"table {fga_ids.canonical_object_id(self.segments)}: {exc}") from exc
 
-    def record_committed_files(self, committed: file_identities.CommittedFiles) -> None:
-        """Record what a commit about to land adds to the table, on the control root its claim is kept on, before the
-        version is final: maintenance's sweep reads each file again from then on ([[LH-419]]).
+    def record_committed_files(self, committed: committed_files.CommittedFiles) -> None:
+        """Record what a commit about to land adds to the table, in the catalog's database, before the version is final:
+        maintenance's sweep reads each file again from then on ([[LH-419]]).
 
         Raises:
             UnidentifiedTableError: The table's location carries no claim recording a uuid.
+            TableChangedError: The table's row is gone: it ended while the request was served.
+            ServiceUnavailableError: The catalog's database did not answer, and the commit is not made.
         """
-        file_identities.record(self._claims.control_root, self._claims.storage_options, self._resolved.require_uuid(), committed=committed)
+        table_uuid = self._resolved.require_uuid()
+        if not self._database.file_blocking(partial(committed_files.record, table_uuid=table_uuid, committed=committed)):
+            raise TableChangedError(f"table {fga_ids.canonical_object_id(self.segments)} ended while this request was being served; describe it and retry")
 
     def contract(self) -> contracts.Contract | None:
         """The data contract the table holds now (ADR 0212), read from the catalog's database as a commit judges the version
@@ -525,9 +528,10 @@ class DoorTable:
 
         Raises:
             UnidentifiedTableError: The table's location carries no claim recording a uuid.
-            OSError: The store refused the delete.
+            ServiceUnavailableError: The catalog's database did not answer.
         """
-        file_identities.forget(self._claims.control_root, self._claims.storage_options, self._resolved.require_uuid(), transaction_uuid=transaction_uuid)
+        table_uuid = self._resolved.require_uuid()
+        self._database.file_blocking(partial(committed_files.forget, table_uuid=table_uuid, transaction_uuids=[transaction_uuid]))
 
     def declares(self, declaration: provenance.Declaration) -> None:
         """Have every pending entry this door files declare ``declaration``'s inputs first (:meth:`file_pending_commit`)."""
@@ -553,38 +557,37 @@ class DoorTable:
 
     def record_author(self, transaction_uuid: str, *, version: int, ref: str, author: str, manifest: str | None) -> bool:
         """Record ``author``, the caller this door authenticated, as the maker of the commit of ``transaction_uuid`` at
-        ``version`` of the ref ``ref`` (:func:`commit_records.ref_key`), its manifest ``manifest`` (``None`` when the record
+        ``version`` of the ref ``ref`` (:func:`commit_rows.ref_key`), its manifest ``manifest`` (``None`` when the record
         is read off the landed version): the one author the reconciler signs a re-announcement of it for (ADR 0187).
         Whether this call created the record, rather than finding it a retry's.
 
         Raises:
             UnidentifiedTableError: The table's location carries no claim recording a uuid.
-            commit_records.AuthorRecordedError: The transaction is recorded at the version for another commit.
-            ServiceUnavailableError: The store refused, or could not be reached for, the record.
+            commit_rows.InvalidTransactionUuidError: The transaction names no canonical uuid.
+            commit_rows.AuthorRecordedError: The transaction is recorded at the version for another commit.
+            commit_rows.TableEndedError: The table's row is gone: it ended while the request was served.
+            ServiceUnavailableError: The catalog's database did not answer.
         """
-        try:
-            return commit_records.record_author(
-                self._claims.control_root,
-                self._claims.storage_options,
-                self._resolved.require_uuid(),
+        return self._database.file_blocking(
+            partial(
+                commit_rows.record_author,
+                table_uuid=self._resolved.require_uuid(),
                 transaction_uuid=transaction_uuid,
                 version=version,
                 ref=ref,
                 author=author,
                 manifest=manifest,
             )
-        except OSError as exc:
-            raise ServiceUnavailableError(f"the object store did not answer recording the author of the commit at version {version}") from exc
+        )
 
     def forget_author(self, transaction_uuid: str, *, version: int) -> None:
         """Delete the author recorded for the commit of ``transaction_uuid`` at ``version``, one that did not land.
 
         Raises:
-            OSError: The store refused the delete.
+            ServiceUnavailableError: The catalog's database did not answer.
         """
-        commit_records.forget_author(
-            self._claims.control_root, self._claims.storage_options, self._resolved.require_uuid(), transaction_uuid=transaction_uuid, version=version
-        )
+        table_uuid = self._resolved.require_uuid()
+        self._database.file_blocking(partial(commit_rows.forget_authors, table_uuid=table_uuid, commits=[(transaction_uuid, version)]))
 
 
 class CommitFiler(Protocol):
@@ -593,22 +596,20 @@ class CommitFiler(Protocol):
     def __call__(self, table_uuid: str, *, location: str) -> None: ...
 
 
-def commit_filer(store: ControlRoot) -> CommitFiler:
-    """What a door files a commit it is about to make with, on ``store``'s control root
-    (:func:`commit_records.file_pending`, [[XC-204]]): the reconciler's tick looks for a lost announcement only on a table
-    an entry names, so a commit is not made without one. A catalog that runs no reconciler builds its doors with no
-    filer, since nothing would read the entries or remove them.
+def commit_filer(database: Database) -> CommitFiler:
+    """What a door files a commit it is about to make with, in the catalog's ``database``
+    (:func:`commit_rows.file_pending`, [[XC-204]]): the reconciler's tick looks for a lost announcement only on a table a
+    filing names, so a commit is not made without one. A catalog that runs no reconciler builds its doors with no filer,
+    since nothing would read the filings or remove them.
 
-    The filer raises ``ServiceUnavailableError`` when the store refuses, or cannot be reached for, the entry.
+    The filer raises ``ServiceUnavailableError`` when the database does not answer, and ``TableEndedError`` (409 code 14)
+    when the table ended meanwhile; either way the commit is not made.
     """
-    return partial(_file_commit, store)
+    return partial(_file_commit, database)
 
 
-def _file_commit(store: ControlRoot, table_uuid: str, *, location: str) -> None:
-    try:
-        commit_records.file_pending(store.control_root, store.storage_options, table_uuid, location=location)
-    except OSError as exc:
-        raise ServiceUnavailableError("the object store did not answer filing the commit about to be made; retry it") from exc
+def _file_commit(database: Database, table_uuid: str, *, location: str) -> None:
+    database.file_blocking(partial(commit_rows.file_pending, table_uuid=table_uuid, location=location))
 
 
 class TableChangedError(ConcurrentModificationError):
@@ -859,9 +860,11 @@ def claim(
     laid_out: bool,
     step: table_rows.ClaimingStep,
     directories: Collection[str] = (),
+    then: Callable[[AsyncSession], Awaitable[object]] | None = None,
 ) -> Marked:
     """Make the table ``table_uuid`` the one holder of ``location`` under the name ``table``, owing ``step`` to this
-    request (:func:`catalog.services.table_rows.claim`). Blocking.
+    request (:func:`catalog.services.table_rows.claim`). Blocking. ``then`` writes what the table holds from its first
+    moment beside the row, in its transaction, so a refused claim leaves nothing of it.
 
     Raises:
         LocationHeldError: Another table holds the location or one of ``directories``, one containing it, or one beneath it.
@@ -869,10 +872,16 @@ def claim(
         ServiceUnavailableError: The catalog's database did not answer.
     """
     by = uuid4().hex
-    row = database.write_blocking(
-        partial(table_rows.claim, location=location, table_uuid=table_uuid, name=table, laid_out=laid_out, step=step, by=by, directories=directories)
-    )
-    return Marked(row=row, step=step, by=by)
+
+    async def claiming(session: AsyncSession) -> TableRow:
+        row = await table_rows.claim(
+            session, location=location, table_uuid=table_uuid, name=table, laid_out=laid_out, step=step, by=by, directories=directories
+        )
+        if then is not None:
+            await then(session)
+        return row
+
+    return Marked(row=database.write_blocking(claiming), step=step, by=by)
 
 
 def hold_unidentified(database: Database, table: ResolvedTable) -> Marked:

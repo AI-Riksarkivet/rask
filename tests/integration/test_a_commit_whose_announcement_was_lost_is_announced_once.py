@@ -36,6 +36,7 @@ import os
 import struct
 from collections import Counter
 from collections.abc import Callable, Generator, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -58,6 +59,7 @@ from lakehouse.lancekit.listing_floor import FLOOR_KEY
 from lakehouse.lancekit.manifest_names import committed_version
 from lakehouse.naming import UUID_PROPERTY
 from tests import seeding
+from tests.catalog_sessions import until_waiting_on_a_lock
 from tests.integration.live_catalog import CatalogBus, catalog_bus, catalog_tick, live_catalog
 from tests.postgres_server import PostgresDatabase
 from tests.traces import trace_id_of
@@ -132,6 +134,14 @@ def _commits(served: list[dict[str, Any]], table: str) -> list[tuple[str, str, s
     return found
 
 
+def _aged(location: str, by: timedelta) -> None:
+    """Stamp every manifest of the table at ``location`` ``by`` older on the store, as a store lists a version committed
+    that long ago."""
+    then = (datetime.now(UTC) - by).timestamp()
+    for manifest in (Path(location.removeprefix("file://")) / "_versions").iterdir():
+        os.utime(manifest, (then, then))
+
+
 def _stamped_behind(location: str, version: int, behind: timedelta) -> None:
     """Write ``version``'s manifest again stamped ``behind`` its commit time, every other byte kept: what a writer whose
     clock runs that far behind commits (the time is the writer's own, ``Manifest.timestamp``, field 7). The edit keeps the
@@ -179,12 +189,10 @@ def _failing(described: list[str], error: Exception) -> Callable[[DirectoryNames
 
 
 def test_a_lost_announcement_is_announced_after_one_tick_exactly_once(  # noqa: PLR0915 — one flow through every case the tick meets
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, dex_issuer: Any
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, dex_issuer: Any, catalog_database: PostgresDatabase
 ) -> None:
     from catalog.api import commit_reconcile, events_relay
-    from catalog.core.config import get_settings
-    from catalog.services import commit_authors
-    from lakehouse.records import commit_records
+    from catalog.services import commit_authors, commit_rows
 
     counted, unrecorded = _Counter(), _Counter()
     monkeypatch.setattr(commit_reconcile, "_reannounced", counted)
@@ -265,43 +273,39 @@ def test_a_lost_announcement_is_announced_after_one_tick_exactly_once(  # noqa: 
             ("lance_catalog$db$t", "delete", "3", _ALICE),
         ]
 
-        # The tick that then finds them recorded announces none again, and is refused one delete of a version's author record.
-        real_forget = commit_records.forget_author
+        # The tick that then finds them recorded announces none again; one whose delete of the authors the database refuses
+        # forgets none of them and moves no mark, in one transaction, so the next tick reads them again.
+        real_forget = commit_rows.forget_authors
 
-        def refused_for_version_2(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401 — the delete's own arguments
-            if kwargs["version"] == 2:
-                raise OSError("the store refused the delete")
-            real_forget(*args, **kwargs)
+        async def refused(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401 — the delete's own arguments
+            raise InternalError("the catalog's database refused the delete")
 
-        monkeypatch.setattr(commit_records, "forget_author", refused_for_version_2)
+        monkeypatch.setattr(commit_rows, "forget_authors", refused)
         again = reconcile()
-        monkeypatch.setattr(commit_records, "forget_author", real_forget)
-        assert (again.reannounced, again.unreadable) == (0, 0), again
-        # The record the store kept holds main's mark below its version, so the next tick reads it and forgets it.
-        settings = get_settings()
-        control, control_so = settings.registry_root, settings.storage_options()
+        monkeypatch.setattr(commit_rows, "forget_authors", real_forget)
+        assert (again.reannounced, again.unreadable) == (0, 1), again
         uuid_of_t = catalog.post("/v1/table/lance_catalog$db$t/describe", json={}).json()["properties"][UUID_PROPERTY]
         second = lance.dataset(catalog.post("/v1/table/lance_catalog$db$t/describe", json={"vend_credentials": False}).json()["location"]).read_transaction(2)
         assert second is not None
 
         def recorded_second() -> str | None:
-            record = commit_records.recorded(control, control_so, uuid_of_t, transaction_uuid=second.uuid, version=2, ref="")
-            return record.author if record is not None else None
+            record = seeding.commit_author(catalog_database.url, uuid_of_t, transaction_uuid=second.uuid, version=2)
+            return record["author"] if record is not None else None
 
-        assert (commit_records.read_marks(control, control_so, uuid_of_t).refs, recorded_second()) == ({"": 1}, _ALICE)
+        assert (seeding.commit_marks(catalog_database.url, uuid_of_t), recorded_second()) == ({}, _ALICE)
         assert len(_commits(_follow(catalog), "lance_catalog$db$t")) == 3
 
-        # A write through a door whose author record the store refuses, its announcement lost too: the write lands,
+        # A write through a door whose author record the database refuses, its announcement lost too: the write lands,
         # and the miss is logged at ERROR and counted.
-        real_record = commit_records.record_author
+        real_record = commit_rows.record_author
 
-        def refused(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401 — the record's own arguments
-            raise OSError("the store refused the write")
+        async def unrecorded_author(*args: Any, **kwargs: Any) -> bool:  # noqa: ANN401 — the record's own arguments
+            raise InternalError("the catalog's database refused the write")
 
-        monkeypatch.setattr(commit_records, "record_author", refused)
+        monkeypatch.setattr(commit_rows, "record_author", unrecorded_author)
         with caplog.at_level(logging.ERROR, logger="catalog.services.commit_authors"), _stopped_after_its_commit(monkeypatch):
             assert catalog.post("/v1/table/lance_catalog$db$t/insert", content=_rows(5, 6), headers=_ARROW).status_code == 200
-        monkeypatch.setattr(commit_records, "record_author", real_record)
+        monkeypatch.setattr(commit_rows, "record_author", real_record)
         missed = [(record.levelno, record.getMessage()) for record in caplog.records if record.name == "catalog.services.commit_authors"]
         assert missed == [(logging.ERROR, "commit_author_unrecorded")]
 
@@ -378,10 +382,29 @@ def test_a_lost_announcement_is_announced_after_one_tick_exactly_once(  # noqa: 
             ("lance_catalog$db$late", "insert", "2", _ALICE),
         ]
 
+        # A mark above the ref's head, as a store restored alone beside this database leaves one: the tick drops it,
+        # judges every version again, announces none twice, and keeps the mark its re-read confirmed.
+        late_uuid = catalog.post("/v1/table/lance_catalog$db$late/describe", json={}).json()["properties"][UUID_PROPERTY]
+        seeding.put_commit_mark(catalog_database.url, late_uuid, ref="", version=9)
+        assert (reconcile().reannounced, seeding.commit_marks(catalog_database.url, late_uuid)) == (0, {"": 2})
+
+        # A floor raise confirmed and its author forgotten, then its table's mark gone, as a deploy that discards every mark
+        # leaves it: a raise older than the horizon is confirmed as every other version is, and counted nobody's.
+        assert catalog.post("/v1/table/lance_catalog$db$floored/create", content=_rows(0, 1), headers=_ARROW).status_code == 200
+        floored = catalog.post("/management/v1/table/lance_catalog$db$floored/maintenance/floor", json={})
+        assert floored.status_code == 200, floored.text
+        floored_uuid = catalog.post("/v1/table/lance_catalog$db$floored/describe", json={}).json()["properties"][UUID_PROPERTY]
+        assert (reconcile().unauthored, seeding.commit_authors_of(catalog_database.url, floored_uuid)) == (0, [])
+        floored_at = catalog.post("/v1/table/lance_catalog$db$floored/describe", json={"vend_credentials": False}).json()["location"]
+        _aged(floored_at, timedelta(days=2))
+        with psycopg.connect(catalog_database.url, autocommit=True) as superuser:
+            superuser.execute("DELETE FROM rask.commit_marks WHERE table_uuid = %s", (floored_uuid,))
+        assert reconcile().unauthored == 0
+
     assert [amount for amount, _ in counted.added] == [1, 1, 1, 1, 1]
-    # The create, both inserts the catalog recorded, the refused one, the registered table's insert, and the late table's
-    # create and insert.
-    assert [amount for amount, _ in unrecorded.added] == [0, 0, 1, 0, 0, 0, 0]
+    # The create, both inserts the catalog recorded, the refused one, the registered table's insert, the late table's
+    # create and insert, and the floored table's create.
+    assert [amount for amount, _ in unrecorded.added] == [0, 0, 1, 0, 0, 0, 0, 0]
     assert [dict(attributes or {}) for _, attributes in counted.added] == [
         {"lance.catalog.operation": "create_table"},
         {"lance.catalog.operation": "insert"},
@@ -403,26 +426,22 @@ def _governed_estate(
         yield catalog, catalog_url, bus
 
 
-def _pending_entries() -> list[Path]:
-    """Every entry a door filed for a commit it was about to make, on the catalog's control root."""
-    from catalog.core.config import get_settings
-    from lakehouse.records import commit_records
-
-    return sorted((Path(get_settings().registry_root.removeprefix("file://")) / commit_records.PENDING_PREFIX).rglob("*.json"))
+def _filings(database: PostgresDatabase) -> list[tuple[str, str]]:
+    """Every filing a door made of a commit it was about to make: its table's uuid and the location it names."""
+    return seeding.commit_filings(database.url)
 
 
-def _lapse_every_pending_entry() -> None:
-    """Stamp every filed entry older than a door's lease, as the store's clock would read it once the door has stopped."""
+def _lapse_every_filing(database: PostgresDatabase) -> None:
+    """Move every filing older than a door's lease, as the database's clock reads it once the door has stopped."""
     from catalog.services import request_lease
 
-    lapsed = (datetime.now(UTC) - request_lease.LEASE - timedelta(minutes=1)).timestamp()
-    for entry in _pending_entries():
-        os.utime(entry, (lapsed, lapsed))
+    with psycopg.connect(database.url, autocommit=True) as superuser:
+        superuser.execute("UPDATE rask.commit_pending SET filed_at = filed_at - %s", (request_lease.LEASE + timedelta(minutes=1),))
 
 
-def _filed_for() -> set[str]:
-    """The uuid of every table an entry is filed for."""
-    return {entry.parent.name for entry in _pending_entries()}
+def _filed_for(database: PostgresDatabase) -> set[str]:
+    """The uuid of every table a filing names."""
+    return {table for table, _location in _filings(database)}
 
 
 def _uuid_of(catalog: httpx.Client, table: str) -> str:
@@ -447,20 +466,20 @@ def _a_store_that_does_not_describe(monkeypatch: pytest.MonkeyPatch, table: str)
 
 
 def test_a_table_no_door_committed_to_since_its_entries_lapsed_is_not_read_by_the_tick(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dex_issuer: Any
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dex_issuer: Any, catalog_database: PostgresDatabase
 ) -> None:
     from catalog.api import commit_reconcile
 
     with _governed_estate(tmp_path, monkeypatch, dex_issuer) as (catalog, catalog_url, _bus):
         assert catalog.post("/v1/namespace/lance_catalog$db/create", json={}).status_code == 200
         assert catalog.post("/v1/table/lance_catalog$db$t/create", content=_rows(0, 3), headers=_ARROW).status_code == 200
-        filed = _filed_for()
-        _lapse_every_pending_entry()
+        filed = _filed_for(catalog_database)
+        _lapse_every_filing(catalog_database)
         read = catalog_tick(catalog_url, commit_reconcile.tick)
 
         idle = catalog_tick(catalog_url, commit_reconcile.tick)
 
-        assert (_uuid_of(catalog, "t") in filed, read.tables, idle.tables, _pending_entries()) == (True, len(filed), 0, [])
+        assert (_uuid_of(catalog, "t") in filed, read.tables, idle.tables, _filings(catalog_database)) == (True, len(filed), 0, [])
 
 
 @contextmanager
@@ -495,8 +514,6 @@ def test_a_table_the_tick_could_not_read_keeps_its_entries_and_its_marks_and_is_
     or every table while the catalog's database refuses the read of its recorded commits, is counted unreadable and
     keeps its filed entries and its marks; the tick after, with the fault gone, announces what was lost."""
     from catalog.api import commit_reconcile
-    from catalog.core.config import get_settings
-    from lakehouse.records import commit_records
 
     with _governed_estate(tmp_path, monkeypatch, dex_issuer) as (catalog, catalog_url, _bus):
         assert catalog.post("/v1/namespace/lance_catalog$db/create", json={}).status_code == 200
@@ -504,20 +521,21 @@ def test_a_table_the_tick_could_not_read_keeps_its_entries_and_its_marks_and_is_
             for table in ("t", "u"):
                 assert catalog.post(f"/v1/table/lance_catalog$db${table}/create", content=_rows(0, 3), headers=_ARROW).status_code == 200
         uuids = {table: _uuid_of(catalog, table) for table in ("t", "u")}
-        _lapse_every_pending_entry()
-        settings = get_settings()
+        _lapse_every_filing(catalog_database)
 
         with _a_store_that_does_not_describe(monkeypatch, "u") if fault == "store" else _a_database_that_refuses_the_recorded_commits(catalog_database):
             ticked = catalog_tick(catalog_url, commit_reconcile.tick)
-        filed = {table for table, uuid in uuids.items() if uuid in _filed_for()}
-        marked = {table for table in unread if commit_records.read_marks(settings.registry_root, settings.storage_options(), uuids[table]).refs}
+        filed = {table for table, uuid in uuids.items() if uuid in _filed_for(catalog_database)}
+        marked = {table for table in unread if seeding.commit_marks(catalog_database.url, uuids[table])}
         recovered = catalog_tick(catalog_url, commit_reconcile.tick)
 
         assert ((ticked.reannounced, ticked.unreadable), filed, marked) == (first, unread, set())
-        assert (recovered.reannounced, recovered.unreadable, _filed_for()) == (then, 0, set())
+        assert (recovered.reannounced, recovered.unreadable, _filed_for(catalog_database)) == (then, 0, set())
 
 
-def test_a_version_the_tick_cannot_open_to_announce_stops_no_other_table(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dex_issuer: Any) -> None:
+def test_a_version_the_tick_cannot_open_to_announce_stops_no_other_table(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dex_issuer: Any, catalog_database: PostgresDatabase
+) -> None:
     """Each table's create was lost, its door stopping after its commit; the store then fails to open u's version for its
     re-announcement. The tick counts that version unreadable and keeps u's entries, and still announces t."""
     from catalog.api import commit_reconcile
@@ -529,7 +547,7 @@ def test_a_version_the_tick_cannot_open_to_announce_stops_no_other_table(tmp_pat
             for table in ("u", "t"):
                 assert catalog.post(f"/v1/table/lance_catalog$db${table}/create", content=_rows(0, 3), headers=_ARROW).status_code == 200
         unread = _uuid_of(catalog, "u")
-        _lapse_every_pending_entry()
+        _lapse_every_filing(catalog_database)
         real_read = versions.read_version_and_schema
 
         def unopenable_for_u(location: str, so: Any, segments: list[str], **pinned: Any) -> Any:
@@ -540,7 +558,7 @@ def test_a_version_the_tick_cannot_open_to_announce_stops_no_other_table(tmp_pat
         monkeypatch.setattr(versions, "read_version_and_schema", unopenable_for_u)
         ticked = catalog_tick(catalog_url, commit_reconcile.tick)
 
-        assert (ticked.reannounced, ticked.unreadable, _filed_for()) == (1, 1, {unread})
+        assert (ticked.reannounced, ticked.unreadable, _filed_for(catalog_database)) == (1, 1, {unread})
 
 
 @pytest.mark.parametrize(
@@ -582,7 +600,7 @@ def test_a_commit_the_bus_has_not_taken_is_never_counted_or_audited_as_reannounc
                 superuser.execute(
                     "UPDATE rask.events_owed SET state = 'refused', settled_at = now(), refusal = 'oversize: staged' WHERE topic = 'lineage' AND state = 'owed'"
                 )
-        _lapse_every_pending_entry()
+        _lapse_every_filing(catalog_database)
 
         with caplog.at_level(logging.INFO, logger="lance.audit"):
             ticked = catalog_tick(catalog_url, commit_reconcile.tick)
@@ -595,20 +613,35 @@ def test_a_commit_the_bus_has_not_taken_is_never_counted_or_audited_as_reannounc
     assert (ticked.reannounced, ticked.refused, sent_by_the_tick, audited, len(inserts)) == (0, 0, [], [], relayed), ticked
 
 
-def test_a_table_the_walk_could_not_read_is_filed_for_the_next_tick(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dex_issuer: Any) -> None:
+def test_a_table_the_walk_could_not_read_is_filed_for_the_next_tick(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dex_issuer: Any, catalog_database: PostgresDatabase
+) -> None:
     from catalog.api import commit_reconcile
 
     with _governed_estate(tmp_path, monkeypatch, dex_issuer) as (catalog, catalog_url, _bus):
         assert catalog.post("/v1/namespace/lance_catalog$db/create", json={}).status_code == 200
-        assert catalog.post("/v1/table/lance_catalog$db$t/create", content=_rows(0, 3), headers=_ARROW).status_code == 200
-        unread = _uuid_of(catalog, "t")
-        _lapse_every_pending_entry()
+        for table in ("t", "u"):
+            assert catalog.post(f"/v1/table/lance_catalog$db${table}/create", content=_rows(0, 3), headers=_ARROW).status_code == 200
+        first, last = sorted(_uuid_of(catalog, table) for table in ("t", "u"))
+        _lapse_every_filing(catalog_database)
         catalog_tick(catalog_url, commit_reconcile.tick)
 
-        with _a_store_that_does_not_describe(monkeypatch, "t"):
-            walked = catalog_tick(catalog_url, commit_reconcile.walk)
+        # The walk files the tables in uuid order, each in a transaction of its own: while the test holds the last one's
+        # row, the first one's filing is already committed.
+        with (
+            _a_store_that_does_not_describe(monkeypatch, "t"),
+            _a_store_that_does_not_describe(monkeypatch, "u"),
+            psycopg.connect(catalog_database.url) as holder,
+            ThreadPoolExecutor(max_workers=1) as walking,
+        ):
+            holder.execute("SELECT 1 FROM rask.governed_objects WHERE object_uuid = %s FOR UPDATE", (last,))
+            walk = walking.submit(catalog_tick, catalog_url, commit_reconcile.walk)
+            until_waiting_on_a_lock(catalog_database, 1)
+            filed_while_held = _filed_for(catalog_database)
+            holder.commit()
+            walked = walk.result(timeout=60)
 
-        assert (walked.unreadable, _filed_for()) == (1, {unread})
+        assert (walked.unreadable, filed_while_held, _filed_for(catalog_database)) == (2, {first}, {first, last})
 
 
 def test_the_entries_of_a_table_no_row_holds_any_more_are_removed_unread(
@@ -621,22 +654,22 @@ def test_the_entries_of_a_table_no_row_holds_any_more_are_removed_unread(
         assert catalog.post("/v1/table/lance_catalog$db$t/create", content=_rows(0, 3), headers=_ARROW).status_code == 200
         # The table's row is gone, as it is once a dropped table is purged.
         seeding.end_trash(catalog_database.url, _uuid_of(catalog, "t"))
-        _lapse_every_pending_entry()
+        _lapse_every_filing(catalog_database)
 
         catalog_tick(catalog_url, commit_reconcile.tick)
 
-        assert _pending_entries() == []
+        assert _filings(catalog_database) == []
 
 
 def test_a_version_committed_past_every_door_is_counted_by_the_walk_and_never_read_by_the_tick(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dex_issuer: Any
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dex_issuer: Any, catalog_database: PostgresDatabase
 ) -> None:
     from catalog.api import commit_reconcile
 
     with _governed_estate(tmp_path, monkeypatch, dex_issuer) as (catalog, catalog_url, _bus):
         assert catalog.post("/v1/namespace/lance_catalog$db/create", json={}).status_code == 200
         assert catalog.post("/v1/table/lance_catalog$db$t/create", content=_rows(0, 3), headers=_ARROW).status_code == 200
-        _lapse_every_pending_entry()
+        _lapse_every_filing(catalog_database)
         catalog_tick(catalog_url, commit_reconcile.tick)
         location = catalog.post("/v1/table/lance_catalog$db$t/describe", json={"vend_credentials": False}).json()["location"]
         lance.dataset(location).insert(pa.table({"id": pa.array([9], pa.int64())}))
@@ -655,27 +688,44 @@ def test_a_version_committed_past_every_door_is_counted_by_the_walk_and_never_re
     ],
 )
 def test_a_doors_commit_files_its_table_for_the_next_tick(
-    door: str, request_of: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dex_issuer: Any
+    door: str, request_of: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dex_issuer: Any, catalog_database: PostgresDatabase
 ) -> None:
     from catalog.api import commit_reconcile
 
     with _governed_estate(tmp_path, monkeypatch, dex_issuer) as (catalog, catalog_url, _bus):
         assert catalog.post("/v1/namespace/lance_catalog$db/create", json={}).status_code == 200
         assert catalog.post("/v1/table/lance_catalog$db$t/create", content=_rows(0, 3), headers=_ARROW).status_code == 200
-        _lapse_every_pending_entry()
+        _lapse_every_filing(catalog_database)
         catalog_tick(catalog_url, commit_reconcile.tick)
         uuid_of_t = _uuid_of(catalog, "t")
 
         written = catalog.post(f"/v1/table/lance_catalog$db$t/{door}", **request_of)
 
-        assert (written.status_code, _filed_for()) == (200, {uuid_of_t})
+        assert (written.status_code, _filed_for(catalog_database)) == (200, {uuid_of_t})
 
 
-def _files_beside_the_entries(root: Path) -> set[str]:
-    """Every file under the catalog's root but the entries themselves, the namespace index a refused create's rollback
-    rewrites."""
-    apart = {"_commit_pending", "__manifest"}
-    return {str(path.relative_to(root)) for path in root.rglob("*") if path.is_file() and not apart & set(path.parts)}
+def _files_beside_the_index(root: Path) -> set[str]:
+    """Every file under the catalog's root but the namespace index a refused create's rollback rewrites."""
+    return {str(path.relative_to(root)) for path in root.rglob("*") if path.is_file() and "__manifest" not in path.parts}
+
+
+def _kept_for_commits(database: PostgresDatabase) -> list[tuple[str, ...]]:
+    """Every author and committed-file row the catalog's database holds, as text."""
+    with psycopg.connect(database.url) as connection:
+        authors = connection.execute("SELECT table_uuid::text, transaction_uuid::text, version::text FROM rask.commit_authors").fetchall()
+        files = connection.execute("SELECT table_uuid::text, transaction_uuid::text, path FROM rask.committed_files").fetchall()
+    return sorted([("author", *row) for row in authors] + [("file", *row) for row in files])
+
+
+@contextmanager
+def _a_database_that_refuses_a_filing(database: PostgresDatabase) -> Generator[None]:
+    """While the block runs, the catalog's role may not file a commit, as an operator's revoked grant leaves it."""
+    with psycopg.connect(database.url, autocommit=True) as superuser:
+        superuser.execute("REVOKE INSERT ON rask.commit_pending FROM rask_catalog")
+        try:
+            yield
+        finally:
+            superuser.execute("GRANT INSERT ON rask.commit_pending TO rask_catalog")
 
 
 @pytest.mark.parametrize(
@@ -687,36 +737,32 @@ def _files_beside_the_entries(root: Path) -> set[str]:
     ],
 )
 def test_a_door_that_cannot_file_its_commit_makes_none_and_leaves_nothing(
-    table: str, door: str, request_of: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dex_issuer: Any
+    table: str, door: str, request_of: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dex_issuer: Any, catalog_database: PostgresDatabase
 ) -> None:
     from catalog.api import commit_reconcile
     from catalog.core.config import get_settings
-    from lakehouse.records import commit_records
 
     with _governed_estate(tmp_path, monkeypatch, dex_issuer) as (catalog, catalog_url, _bus):
         assert catalog.post("/v1/namespace/lance_catalog$db/create", json={}).status_code == 200
         assert catalog.post("/v1/table/lance_catalog$db$t/create", content=_rows(0, 3), headers=_ARROW).status_code == 200
-        _lapse_every_pending_entry()
+        _lapse_every_filing(catalog_database)
         catalog_tick(catalog_url, commit_reconcile.tick)
         root = Path(get_settings().registry_root.removeprefix("file://"))
-        # A store that refuses the entry: a file where the entries' directory goes.
-        pending = root / commit_records.PENDING_PREFIX
-        for leftover in sorted(pending.rglob("*"), reverse=True):
-            leftover.rmdir()
-        pending.rmdir()
-        pending.write_text("")
-        before = _files_beside_the_entries(root)
+        before = (_files_beside_the_index(root), _kept_for_commits(catalog_database))
 
-        answered = catalog.post(f"/v1/table/lance_catalog$db${table}/{door}", **request_of)
+        with _a_database_that_refuses_a_filing(catalog_database):
+            answered = catalog.post(f"/v1/table/lance_catalog$db${table}/{door}", **request_of)
 
-        assert (answered.status_code, _files_beside_the_entries(root) - before) == (503, set()), answered.text
+        assert (answered.status_code, _files_beside_the_index(root), _kept_for_commits(catalog_database)) == (500, *before), answered.text
 
 
-def test_a_catalog_that_runs_no_reconciler_files_no_commit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dex_issuer: Any) -> None:
+def test_a_catalog_that_runs_no_reconciler_files_no_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dex_issuer: Any, catalog_database: PostgresDatabase
+) -> None:
     with _governed_estate(tmp_path, monkeypatch, dex_issuer, reconcile_period="0") as (catalog, _, _bus):
         assert catalog.post("/v1/namespace/lance_catalog$db/create", json={}).status_code == 200
         assert catalog.post("/v1/table/lance_catalog$db$t/create", content=_rows(0, 3), headers=_ARROW).status_code == 200
 
         deleted = catalog.post("/v1/table/lance_catalog$db$t/delete", json={"predicate": "id = 0"})
 
-        assert (deleted.status_code, _pending_entries()) == (200, [])
+        assert (deleted.status_code, _filings(catalog_database)) == (200, [])

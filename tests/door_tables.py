@@ -32,7 +32,7 @@ def door_table(ns: LanceNamespace, store: ControlRoot, segments: list[str], *, d
         claims,
         resolve(ns, database, segments),
         judge=record_judge(database),
-        file_commit=commit_filer(store),
+        file_commit=commit_filer(database),
         database=database,
     )
 

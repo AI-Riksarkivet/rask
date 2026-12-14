@@ -22,7 +22,7 @@ from typing import Final, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from lakehouse.records.commit_records import is_canonical_uuid
+from lakehouse.naming import is_canonical_uuid
 
 
 TASKS_STREAM: Final = "MAINTENANCE_TASKS"
