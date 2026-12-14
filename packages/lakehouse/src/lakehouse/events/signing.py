@@ -75,11 +75,11 @@ if TYPE_CHECKING:
 #: The facet's key. IN the event rather than beside it, so a transport change never moves the signature.
 SIGNATURE_FACET = "rask_signature"
 
-#: The schema the facet's `_schemaURL` names: `spec/facets/rask/RaskSignatureRunFacet.json` under the tag `facets-2.0.0`,
-#: where `canon` is 2. The URL is inside the signed bytes, so it cannot be corrected after an event carries it: the tag
-#: must exist before the first event signed under canon 2 is emitted. An event signed under canon 1 names the schema at
-#: `facets-1.0.0`, where `canon` is 1, and `rask_lance` and `rask_author` keep naming theirs there.
-SIGNATURE_FACET_SCHEMA_URL = "https://raw.githubusercontent.com/AI-Riksarkivet/rask/facets-2.0.0/spec/facets/rask/RaskSignatureRunFacet.json"
+#: The schema the facet's `_schemaURL` names: `spec/facets/rask/RaskSignatureRunFacet.json` at version 2.0.0, where
+#: `canon` is 2, named as `lakehouse.events.lineage_events.RASK_FACET_SCHEMAS` names the others. The name is inside the
+#: signed bytes, so it cannot be corrected after an event carries it; a verifier reads `canon` and `kid`, never this
+#: name, so an event that names its schema otherwise still verifies.
+SIGNATURE_FACET_SCHEMA_URL = "urn:rask:facets:2.0.0:RaskSignatureRunFacet.json"
 
 _SIGNATURE_ALG = "Ed25519"
 

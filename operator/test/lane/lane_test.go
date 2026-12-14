@@ -36,9 +36,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/yaml"
 
-	raskv1alpha1 "github.com/AI-Riksarkivet/rask/operator/api/v1alpha1"
-	"github.com/AI-Riksarkivet/rask/operator/internal/app"
-	"github.com/AI-Riksarkivet/rask/operator/internal/controller"
+	raskv1alpha1 "rask.dev/operator/api/v1alpha1"
+	"rask.dev/operator/internal/app"
+	"rask.dev/operator/internal/controller"
 )
 
 // elsewhere is a namespace the operator does not watch.

@@ -1,4 +1,4 @@
-module github.com/ai-riksarkivet/rask/deploy/fixtures/nats/callout
+module rask.dev/callout
 
 go 1.27.1
 

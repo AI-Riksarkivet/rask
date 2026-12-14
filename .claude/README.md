@@ -1,6 +1,6 @@
 # Claude Code Setup
 
-**Shared** language/toolchain skills come from the **[`ra-skills`](https://github.com/AI-Riksarkivet/ra-skills)** marketplace — not vendored here, so there's one canonical copy and no cross-repo drift.
+**Shared** language/toolchain skills come from the **`ra-skills`** marketplace — not vendored here, so there's one canonical copy and no cross-repo drift.
 
 rask's **own project skills** live in `.claude/skills/` — they describe rask's internals and evolve with the code, so they stay in this repo (the same way ra-hcp keeps its `hcp-*` skills local):
 
@@ -20,7 +20,7 @@ rask's **own project skills** live in `.claude/skills/` — they describe rask's
 
 **Keeping them true:** every claim in these skills is meant to be traceable to a file. When code moves and a skill contradicts it, fix the skill in the same commit. A claim that is checkable should become a gate (an import-linter contract, a ruff or oxlint rule, a lint script such as `scripts/lakehouse_names_no_client.py`, a behaviour test) rather than prose.
 
-The full RA Claude surface lives in [ra-skills' README](https://github.com/AI-Riksarkivet/ra-skills#what-we-use--the-full-ra-claude-surface).
+The full RA Claude surface lives in ra-skills' README (§ What we use: the full RA Claude surface).
 
 ## Setup
 

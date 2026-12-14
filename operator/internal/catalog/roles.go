@@ -7,7 +7,7 @@ import (
 
 	openapi_types "github.com/oapi-codegen/runtime/types"
 
-	"github.com/AI-Riksarkivet/rask/operator/internal/catalog/doors"
+	"rask.dev/operator/internal/catalog/doors"
 )
 
 // Role is a project's role as git declares it.

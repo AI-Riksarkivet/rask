@@ -1,12 +1,12 @@
 ---
 name: rask-styling
-description: How the rask console uses its design system, `@ui-kit/core` (the `AI-Riksarkivet/ui` repository, pinned to a commit) — the stylesheet `app.css` imports, the tokens and themes, the appearance (the Vite plugin, the boot script, the store, the theme toggle), the legacy `--ink/--line` bridge, subpath imports, the console's own shell, and vendor stylesheets themed through `layer(base)`. Use when the console renders unstyled, when picking a colour or writing `class=`, when a component is missing or needs changing (it is changed in the ui repository, then the pin moves), when the theme or mode misbehaves or flashes, when a vendor sheet out-specifies Tailwind utilities or a dock needs theming (the workbench's horizon-layout `--hl-*`, Svelte Flow), or when touching `app.css` / `app.html` / `appearance-options.ts` / `vite.config.ts`'s plugins.
+description: How the rask console uses its design system, `@ui-kit/core` (the `ui` repository, pinned to a commit) — the stylesheet `app.css` imports, the tokens and themes, the appearance (the Vite plugin, the boot script, the store, the theme toggle), the legacy `--ink/--line` bridge, subpath imports, the console's own shell, and vendor stylesheets themed through `layer(base)`. Use when the console renders unstyled, when picking a colour or writing `class=`, when a component is missing or needs changing (it is changed in the ui repository, then the pin moves), when the theme or mode misbehaves or flashes, when a vendor sheet out-specifies Tailwind utilities or a dock needs theming (the workbench's horizon-layout `--hl-*`, Svelte Flow), or when touching `app.css` / `app.html` / `appearance-options.ts` / `vite.config.ts`'s plugins.
 ---
 
 # rask styling (`@ui-kit/core`)
 
 The console's components, tokens and themes come from **`@ui-kit/core`**, the design system of the
-`AI-Riksarkivet/ui` repository (ADR 0223). The console supplies routes, data and its own shell; **the design system
+`ui` repository (ADR 0223). The console supplies routes, data and its own shell; **the design system
 supplies the pixels**. A styled `div` in the console is a component the library is missing.
 
 The library's own documents are the specification, read at the pinned commit: `DESIGN.md` (principles, geometry,
@@ -17,7 +17,7 @@ checkout they are under `frontend/console/node_modules/@ui-kit/core/`. Generic C
 ## The dependency
 
 `frontend/console/package.json` pins the library to a full commit sha, never a branch:
-`"@ui-kit/core": "github:AI-Riksarkivet/ui#<sha>"`, and `frontend/bun.lock` records it. Its exports name its
+`"@ui-kit/core": "github:<owner>/ui#<sha>"`, and `frontend/bun.lock` records it. Its exports name its
 `src/`, so the console compiles it from source with its own Vite and svelte-check; there is no build step.
 
 The console owns **one copy of each peer** (`svelte`, `bits-ui`, `tailwindcss`, `vite`, optionally `gsap`): two copies

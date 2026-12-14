@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://raw.githubusercontent.com/AI-Riksarkivet/rask/facets-2.0.0/spec/facets/rask/RaskSignatureRunFacet.json",
+  "$id": "urn:rask:facets:2.0.0:RaskSignatureRunFacet.json",
   "title": "RaskSignatureRunFacet",
   "description": "An Ed25519 signature over an OpenLineage event, made by the identity that produced it. It rides the run facets of a RunEvent and the dataset facets of a DatasetEvent. The signed bytes are the RFC 8785 (JSON Canonicalization Scheme) serialization of the whole event with exactly one member removed, <facets>.rask_signature.signature; an integer beyond 2^53-1, a non-finite number and a lone surrogate have no such serialization and are never signed. The signer is the event's author, or declares onBehalfOf equal to that author and is a delegator the verifier names.",
   "$defs": {

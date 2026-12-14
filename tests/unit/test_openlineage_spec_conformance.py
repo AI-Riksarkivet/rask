@@ -83,7 +83,7 @@ def _engine_version(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 # Three `_schemaURL` constants have no official class to compare against and are not listed below: rask's own lance,
-# author and signature facets, published under `spec/facets/rask/` at a tag of their own. Their bodies are judged
+# author and signature facets, published under `spec/facets/rask/` at a version of their own. Their bodies are judged
 # against those schemas by `rask_facet_errors` in every builder's test here, and the signature facet by the signing
 # seam's own tests.
 @pytest.mark.parametrize(
@@ -130,7 +130,7 @@ def test_catalog_write_event_conforms_and_names_the_table_by_the_catalog_and_its
         run=RunContext(run_id="0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a07", job_namespace="pipelines", job="ingest"),
     )
     _assert_conforms(event)
-    assert _signed_bytes_digest(event) == "e09f39076ca66f36446172e90f80c871398896e496353cc95ca8765036a24413"
+    assert _signed_bytes_digest(event) == "3e1c55ace7742559abbce658ef3b8db47c4a80f07697cfc59462f1cd57706005"
     # One dataset in a graph backend for the catalog's event and an engine's naming the table's location: the
     # symlink is the identifier OpenLineage's clients name an S3 location by (`s3://<bucket>`, the key).
     output = event["outputs"][0]
@@ -160,7 +160,7 @@ def test_catalog_versionless_write_event_conforms(operation: str) -> None:
         job_namespace="lance-catalog",
     )
     _assert_conforms(event)
-    assert _signed_bytes_digest(event) == "e44a7ad3594c00eca52cfa0e0fe030288b31364a9ef7f814c815a10c381220c3"
+    assert _signed_bytes_digest(event) == "afa609bc583b3c8ddc0a8e1cb32f8412690a78aef542dfc3d2bd7be4584306ff"
 
 
 def test_maintenance_events_conform_and_name_the_table_as_the_catalog_does() -> None:
@@ -173,7 +173,7 @@ def test_maintenance_events_conform_and_name_the_table_as_the_catalog_does() -> 
         event_time=_EVENT_TIME,
     )
     _assert_conforms(ok)
-    assert _signed_bytes_digest(ok) == "32c6cffd3618727e539ed4a8cdbf1f280afd775bc066613854e27753e655625a"
+    assert _signed_bytes_digest(ok) == "bf7ccde2b735dba956ada8335557e29d831481bebd06cb869a80bac2d22e3170"
     output = ok["outputs"][0]
     assert (output["namespace"], output["facets"]["symlinks"]["identifiers"]) == (
         _DATASETS,
@@ -188,4 +188,4 @@ def test_maintenance_events_conform_and_name_the_table_as_the_catalog_does() -> 
         error="commit conflict, retry limit exceeded",
     )
     _assert_conforms(failed)
-    assert _signed_bytes_digest(failed) == "4f8483ad46b906b96b2de6f589ed51af2b36db5aee5302e57f970afe4ddd7c9a"
+    assert _signed_bytes_digest(failed) == "3d54c893c83fc7c8e0f3c45319c7aa1797d570d75da4a6ea23ce0117bd80f3b8"

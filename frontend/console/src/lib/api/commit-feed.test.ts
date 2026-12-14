@@ -11,8 +11,7 @@ import { describe, expect, it } from 'vitest';
 
 import { commitPulse, readCommit, type CommitEntry } from './commit-feed';
 
-const PRODUCER =
-	'https://github.com/AI-Riksarkivet/rask/tree/main/services/catalog/src/catalog/core/lineage_emit.py';
+const PRODUCER = 'urn:rask:catalog';
 const NAMESPACE = 'lance-namespace://lakehouse.example/api/catalog';
 
 const WRITE: CommitEntry = {

@@ -451,14 +451,15 @@ and every one reaches a pod from the secret store. See
 
 A client repository pins the lakehouse by one version, `X.Y.Z`, the tag `lakehouse-vX.Y.Z` without its prefix
 ([[XC-187]]). Pushing the tag is the only way a release is made, and it publishes to public GHCR with the job's own
-token:
+token, under `ghcr.io/<owner>`, the repository's owner as the workflow reads it (`<registry>` below), signed as that
+repository's release workflow (`<owner>/<name>`):
 
 | What | A client pins it as |
 | --- | --- |
-| The catalog image, amd64 and arm64 in one index | `ghcr.io/ai-riksarkivet/lance-rest-catalog@sha256:…` (the chart already names it) |
-| The console image, amd64 and arm64 in one index | `ghcr.io/ai-riksarkivet/web-console@sha256:…` (the chart already names it) |
-| The product chart, pinned to both indexes' digests | `oci://ghcr.io/ai-riksarkivet/charts/rask`, `--version X.Y.Z` |
-| A lakehouse for its e2e | `dagger install github.com/AI-Riksarkivet/rask@lakehouse-vX.Y.Z`, then `dag.Rask().Lakehouse("X.Y.Z", …)` |
+| The catalog image, amd64 and arm64 in one index | `<registry>/lance-rest-catalog@sha256:…` (the chart already names it) |
+| The console image, amd64 and arm64 in one index | `<registry>/web-console@sha256:…` (the chart already names it) |
+| The product chart, pinned to both indexes' digests | `oci://<registry>/charts/rask`, `--version X.Y.Z` |
+| A lakehouse for its e2e | `dagger install github.com/<owner>/<name>@lakehouse-vX.Y.Z`, then `dag.Rask().Lakehouse("X.Y.Z", "oci://<registry>/charts/rask", "<owner>/<name>", …)` |
 
 A new GHCR package is private until its visibility is set, and a job token cannot set it. So on the first release, the
 org's package settings make each of the three packages public once: `lance-rest-catalog`, `web-console` and `charts/rask`.
@@ -476,7 +477,7 @@ index, every manifest in it and the chart keylessly, as the release workflow at 
 Sigstore certificate for the workflow's OIDC token, recorded in the public transparency log, so no signing key exists),
 attests each platform manifest's CycloneDX SBOM the same way, and verifies each signature and attestation as it is
 made. A client checks one with `cosign verify --certificate-identity
-https://github.com/AI-Riksarkivet/rask/.github/workflows/release.yml@refs/tags/lakehouse-vX.Y.Z
+https://github.com/<owner>/<name>/.github/workflows/release.yml@refs/tags/lakehouse-vX.Y.Z
 --certificate-oidc-issuer https://token.actions.githubusercontent.com <image or chart>@<digest>`, and an SBOM with
 `cosign verify-attestation --type cyclonedx` and the same two flags against a platform manifest. `dagger call
 release-dry-run --version <semver>` runs the same path end to end into a registry that lives only in its session,

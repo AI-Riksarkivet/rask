@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/AI-Riksarkivet/rask/operator/internal/catalog/doors"
-	"github.com/AI-Riksarkivet/rask/operator/internal/identity"
+	"rask.dev/operator/internal/catalog/doors"
+	"rask.dev/operator/internal/identity"
 )
 
 // ProblemError is a refusal the catalog answered, as its problem body (RFC 9457) names it.

@@ -27,10 +27,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
-	raskv1alpha1 "github.com/AI-Riksarkivet/rask/operator/api/v1alpha1"
-	"github.com/AI-Riksarkivet/rask/operator/internal/catalog"
-	"github.com/AI-Riksarkivet/rask/operator/internal/controller"
-	"github.com/AI-Riksarkivet/rask/operator/internal/telemetry"
+	raskv1alpha1 "rask.dev/operator/api/v1alpha1"
+	"rask.dev/operator/internal/catalog"
+	"rask.dev/operator/internal/controller"
+	"rask.dev/operator/internal/telemetry"
 )
 
 // The leader-election lease in the operator's own namespace, and the events the election records.

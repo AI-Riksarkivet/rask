@@ -49,10 +49,12 @@ const (
 	identityTokenPath = "/run/sigstore/token"
 )
 
-// releaseIdentity is the identity a release's signatures carry: the release workflow, run at the release's tag. A
-// signature from anything else, another workflow or another tag included, does not verify as the release.
-func releaseIdentity(version string) string {
-	return "https://github.com/AI-Riksarkivet/rask/.github/workflows/release.yml@refs/tags/lakehouse-v" + version
+// releaseIdentity is the identity a release's signatures carry: the release workflow of `repository` (`<owner>/<name>`
+// on GitHub, the workflow's own `GITHUB_REPOSITORY`), run at the release's tag. A signature from anything else, another
+// repository, another workflow or another tag included, does not verify as the release. The repository is an input, not
+// a constant, so the code names no owner: whoever cuts or verifies a release names the repository it trusts.
+func releaseIdentity(repository, version string) string {
+	return "https://github.com/" + repository + "/.github/workflows/release.yml@refs/tags/lakehouse-v" + version
 }
 
 // releasePlatforms are the architectures a release's image index holds: a client's CI on amd64 and a developer's
@@ -66,6 +68,9 @@ var (
 	pushedDigest   = regexp.MustCompile(`(?m)^Digest: (sha256:[0-9a-f]{64})$`)
 	imageDigest    = regexp.MustCompile(`sha256:[0-9a-f]{64}`)
 	onlyDigest     = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	// githubRepository is a GitHub repository's `<owner>/<name>`, the only shape releaseIdentity is built from: a value
+	// holding another `/`, a space or an `@` would name another identity than the one a reader expects.
+	githubRepository = regexp.MustCompile(`^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$`)
 )
 
 // releaseBuild is what every image of one release is built with: the source, the labels each image is stamped with (when
@@ -101,8 +106,7 @@ func (m *Rask) PublishImage(
 	// The commit the release is cut from, stamped into the image's labels.
 	// +optional
 	vcsRef string,
-	// +optional
-	// +default="ghcr.io/ai-riksarkivet"
+	// The registry path a release publishes under, `<host>/<owner>` (the CI job's `ghcr.io/<repository owner>`).
 	registry string,
 ) (string, error) {
 	if err := requireReleaseVersion(version); err != nil {
@@ -174,12 +178,16 @@ func (m *Rask) Publish(
 	// The references PublishImage printed on each release runner, `<registry>/<image>@sha256:<hex>` separated by white
 	// space: each index is built from exactly these, the images that passed the scan gate.
 	pushed *dagger.File,
-	// +optional
-	// +default="ghcr.io/ai-riksarkivet"
+	// The registry path a release publishes under, `<host>/<owner>`, as PublishImage was given it.
 	registry string,
+	// The repository whose release workflow signs, `<owner>/<name>` (the CI job's `GITHUB_REPOSITORY`).
+	repository string,
 ) (string, error) {
 	if err := requireReleaseVersion(version); err != nil {
 		return "", err
+	}
+	if !githubRepository.MatchString(repository) {
+		return "", fmt.Errorf("repository %q is not <owner>/<name>", repository)
 	}
 	host := registryHost(registry)
 	credential, err := registryCredential(ctx, host, username, password)
@@ -189,7 +197,7 @@ func (m *Rask) Publish(
 	signer := releaseSigner{
 		cosign: cosign(credential).WithMountedSecret(identityTokenPath, identityToken, dagger.ContainerWithMountedSecretOpts{Owner: secretOwner}),
 		sign:   []string{"--identity-token", identityTokenPath},
-		verify: []string{"--certificate-identity", releaseIdentity(version), "--certificate-oidc-issuer", releaseIssuer},
+		verify: []string{"--certificate-identity", releaseIdentity(repository, version), "--certificate-oidc-issuer", releaseIssuer},
 		crane:  crane(credential),
 	}
 	handed, err := pushed.Contents(ctx)
@@ -210,7 +218,7 @@ func (m *Rask) Publish(
 	if err != nil {
 		return "", err
 	}
-	return published.report() + fmt.Sprintf("signed as %s (issuer %s)\n", releaseIdentity(version), releaseIssuer), nil
+	return published.report() + fmt.Sprintf("signed as %s (issuer %s)\n", releaseIdentity(repository, version), releaseIssuer), nil
 }
 
 // scannedReference is `published`, the reference a push answered (`<registry>/<image>:<tag>@sha256:<hex>`), by its
@@ -969,13 +977,13 @@ func archOf(platform dagger.Platform) string {
 	return parts[len(parts)-1]
 }
 
-// registryHost is the host a registry path logs in to: `ghcr.io/ai-riksarkivet` logs in to `ghcr.io`.
+// registryHost is the host a registry path logs in to: `ghcr.io/<owner>` logs in to `ghcr.io`.
 func registryHost(registry string) string {
 	return strings.SplitN(registry, "/", 2)[0]
 }
 
 // Lakehouse stands a published lakehouse release up for another repository's e2e: an empty k3s, the development
-// prerequisites and stand-ins from this module's deploy/fixtures, and the chart `oci://ghcr.io/ai-riksarkivet/charts/rask`
+// prerequisites and stand-ins from this module's deploy/fixtures, and the release's chart (`chart`, `oci://<registry>/charts/rask`)
 // at `version`, until every workload is Ready (scripts/install_from_empty.sh). The release's catalog image is verified as
 // signed by the release workflow at that version's tag (releaseIdentity, [[XC-202]]), then copied by the digest its chart
 // pins into a registry inside the session, which the cluster mirrors, so the cluster runs the published bytes as the
@@ -1004,9 +1012,11 @@ func (m *Rask) Lakehouse(
 	src *dagger.Directory,
 	// The release's version, semver without the tag's `lakehouse-v` prefix.
 	version string,
-	// +optional
-	// +default="oci://ghcr.io/ai-riksarkivet/charts/rask"
+	// The release's chart, `oci://<registry>/charts/rask`, under the registry the release was published to.
 	chart string,
+	// The repository whose release workflow signed the release, `<owner>/<name>`: the identity its catalog image is
+	// verified against.
+	repository string,
 	// The chart values the client's own release sets; a key the stack sets with --set stays the stack's.
 	// +optional
 	values *dagger.File,
@@ -1029,19 +1039,22 @@ func (m *Rask) Lakehouse(
 	if dexClient == "" && len(dexRedirectUris) > 0 {
 		return nil, fmt.Errorf("dexRedirectUris names a sign-in client's redirects, and no dexClient is given")
 	}
+	if !githubRepository.MatchString(repository) {
+		return nil, fmt.Errorf("repository %q is not <owner>/<name>", repository)
+	}
 	if dexClient != "" && !dexClientID.MatchString(dexClient) {
 		return nil, fmt.Errorf("dexClient %q is not a client id (%s)", dexClient, dexClientID)
 	}
-	repository, found := strings.CutPrefix(chart, "oci://")
+	chartRef, found := strings.CutPrefix(chart, "oci://")
 	if !found {
 		return nil, fmt.Errorf("chart %q is not an oci:// reference", chart)
 	}
 	run := time.Now().UTC().Format(time.RFC3339Nano)
 	// The chart is installed only if the release workflow signed it at this version's tag, and as the archive whose digest
 	// that signature covers, so a tag moved after the release installs nothing else.
-	release := releaseSigner{cosign: cosign(nil), verify: []string{"--certificate-identity", releaseIdentity(version), "--certificate-oidc-issuer", releaseIssuer}}
+	release := releaseSigner{cosign: cosign(nil), verify: []string{"--certificate-identity", releaseIdentity(repository, version), "--certificate-oidc-issuer", releaseIssuer}}
 	fetcher := withCrane(withRenderableChart(m.tools(src)))
-	archive, err := release.verifiedChart(ctx, fetcher, repository, version)
+	archive, err := release.verifiedChart(ctx, fetcher, chartRef, version)
 	if err != nil {
 		return nil, err
 	}
@@ -1056,8 +1069,8 @@ func (m *Rask) Lakehouse(
 	image := strings.TrimSpace(pinned)
 	// The image runs only if the release workflow signed it at this version's tag: a chart naming another image, or an
 	// image another identity pushed, stands nothing up.
-	if err := verify(ctx, cosign(nil), image, "--certificate-identity", releaseIdentity(version), "--certificate-oidc-issuer", releaseIssuer); err != nil {
-		return nil, fmt.Errorf("release %s's catalog image carries no signature from %s: %w", version, releaseIdentity(version), err)
+	if err := verify(ctx, cosign(nil), image, "--certificate-identity", releaseIdentity(repository, version), "--certificate-oidc-issuer", releaseIssuer); err != nil {
+		return nil, fmt.Errorf("release %s's catalog image carries no signature from %s: %w", version, releaseIdentity(repository, version), err)
 	}
 
 	registry, err := sessionRegistry(ctx, run)

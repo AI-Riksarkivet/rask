@@ -1,11 +1,8 @@
 [project]
 site_name = "rask"
-site_url = "https://ai-riksarkivet.github.io/rask/"
 site_description = "An agnostic multimodal lakehouse: Lance tables governed by a catalog, with lineage and authorization over any modality (Python + Svelte, managed with uv and Bun)."
 site_author = "rask maintainers"
 copyright = "Copyright &copy; 2026 rask maintainers"
-repo_url = "https://github.com/AI-Riksarkivet/rask"
-repo_name = "AI-Riksarkivet/rask"
 
 nav = [
   { "rask" = [

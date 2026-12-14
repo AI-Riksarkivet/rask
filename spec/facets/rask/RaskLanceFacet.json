@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://raw.githubusercontent.com/AI-Riksarkivet/rask/facets-1.0.0/spec/facets/rask/RaskLanceFacet.json",
+  "$id": "urn:rask:facets:1.0.0:RaskLanceFacet.json",
   "title": "RaskLanceFacet",
   "description": "What a rask lakehouse event says about a Lance table and the write that touched it. On a RunEvent it rides the run (the operation and the ref and version it committed) and each input and output dataset (the uuids the catalog minted for the table and its namespace, and an input's ref); on a DatasetEvent it rides the dataset and carries both. Every member is optional, since each producer and each position carries only what it knows.",
   "$defs": {

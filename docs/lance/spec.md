@@ -14,7 +14,7 @@ the commit it is pinned at, and the deliberate deviations that ride on it are in
 
 !!! info "Vendored snapshot"
     Embedded verbatim from
-    [`lance_docs/ns_catalog/spec.yaml`](https://github.com/AI-Riksarkivet/rask/blob/main/lance_docs/ns_catalog/spec.yaml).
+    `lance_docs/ns_catalog/spec.yaml`.
 
 ```yaml
 --8<-- "lance_docs/ns_catalog/spec.yaml"

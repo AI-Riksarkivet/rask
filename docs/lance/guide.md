@@ -4,7 +4,7 @@ description: The upstream Lance user guide, vendored.
 ---
 
 !!! info "Vendored upstream pages"
-    Every page under [`lance_docs/lance/guide`](https://github.com/AI-Riksarkivet/rask/tree/main/lance_docs/lance/guide), embedded verbatim in tree order
+    Every page under `lance_docs/lance/guide`, embedded verbatim in tree order
     (upstream: `lance-format/lance` `docs/src/guide/`; the commit is in [Provenance](provenance.md)). Internal links and images may point at
     upstream paths outside this site.
 

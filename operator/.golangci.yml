@@ -147,7 +147,7 @@ formatters:
       extra-rules: true
     goimports:
       local-prefixes:
-        - github.com/AI-Riksarkivet/rask/operator
+        - rask.dev/operator
   exclusions:
     generated: lax
     paths:

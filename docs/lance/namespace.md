@@ -8,7 +8,7 @@ description: The upstream Lance Catalog and Namespace docs, vendored; spec.yaml 
     spec for a route.
 
 !!! info "Vendored upstream pages"
-    Every page under [`lance_docs/ns_catalog`](https://github.com/AI-Riksarkivet/rask/tree/main/lance_docs/ns_catalog), embedded verbatim in tree order
+    Every page under `lance_docs/ns_catalog`, embedded verbatim in tree order
     (upstream: `lance-format/lance-namespace` `docs/src/`; the commit is in [Provenance](provenance.md)). Internal links and images may point at
     upstream paths outside this site.
 

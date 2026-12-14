@@ -13,7 +13,6 @@ type: application
 # values landed here, so this is a real minor bump, not a no-op.
 version: 0.3.0
 appVersion: "0.3.0"
-home: https://github.com/AI-Riksarkivet/rask
 maintainers:
   - name: rask maintainers
   - name: Gabriel Borg

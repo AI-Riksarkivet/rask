@@ -8,7 +8,7 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/AI-Riksarkivet/rask/operator/internal/catalog/doors"
+	"rask.dev/operator/internal/catalog/doors"
 )
 
 // The kinds of object a grant is made on at the catalog's access doors.

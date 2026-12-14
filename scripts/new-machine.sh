@@ -291,7 +291,11 @@ stage "Clone the repository"
 REPO_DIR="${REPO_DIR:-$HOME/Desktop/rask}"
 ask REPO_DIR "Where should rask live? [$REPO_DIR]"
 REPO_DIR="${REPO_DIR:-$HOME/Desktop/rask}"
-if [[ -d "$REPO_DIR/.git" ]]; then step "already cloned at $REPO_DIR"; else gh repo clone AI-Riksarkivet/rask "$REPO_DIR"; fi
+if [[ -d "$REPO_DIR/.git" ]]; then step "already cloned at $REPO_DIR"; else
+  ask RASK_REPOSITORY "Which GitHub repository holds rask (<owner>/<name>)?"
+  [[ -n "${RASK_REPOSITORY:-}" ]] || { warn "no repository named; set RASK_REPOSITORY and run again"; exit 1; }
+  gh repo clone "$RASK_REPOSITORY" "$REPO_DIR"
+fi
 cd "$REPO_DIR"
 
 stage "Restore the handover kit"

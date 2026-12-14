@@ -4,7 +4,7 @@ name: Lakehouse release
 # catalog and console images (amd64 + arm64, one index each) and the product chart pinned to both indexes' digests to
 # public GHCR, each image held to the scan gate before it is pushed, every index and the chart signed as this workflow,
 # and each platform's manifest attested its CycloneDX SBOM the same way ([[XC-202]]); the tag itself is the pin for the Dagger module another repository calls to stand the lakehouse
-# up (`dagger call lakehouse --version X.Y.Z`), which verifies those signatures. Each index is built from the image
+# up (`dagger call lakehouse --version X.Y.Z --chart oci://<registry>/charts/rask --repository <owner>/<name>`), which verifies those signatures. Each index is built from the image
 # references by digest its image jobs returned ([[XC-215]]), never from a tag, so what is signed is what passed the scan
 # gate. Nothing else publishes.
 on:
@@ -43,7 +43,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/pushed"
-          dagger call publish-image --version "${GITHUB_REF_NAME#lakehouse-v}" --vcs-ref "$GITHUB_SHA" --username "$ACTOR" --password env:GITHUB_TOKEN > "$RUNNER_TEMP/pushed/$RUNNER_ARCH.txt"
+          dagger call publish-image --version "${GITHUB_REF_NAME#lakehouse-v}" --vcs-ref "$GITHUB_SHA" --username "$ACTOR" --password env:GITHUB_TOKEN --registry "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}" > "$RUNNER_TEMP/pushed/$RUNNER_ARCH.txt"
           cat "$RUNNER_TEMP/pushed/$RUNNER_ARCH.txt"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -85,5 +85,5 @@ jobs:
           read -r masked < "$token"
           echo "::add-mask::$masked"
           cat "$RUNNER_TEMP"/pushed/*.txt > "$RUNNER_TEMP/scanned.txt"
-          dagger call publish --version "$version" --username "$ACTOR" --password env:GITHUB_TOKEN --identity-token "file:$token" --pushed "$RUNNER_TEMP/scanned.txt" | tee "$RUNNER_TEMP/published.txt"
+          dagger call publish --version "$version" --username "$ACTOR" --password env:GITHUB_TOKEN --identity-token "file:$token" --pushed "$RUNNER_TEMP/scanned.txt" --registry "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}" --repository "$GITHUB_REPOSITORY" | tee "$RUNNER_TEMP/published.txt"
           { echo "## lakehouse-v$version"; echo '```'; cat "$RUNNER_TEMP/published.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

@@ -120,7 +120,7 @@ cache, `~/.bun/install/cache/apache-arrow@<version>@@@1/builder/valid.{js,mjs}`)
 
 The console owns the one copy of `bits-ui` the design system's components use (`@ui-kit/core` names it as a peer),
 pinned at 2.18.1, the version that library is tested on. `patches/bits-ui@2.18.1.patch` is the
-library's own (copied from `AI-Riksarkivet/ui`'s `patches/` at the pinned commit): a closing dialog or menu is inert
+library's own (copied from `ui`'s `patches/` at the pinned commit): a closing dialog or menu is inert
 before its cleanup deregisters its dismissable and escape layers, and the patch has those layers read a plain snapshot
 instead of the closing layer's reactive prop, so Escape raises no Svelte `derived_inert` warning; and the date-range
 field copies an outside `value` with an end and no start into its inputs, which the library's `DateRangePicker` needs. On a

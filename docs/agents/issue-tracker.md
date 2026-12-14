@@ -1,6 +1,6 @@
 # Issue tracker: GitHub
 
-Issues and specs for this repo live as GitHub issues on `AI-Riksarkivet/rask`. Use the `gh` CLI for all operations.
+Issues and specs for this repo live as GitHub issues of this repository. Use the `gh` CLI for all operations, from a checkout, where it reads the repository from the git remote.
 
 ## rask rules (these override the generic conventions below)
 

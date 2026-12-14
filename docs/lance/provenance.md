@@ -7,6 +7,6 @@ description: Where each vendored Lance document came from, the commit it is pinn
 
 !!! info "Vendored file"
     Embedded verbatim from
-    [`lance_docs/PROVENANCE.md`](https://github.com/AI-Riksarkivet/rask/blob/main/lance_docs/PROVENANCE.md).
+    `lance_docs/PROVENANCE.md`.
 
 --8<-- "lance_docs/PROVENANCE.md"

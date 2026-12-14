@@ -14,8 +14,8 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	raskv1alpha1 "github.com/AI-Riksarkivet/rask/operator/api/v1alpha1"
-	"github.com/AI-Riksarkivet/rask/operator/internal/controller"
+	raskv1alpha1 "rask.dev/operator/api/v1alpha1"
+	"rask.dev/operator/internal/controller"
 )
 
 // warehouse is the catalog's read of a warehouse, as the lane's estate admin reads it.

@@ -118,7 +118,8 @@ LIFECYCLE_MARKERS = frozenset({DROP_TABLE, DEREGISTER_TABLE, DECLARE_TABLE, REGI
 
 #: OpenLineage ``producer`` URI — identifies the software that emitted the event (spec-required,
 #: and what a Marquez-style consumer records as the event source).
-_PRODUCER = "https://github.com/AI-Riksarkivet/rask/tree/main/services/catalog/src/catalog/core/lineage_emit.py"
+#: A URN, so the producer is named without a host or an owner.
+_PRODUCER = "urn:rask:catalog"
 
 
 class UuidReader(Protocol):

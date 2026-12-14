@@ -10,8 +10,8 @@ import (
 
 	ctrl "sigs.k8s.io/controller-runtime"
 
-	"github.com/AI-Riksarkivet/rask/operator/internal/app"
-	"github.com/AI-Riksarkivet/rask/operator/internal/telemetry"
+	"rask.dev/operator/internal/app"
+	"rask.dev/operator/internal/telemetry"
 )
 
 // flushTimeout bounds the last telemetry export at shutdown.

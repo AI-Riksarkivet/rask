@@ -45,8 +45,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - **Python follows the ra-skills `writing-python` and `fastapi` references, read before writing:**
   Pydantic-only structured models, typed `lance_namespace` errors from catalog code, `TypeError` for a
   wrong type, no `# type: ignore` / `# ty: ignore` (narrow or cast).
-- **Finish Phase 1 first; the backlog does not grow without the owner.** The work is the GitHub Issues on
-  `AI-Riksarkivet/rask` (one issue per row, title `LH-243: …`), in the FOCUS order of the pinned map issue
+- **Finish Phase 1 first; the backlog does not grow without the owner.** The work is the GitHub Issues of
+  this repository (one issue per row, title `LH-243: …`), in the FOCUS order of the pinned map issue
   #478 "Phase 1 map" (`docs/agents/issue-tracker.md`). The **production short list** comes first (owner, 2026-10-02): the
   issues labelled `blocks-prod`, with CP-029 and LH-226 (criterion 3) and their enablers; every other Phase 1 row waits
   under the `phase-1-after-launch` label. Phase 1 (the lakehouse) is done when its five criteria hold
@@ -319,8 +319,8 @@ build straight from the root uv workspace via `uv sync --package <name>`, one do
     client-side `+layout.ts`, which discloses nothing the catalog's per-request check would not refuse. See
     `.claude/skills/rask-frontend`.
   - The design system is **`@ui-kit/core`** (ADR 0223), the Svelte 5 + Bits UI + Tailwind 4 library of the
-    `AI-Riksarkivet/ui` repository, a dependency of the console pinned to a full commit sha
-    (`"github:AI-Riksarkivet/ui#<sha>"` in `frontend/console/package.json`). No build step: its exports name its
+    `ui` repository, a dependency of the console pinned to a full commit sha
+    (`"github:<owner>/ui#<sha>"` in `frontend/console/package.json`). No build step: its exports name its
     `src/`, the console compiles it from source, and the console's `app.css` imports `@ui-kit/core/styles.css`,
     which carries the tokens, the themes and its own `@source`. Its Vite plugin (`uiKit`) serves the appearance
     boot script, and the console owns the one copy of its peers (`bits-ui` 2.18.1 with the library's patch). A change
@@ -331,7 +331,7 @@ build straight from the root uv workspace via `uv sync --package <name>`, one do
     supplied by a provider the app installs, and the OpenAPI types generated from
     `docs/*-openapi.json`), `console/src/lib/flow` (the graph views the governance pages draw with, and the project
     hierarchy) and `console/src/lib/dock` (the workbench's dock, on horizon-layout, ADR 0200).
-- `operator/` — **the Go plane**: the rask operator (ADR 0235), its own Go module (`github.com/AI-Riksarkivet/rask/operator`,
+- `operator/` — **the Go plane**: the rask operator (ADR 0235), its own Go module (`rask.dev/operator`,
   controller-runtime), image (`.docker/operator.dockerfile`) and Helm releases (`operator/charts/rask-operator-crds`, the
   resource definitions, kept on uninstall; `operator/charts/rask-operator`). Its resources are `rask.dev/v1alpha1`. It
   reaches the catalog only through its doors, with its pod's projected token, under the estate role `operator` the
@@ -460,7 +460,7 @@ Key facts that aren't obvious from any single file:
 
 ### Issue tracker
 
-GitHub Issues on `AI-Riksarkivet/rask`, one issue per row (`LH-243: …`), ordered by the pinned `Phase 1 map` issue. See `docs/agents/issue-tracker.md`.
+GitHub Issues of this repository, one issue per row (`LH-243: …`), ordered by the pinned `Phase 1 map` issue. See `docs/agents/issue-tracker.md`.
 
 ### Workflow (the mattpocock skills, plugin `mattpocock-skills`)
 
@@ -502,7 +502,7 @@ Single-context: root `CONTEXT.md` plus `docs/adr/`. See `docs/agents/domain.md`.
 
 - All project-local config lives under `.claude/`. **No `.mcp.json` at repo root** by design — the svelte MCP server is registered at `local` scope via `make claude-bootstrap` (idempotent). The install command in the `Makefile` is the source of truth for which MCP servers this project needs.
 - `.claude/settings.json` is committed (team-shared: `enabledPlugins`, `extraKnownMarketplaces`, permissions, hooks). `.claude/settings.local.json` is gitignored (personal overrides + local-scope MCP).
-- **Shared skills come from the [`ra-skills`](https://github.com/AI-Riksarkivet/ra-skills) marketplace** (language/toolchain: writing-python, fastapi, dagger, dockerfile, otel, testing-python, turborepo, zensical-_, …) — not vendored; `make claude-bootstrap` installs them, and you change one by editing it in ra-skills. **rask's own project skills are vendored in `.claude/skills/`** — they describe rask internals and evolve with the code, so edit them in place (the same way ra-hcp keeps its `hcp-*` skills local). Route by plane:
+- **Shared skills come from the `ra-skills` marketplace** (language/toolchain: writing-python, fastapi, dagger, dockerfile, otel, testing-python, turborepo, zensical-_, …) — not vendored; `make claude-bootstrap` installs them, and you change one by editing it in ra-skills. **rask's own project skills are vendored in `.claude/skills/`** — they describe rask internals and evolve with the code, so edit them in place (the same way ra-hcp keeps its `hcp-*` skills local). Route by plane:
 
 | Working on | Skill |
 | --- | --- |

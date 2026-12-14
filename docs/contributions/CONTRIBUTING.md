@@ -9,5 +9,5 @@ Conventional commits — see `cliff.toml` for the changelog parsers.
 ## Adding a UI component
 
 The console's components come from `@ui-kit/core`: a new or changed component is made in the
-[`AI-Riksarkivet/ui`](https://github.com/AI-Riksarkivet/ui) repository (its `README.md` and `DESIGN.md`), and reaches
+`ui` repository (its `README.md` and `DESIGN.md`), and reaches
 the console when `frontend/console/package.json` pins the commit that carries it.

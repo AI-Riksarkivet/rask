@@ -8,7 +8,7 @@
 
 ADR 0201 kept one JS package beside the console, `@rask/ui` (`frontend/packages/ui`): the design system, the shell every
 page renders in, and a Storybook to show the components. The design system now lives in a repository of its own,
-`AI-Riksarkivet/ui`, published as `@ui-kit/core`: one Svelte 5 + Bits UI + Tailwind 4 library, read from source and
+`ui`, published as `@ui-kit/core`: one Svelte 5 + Bits UI + Tailwind 4 library, read from source and
 pinned by commit, for any app that wants the same components and look, with `DESIGN.md` as its specification and
 `docs/CONSUMING.md` as its contract with an app. Its `docs/ADOPTING-FROM-RASK-UI.md` maps every subpath the console
 imported onto it: each has the same names there, except the shell, which is app code, and the library adds themes, an
@@ -19,7 +19,7 @@ the older one.
 
 ## Decision
 
-- The console depends on `@ui-kit/core` at a full commit sha (`"github:AI-Riksarkivet/ui#<sha>"` in
+- The console depends on `@ui-kit/core` at a full commit sha (`"github:<owner>/ui#<sha>"` in
   `frontend/console/package.json`), never a branch. `frontend/packages/ui`, its Storybook and every step that built it
   are deleted; the frontend workspace has one member, the console.
 - The shell (`AppShell`, `AppError`, the sidebar, the account menu, the bell, the breadcrumb) is the console's own

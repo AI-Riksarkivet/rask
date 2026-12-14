@@ -12,7 +12,7 @@ are plain bun (`bun run --filter '*' <task>` or explicit sequences), so a task o
 package declares the script.
 
 The workspace has **one member**, the console (`workspaces = ["console"]`, ADR 0223). Its design system is
-`@ui-kit/core`, a dependency from the `AI-Riksarkivet/ui` repository pinned to a full commit sha in
+`@ui-kit/core`, a dependency from the `ui` repository pinned to a full commit sha in
 `console/package.json`; its `exports` name its `src/`, so the console compiles it from source and nothing builds
 first. A component is changed in that repository and reaches the console by moving the pin, never by a patch here. Code
 with one consumer lives in that consumer: the console's shell is `#lib/shell`, its API client `#lib/api`, its graph

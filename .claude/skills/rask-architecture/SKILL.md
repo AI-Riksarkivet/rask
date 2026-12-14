@@ -37,7 +37,7 @@ the globs safe (see the invariants).
 | **Python services** | `services/<name>` | runnable Python: the lakehouse's HTTP services | Yes |
 | **JS/TS frontend** | `frontend/` | its own **bun workspace root** (own `package.json`, `bun.lock`, `knip.json`, `.oxlintrc.json`, `.oxfmtrc.json`, `patches/`, `assets/`); no Turborepo, plain bun scripts | — |
 | ↳ the app | `frontend/console` | the console, the lakehouse's own UI: one SvelteKit single-page app (`rask-frontend`) | Yes |
-| ↳ the design system | `@ui-kit/core`, a dependency from the `AI-Riksarkivet/ui` repository pinned to a commit (ADR 0223) | changed in that repository, never here | **No** |
+| ↳ the design system | `@ui-kit/core`, a dependency from the `ui` repository pinned to a commit (ADR 0223) | changed in that repository, never here | **No** |
 | **scripts** | `scripts/` | ALL dev/ops scripts, shell **and** python, flat | one-shot, **not** a workspace member |
 
 **Python packages** (1): `lakehouse` (`packages/lakehouse`, ADR 0195), the lakehouse's one library, which only its

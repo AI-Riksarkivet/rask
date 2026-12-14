@@ -17,7 +17,7 @@ from chart_render import PROD_ARGS, REPO, containers, render_chart_text
 
 
 DIGESTS: Final = frozendict({"lance-rest-catalog": "sha256:" + "ab" * 32, "web-console": "sha256:" + "cd" * 32})
-REGISTRY = "ghcr.io/ai-riksarkivet"
+REGISTRY = "registry.example/owner"
 
 
 def test_a_released_chart_runs_the_images_it_was_released_with(tmp_path: Path) -> None:

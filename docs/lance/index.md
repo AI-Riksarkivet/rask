@@ -6,13 +6,13 @@ description: Vendored upstream Lance and lance-namespace documentation.
 # Lance reference
 
 A **read-only, vendored copy** of the upstream documentation, kept in
-[`lance_docs/`](https://github.com/AI-Riksarkivet/rask/tree/main/lance_docs) at the
+`lance_docs/` at the
 repo root as the reference every Lance and lance-namespace question in rask is answered from. It holds two upstream
 trees as they are, each at the commit [Provenance](provenance.md) names:
 
-- [`lance_docs/lance/`](https://github.com/AI-Riksarkivet/rask/tree/main/lance_docs/lance) — `lance-format/lance` `docs/src/`:
+- `lance_docs/lance/` — `lance-format/lance` `docs/src/`:
   the file and table format (`format/`), the user guide (`guide/`), quickstarts, integrations and examples.
-- [`lance_docs/ns_catalog/`](https://github.com/AI-Riksarkivet/rask/tree/main/lance_docs/ns_catalog) —
+- `lance_docs/ns_catalog/` —
   `lance-format/lance-namespace` `docs/src/`: the namespace OpenAPI spec (`spec.yaml`), the catalog specs (`catalog/dir/`,
   `catalog/rest/`), the namespace client spec with its operation and model pages, and the partitioning spec.
 

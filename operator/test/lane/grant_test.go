@@ -16,9 +16,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	raskv1alpha1 "github.com/AI-Riksarkivet/rask/operator/api/v1alpha1"
-	"github.com/AI-Riksarkivet/rask/operator/internal/catalog"
-	"github.com/AI-Riksarkivet/rask/operator/internal/controller"
+	raskv1alpha1 "rask.dev/operator/api/v1alpha1"
+	"rask.dev/operator/internal/catalog"
+	"rask.dev/operator/internal/controller"
 )
 
 // The rungs the grant tests make.

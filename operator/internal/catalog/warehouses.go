@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/AI-Riksarkivet/rask/operator/internal/catalog/doors"
+	"rask.dev/operator/internal/catalog/doors"
 )
 
 // Warehouse is a warehouse as git declares it.

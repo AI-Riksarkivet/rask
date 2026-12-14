@@ -624,10 +624,10 @@ def canon_1(value: object) -> bytes:
     return json.dumps(normal(value), sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
 
 
-#: The `_schemaURL` of the signature facet under each canonicalization: the schema at a tag names one `canon`.
+#: The `_schemaURL` of the signature facet under each canonicalization: the schema at a version names one `canon`.
 _SIGNATURE_FACET_SCHEMAS = {
-    1: "https://raw.githubusercontent.com/AI-Riksarkivet/rask/facets-1.0.0/spec/facets/rask/RaskSignatureRunFacet.json",
-    2: "https://raw.githubusercontent.com/AI-Riksarkivet/rask/facets-2.0.0/spec/facets/rask/RaskSignatureRunFacet.json",
+    1: "urn:rask:facets:1.0.0:RaskSignatureRunFacet.json",
+    2: "urn:rask:facets:2.0.0:RaskSignatureRunFacet.json",
 }
 
 
@@ -674,7 +674,7 @@ class EventSigner:
         import base64
 
         facet: dict[str, object] = {
-            "_producer": "https://github.com/AI-Riksarkivet/rask/tree/main/packages/lakehouse",
+            "_producer": "urn:rask:lakehouse",
             "_schemaURL": _SIGNATURE_FACET_SCHEMAS[self.canon],
             "alg": "Ed25519",
             "canon": self.canon,

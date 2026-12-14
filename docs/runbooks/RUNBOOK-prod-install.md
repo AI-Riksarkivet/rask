@@ -11,8 +11,9 @@ a production render until every platform endpoint is named and every out-of-char
 **Conventions.** The release is `rask` (every name below, `rask-sa-catalog` and so on, is `<release>-…`; the repo's own
 checks render release `rask`). `<ns>` is the namespace the release installs into; it is part of every ServiceAccount
 subject (`system:serviceaccount:<ns>:rask-sa-<component>`), so every offline render below passes `-n <ns>`. `X.Y.Z` is
-the lakehouse release (tag `lakehouse-vX.Y.Z`). `<env>.yaml` is the environment's own values file, layered over
-`deploy/values-prod.yaml`.
+the lakehouse release (tag `lakehouse-vX.Y.Z`). `<owner>/<name>` is the GitHub repository whose release workflow cut it,
+and `<registry>` the registry path it published to, `ghcr.io/<owner>` (deployment.md § Releases). `<env>.yaml` is the
+environment's own values file, layered over `deploy/values-prod.yaml`.
 
 Where the repository states no procedure for a platform service (how the platform installs its NATS, writes into its
 Vault, configures its S3), this runbook says **the platform's procedure** and names only what rask requires of the
@@ -53,7 +54,7 @@ chart with the namespace you will install into. The attestation flags are set he
 they are attested in git in step 3, after the provisioning they stand for.
 
 ```bash
-bash scripts/helm.sh template rask oci://ghcr.io/ai-riksarkivet/charts/rask --version X.Y.Z -n <ns> \
+bash scripts/helm.sh template rask oci://<registry>/charts/rask --version X.Y.Z -n <ns> \
   -f deploy/values-prod.yaml -f <env>.yaml \
   --api-versions external-secrets.io/v1/ExternalSecret --api-versions generators.external-secrets.io/v1alpha1/VaultDynamicSecret \
   --set signing.provisioned=true --set nats.auth.provisioned=true --set objectStore.events.provisioned=true \
@@ -142,7 +143,7 @@ two replicas and PDBs, the catalog's memory tier and write cap, and `observabili
 1. Render the environment's values exactly as Argo CD will:
 
    ```bash
-   bash scripts/helm.sh template rask oci://ghcr.io/ai-riksarkivet/charts/rask --version X.Y.Z -n <ns> \
+   bash scripts/helm.sh template rask oci://<registry>/charts/rask --version X.Y.Z -n <ns> \
      -f deploy/values-prod.yaml -f <env>.yaml \
      --api-versions external-secrets.io/v1/ExternalSecret --api-versions generators.external-secrets.io/v1alpha1/VaultDynamicSecret > render.yaml
    ```
@@ -160,7 +161,7 @@ two replicas and PDBs, the catalog's memory tier and write cap, and `observabili
 
    ```bash
    cosign verify --certificate-identity \
-     https://github.com/AI-Riksarkivet/rask/.github/workflows/release.yml@refs/tags/lakehouse-vX.Y.Z \
+     https://github.com/<owner>/<name>/.github/workflows/release.yml@refs/tags/lakehouse-vX.Y.Z \
      --certificate-oidc-issuer https://token.actions.githubusercontent.com <image or chart>@<digest>
    ```
 
@@ -181,7 +182,7 @@ spec:
   project: <project>
   destination: {server: https://kubernetes.default.svc, namespace: <ns>}
   sources:
-    - repoURL: ghcr.io/ai-riksarkivet/charts
+    - repoURL: <registry>/charts
       chart: rask
       targetRevision: X.Y.Z
       helm:

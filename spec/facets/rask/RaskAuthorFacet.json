@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://raw.githubusercontent.com/AI-Riksarkivet/rask/facets-1.0.0/spec/facets/rask/RaskAuthorFacet.json",
+  "$id": "urn:rask:facets:1.0.0:RaskAuthorFacet.json",
   "title": "RaskAuthorFacet",
   "description": "The subject a rask lakehouse event was authored by, as a principal key (<idp-id>~<subject>). It rides the run of a RunEvent and the dataset of a DatasetEvent. A producer stamps the subject it authenticated, and lineage's HTTP door overwrites it with the subject of the caller's verified token.",
   "$defs": {

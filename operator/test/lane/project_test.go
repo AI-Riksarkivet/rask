@@ -27,8 +27,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	raskv1alpha1 "github.com/AI-Riksarkivet/rask/operator/api/v1alpha1"
-	"github.com/AI-Riksarkivet/rask/operator/internal/controller"
+	raskv1alpha1 "rask.dev/operator/api/v1alpha1"
+	"rask.dev/operator/internal/controller"
 )
 
 // The people the lane's Dex signs in, by the principal the catalog names them by.

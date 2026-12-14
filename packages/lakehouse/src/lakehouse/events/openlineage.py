@@ -390,8 +390,8 @@ def symlinks_facet(producer: str, *, location: str) -> SymlinksDatasetFacet:
     )
 
 
-#: This library, as the producer the signing seam names.
-PRODUCER: Final = "https://github.com/AI-Riksarkivet/rask/tree/main/packages/lakehouse"
+#: This library, as the producer the signing seam names: a URN, so the producer is named without a host or an owner.
+PRODUCER: Final = "urn:rask:lakehouse"
 
 #: Standard ``ParentRunFacet`` schema URL — the run a write's own tooling answers to (:func:`parent_run_facet`).
 PARENT_RUN_FACET_SCHEMA_URL: Final = "https://openlineage.io/spec/facets/1-2-0/ParentRunFacet.json#/$defs/ParentRunFacet"

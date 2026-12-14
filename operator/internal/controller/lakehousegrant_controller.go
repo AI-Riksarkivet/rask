@@ -21,9 +21,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	raskv1alpha1 "github.com/AI-Riksarkivet/rask/operator/api/v1alpha1"
-	"github.com/AI-Riksarkivet/rask/operator/internal/catalog"
-	"github.com/AI-Riksarkivet/rask/operator/internal/catalog/doors"
+	raskv1alpha1 "rask.dev/operator/api/v1alpha1"
+	"rask.dev/operator/internal/catalog"
+	"rask.dev/operator/internal/catalog/doors"
 )
 
 // GrantFinalizer holds a resource until the operator has revoked the grant it made.

@@ -1,4 +1,4 @@
-module github.com/AI-Riksarkivet/rask/operator
+module rask.dev/operator
 
 go 1.26.10
 

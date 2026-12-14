@@ -61,7 +61,8 @@ log = logging.getLogger(__name__)
 EXPIRE_VERSIONS = "expire_versions"
 
 #: OpenLineage ``producer`` URI — identifies the software that emitted the event (spec-required).
-_PRODUCER = "https://github.com/AI-Riksarkivet/rask/tree/main/services/maintenance/src/maintenance/core/lineage_emit.py"
+#: A URN, so the producer is named without a host or an owner.
+_PRODUCER = "urn:rask:maintenance"
 
 #: Exception strings embed full s3:// URIs and Rust backtraces — cap the facet message so a failing
 #: dataset can't turn every FAIL event into a multi-KB payload (events must stay small JSON).

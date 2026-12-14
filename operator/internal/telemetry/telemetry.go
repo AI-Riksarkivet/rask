@@ -25,7 +25,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
-	"github.com/AI-Riksarkivet/rask/operator/internal/identity"
+	"rask.dev/operator/internal/identity"
 )
 
 // scope names the operator's own logs and spans.

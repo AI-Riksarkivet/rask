@@ -16,8 +16,7 @@ const EVENTS = {
 				specversion: '1.0',
 				datacontenttype: 'application/json',
 				id: '0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a10@COMPLETE',
-				source:
-					'https://github.com/AI-Riksarkivet/rask/tree/main/services/catalog/src/catalog/core/lineage_emit.py',
+				source: 'urn:rask:catalog',
 				type: 'rask.lineage.run.complete.v1',
 				subject: 'table:9e6d2c71-4f08-4b3a-a5e1-2d7c9b0f6e43',
 				time: '2026-11-11T10:00:00Z',

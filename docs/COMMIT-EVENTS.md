@@ -100,7 +100,8 @@ The `rask_lance` facet below is rask's own: `run.facets.rask_lance` on a run, `d
 change. Its `version` is the **Lance version the write committed**, an integer, and is the value to act on:
 open the table at that version, never "latest". It is absent when the catalog could not identify the commit.
 The `rask_lance` and `rask_author` facets have published schemas, `spec/facets/rask/RaskLanceFacet.json` and
-`RaskAuthorFacet.json`, served under the git tag `facets-1.0.0` that each facet's `_schemaURL` names.
+`RaskAuthorFacet.json`, at version 1.0.0, which each facet's `_schemaURL` names as `urn:rask:facets:1.0.0:<file>`: a
+name with no host, which a reader resolves to that file in the release it runs against.
 
 Every governed dataset an event names carries `tableUuid` and `namespaceUuid` in its own `rask_lance` facet
 (`outputs[].facets.rask_lance`, `inputs[].facets.rask_lance`, `dataset.facets.rask_lance`): the uuids the catalog minted for the table
@@ -126,7 +127,7 @@ deleted.
 
 The envelope's `type` names the run state (`rask.lineage.run.complete.v1`; the states are `START`, `RUNNING`,
 `COMPLETE`, `FAIL`, `ABORT`) and its `data` is an OpenLineage `RunEvent` whose `producer` is the catalog's emitter
-(`https://github.com/AI-Riksarkivet/rask/tree/main/services/catalog/src/catalog/core/lineage_emit.py`):
+(`urn:rask:catalog`):
 
 - `outputs[0].name`: the table id, byte-for-byte the catalog's id, as the table was named when the event was made.
   `outputs[0].facets.rask_lance` carries `tableUuid` and `namespaceUuid`, which a rename keeps: the table's OpenFGA object
@@ -155,7 +156,7 @@ as the feed serves it (each facet's `_producer` and `_schemaURL` left out here; 
     "specversion": "1.0",
     "datacontenttype": "application/json",
     "id": "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a10@COMPLETE",
-    "source": "https://github.com/AI-Riksarkivet/rask/tree/main/services/catalog/src/catalog/core/lineage_emit.py",
+    "source": "urn:rask:catalog",
     "type": "rask.lineage.run.complete.v1",
     "subject": "table:9e6d2c71-4f08-4b3a-a5e1-2d7c9b0f6e43",
     "time": "2026-11-30T09:14:02.511204Z",
@@ -164,7 +165,7 @@ as the feed serves it (each facet's `_producer` and `_schemaURL` left out here; 
     "data": {
       "eventType": "COMPLETE",
       "eventTime": "2026-11-30T09:14:02.511204+00:00",
-      "producer": "https://github.com/AI-Riksarkivet/rask/tree/main/services/catalog/src/catalog/core/lineage_emit.py",
+      "producer": "urn:rask:catalog",
       "schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/RunEvent",
       "run": {
         "runId": "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a10",
@@ -261,14 +262,14 @@ The rename of `acme$silver$orders` to `acme$silver$orders_v2`, as the feed serve
     "specversion": "1.0",
     "datacontenttype": "application/json",
     "id": "cc84d2fc-9a11-517d-a972-6864f63b8e96@COMPLETE",
-    "source": "https://github.com/AI-Riksarkivet/rask/tree/main/services/catalog/src/catalog/core/lineage_emit.py",
+    "source": "urn:rask:catalog",
     "type": "rask.lineage.dataset.v1",
     "subject": "table:9e6d2c71-4f08-4b3a-a5e1-2d7c9b0f6e43",
     "time": "2026-11-30T09:20:41.006118Z",
     "dataschema": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/DatasetEvent",
     "data": {
       "eventTime": "2026-11-30T09:20:41.006118+00:00",
-      "producer": "https://github.com/AI-Riksarkivet/rask/tree/main/services/catalog/src/catalog/core/lineage_emit.py",
+      "producer": "urn:rask:catalog",
       "schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/DatasetEvent",
       "dataset": {
         "namespace": "lance-namespace://lakehouse.example/api/catalog",
@@ -653,7 +654,7 @@ JCS libraries exist for every common language: `canonicalize` for JavaScript, `g
 for Go and for Java, `serde_jcs` for Rust, `rfc8785` for Python.
 
 **Events signed under `canon` 1.** Events signed before the release that moved to canon 2 carry `canon` 1, a profile of
-CPython's `json.dumps` that names its facet schema at the tag `facets-1.0.0`; no other language rebuilds it. They stay
+CPython's `json.dumps` that names its facet schema at version 1.0.0; no other language rebuilds it. They stay
 on the streams until their `max_age` passes (`nats.streamMaxAgeSeconds`, a week by default) and in the catalog's
 events owed until the relay sends them or the estate admin settles a refused one, and the lakehouse's own verifiers
 accept both forms until both of these hold: one `nats.streamMaxAgeSeconds` has passed since the release whose signers
