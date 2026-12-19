@@ -627,7 +627,7 @@ def _overwrite(table: pa.Table, existing: str, *, so: StorageOptions, segments: 
         overwriting.open_unchecked(so) if overwriting is not None else open_dataset(existing, storage_options=so.in_clear(), session=shared_lance_session())
     )
     current = disarm_commit_path_cleanup(opened, segments)
-    # The table's key, not the payload's: a key is fixed once set (`lance_docs/lance/format/table/index.md:87`).
+    # The table's key, not the payload's: a key is fixed once set (`lance_docs/lance/format/table/index.md:113`).
     primary_keys.refuse_repeats_within(table, primary_keys.key_columns(current.lance_schema), door="create")
     kept = provenance_guard.keep_provenance(current.schema, table)
     if overwriting is not None:

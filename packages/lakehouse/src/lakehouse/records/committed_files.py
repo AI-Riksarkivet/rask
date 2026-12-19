@@ -4,7 +4,7 @@ rows of ``rask.committed_files`` (revision 0038, ADR 0230 §4).
 A writer's vend may put any object under the paths a commit needs (``table_layout.WRITER_PUT_GLOBS``), and a session
 policy cannot refuse a put over an existing key, so a writer can replace a committed data, deletion, index or blob
 sidecar file. Lance requires a published payload to stay immutable while a protected snapshot references it
-(``lance_docs/lance/format/table/blob.md:254-257``) and checks none: measured on pylance 13.0.0, a same-size overwrite of a
+(``lance_docs/lance/format/table/blob.md:282-285``) and checks none: measured on pylance 13.0.0, a same-size overwrite of a
 data file is served silently. Every catalog commit therefore records, before its version lands, each file it adds under
 the table's own root with the ETag and size the store answers, and each pass of the table reads every recorded file
 again (``maintenance.services.committed_files``). A file a commit adds through a base is not recorded: no vend may put

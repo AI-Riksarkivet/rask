@@ -12,6 +12,8 @@ description: The upstream Lance user guide, vendored.
 
 --8<-- "lance_docs/lance/guide/blob.md"
 
+--8<-- "lance_docs/lance/guide/compaction.md"
+
 --8<-- "lance_docs/lance/guide/data_evolution.md"
 
 --8<-- "lance_docs/lance/guide/data_types.md"

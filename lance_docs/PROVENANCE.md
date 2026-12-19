@@ -8,12 +8,13 @@ lance-namespace, so a reader has to be able to tell which version of the contrac
 
 ## Two upstream trees, verbatim
 
-Each is the upstream `docs/src/` directory as it stands at the commit named, every file kept (images included), nothing
+Each is the upstream `docs/src/` directory as it stands at the commit named, every file kept (images included) but
+`lance/community/cards/` (32 MB of contributor photographs, which no page of the format or guide reads), nothing
 edited; the repo's pre-commit hooks trim trailing whitespace and add final newlines.
 
 | Directory | Source | Pinned at | Read by |
 | --- | --- | --- | --- |
-| `lance/` | [`lance-format/lance`](https://github.com/lance-format/lance) `docs/src/` | `main` at `76c44c40ca38924e178c1b3a5ac27672369b58dc` (2026-12-03) | citations across the estate |
+| `lance/` | [`lance-format/lance`](https://github.com/lance-format/lance) `docs/src/` | `main` at `cf146835cde2df718b67df3c7bfe316f3e64e4d8` (2026-12-19) | citations across the estate |
 | `ns_catalog/` | [`lance-format/lance-namespace`](https://github.com/lance-format/lance-namespace) `docs/src/` | `main` at `a13c746bdf369b62d4fc583357564f0cddfad667` (2026-10-23) | `tests/integration/test_spec_conformance.py` and criterion 2's `tests/e2e-py/test_the_catalog_is_correct.py` read `ns_catalog/spec.yaml` |
 
 The site's Lance Reference pages (`docs/lance/file-format.md`, `guide.md`, `namespace.md`) embed every page of
@@ -30,17 +31,20 @@ installed package (pylance's own docstrings, measured behaviour), or to lance-ra
 not have, and a claim taken from them is settled on pylance 15.0.0 before rask relies on it (CLAUDE.md: "or by
 measuring on the installed pylance"). Measured examples of the gap:
 
-- **The feature-flag table allocates twenty-three flags** (`lance/format/table/versioning.md` § Current Feature Flags,
-  `2^0` through `2^22`), as pylance 15.0.0 does (`FLAG_UNKNOWN = 1 << 23`, `rust/lance-table/src/feature_flags.rs` at
-  v15.0.0). It supports all but `2^12`, `2^20` and `2^22`, which it masks as reserved, and `2^6` and `2^9` only behind
-  an opt-in (`supported_flags_when`). `lakehouse.lancekit.features` names all twenty-three and supports `2^18` above
-  `2^13` (`FLAG_ROW_ADDR_INDICES`, which pylance 15.0.0 sets on every scalar index of a stable-row-id table); a table
-  carrying any other is refused by name.
+- **The feature-flag table allocates twenty-seven flags** (`lance/format/table/versioning.md` § Current Feature Flags,
+  `2^0` through `2^26`; the docs support `2^20`, `2^23` and `2^26` and keep `2^12`, `2^22`, `2^24` and `2^25` reserved).
+  pylance 15.0.0 knows twenty-three (`FLAG_UNKNOWN = 1 << 23`, `rust/lance-table/src/feature_flags.rs` at v15.0.0),
+  supports all but `2^12`, `2^20` and `2^22`, which it masks as reserved, and `2^6` and `2^9` only behind an opt-in
+  (`supported_flags_when`). `lakehouse.lancekit.features` names the twenty-three and supports `2^18` above `2^13`
+  (`FLAG_ROW_ADDR_INDICES`, which pylance 15.0.0 sets on every scalar index of a stable-row-id table); a table carrying
+  any other is refused by name. `2^23` (Decimal32/Decimal64), `2^24` (index feature flags), `2^25` (index minor
+  versions) and `2^26` (a persistent `table_uuid`, opt-in at create, `lance/format/table/index.md` § Table UUID) wait
+  for the pylance 16 upgrade (LH-640, #913).
 - **A fragment may name its deletion file by path** (`lance/format/table/index.md` § Deletion Files,
   `FLAG_DELETION_FILE_PATHS`). pylance 15.0.0 writes none by default (a one-row delete writes `_deletions/*.arrow` under
   flags `(3, 3)`, measured 2026-12-03); the vend's `_deletions/*` glob covers such a file, and where rask derives a
   deletion file's path from its fragment id it reads the form 15.0.0 writes.
-- **The scan read-ahead is sized from the cgroup memory limit** (`lance/guide/performance.md:309-313`). pylance 15.0.0's
+- **The scan read-ahead is sized from the cgroup memory limit** (`lance/guide/performance.md:304-308`). pylance 15.0.0's
   default is a fixed 2 GiB (`rust/lance-table-runtime/src/fragment/read_defaults.rs:70` at v15.0.0); the catalog sets
   its own bound at boot either way (`catalog.core.config`, `LANCE_SCAN_IO_BUFFER_MB`).
 - **The table layout adds `_blobs/{UUID}.blob`** (`lance/format/table/layout.md` § Basic Layout), Managed blob
@@ -56,6 +60,22 @@ measuring on the installed pylance"). Measured examples of the gap:
 - **`packed`.** `lance/format/file/encoding.md` § Compression Configuration says the knob takes any string; pylance
   13.0.0 packs a struct on `true`, `1`, `yes` or `on` in any case and ignores every other value, while a 2.0 file packs
   on any value (measured 2026-10-26, `catalog.core.encoding`).
+- **A new Blob v2 table is Managed by default** (`lance/format/table/blob.md` § Capability and compatibility,
+  `lance/guide/blob.md`; in v16.0.0-rc.2): a create whose schema holds a Blob v2 field at file version 2.2 or 2.3 records
+  `lance.blob.managed = "true"` and sets `2^14` unless the creator writes `"false"`. pylance 15.0.0 makes a table
+  Managed only on request (measured 2026-11-17, above). rask refuses the key and the flag, so on pylance 16 a blob table
+  is refused at create until LH-640 (#913) decides.
+- **A single-PUT data file is written create-only on S3** (`lance/guide/object_store.md:368-371`, in v16.0.0-rc.2):
+  `If-None-Match: *` on an ordinary V2 data file under a generated name. Multipart uploads, blob, deletion and index
+  files are not covered. pylance 15.0.0 does not send it; whether RustFS honours it is unmeasured (LH-640).
+- **Ref writers coordinate through `_refs/intents/`** (`lance/format/table/branch_tag.md`, `lance/guide/tags_and_branches.md`;
+  on `main` after v16.0.0-rc.2): a writer puts, lists and deletes intent records there, and an abandoned record never
+  expires. pylance 15.0.0 writes none.
+- **File format 2.3 is stable** (`lance/format/file/versioning.md`, in v16.0.0-rc.2). rask creates at 2.2
+  (`lakehouse.lancekit.features.CREATE_FILE_VERSION`).
+- **SSE-C is a documented algorithm** (`lance/guide/object_store.md:361`, `:364`). pylance 15.0.0 already accepts it
+  with a key and refuses an algorithm outside the four when the store client is built (measured 2026-12-19); rask
+  offers the other three (`lakehouse.storage.objectfs`).
 
 ### Pages that the installed pylance contradicts
 
@@ -248,7 +268,7 @@ The per-model pages under `ns_catalog/namespace/operations/models/` are generate
 ### A dataset's default file format version is fixed at create; each data file's is not
 
 The guide says so itself (`lance/guide/blob.md:24-27`: "Append and compaction can select another exact `2.x` version
-without rewriting existing files or changing that default"; `lance/guide/data_types.md:51` calls it the dataset's default). Measured on pylance 12.0.0, 2026-09-25, on local tables at 2.1 and 2.2 with stable row
+without rewriting existing files or changing that default"; `lance/guide/data_types.md:53` calls it the dataset's default). Measured on pylance 12.0.0, 2026-09-25, on local tables at 2.1 and 2.2 with stable row
 ids:
 
 - An append (`write_dataset(mode="append")` or a committed `LanceOperation.Append`), or a committed
@@ -268,8 +288,9 @@ ids:
 
 ### The thread pools
 
-`lance/guide/performance.md:118-135` names two pools, and both hold as written. The IO pool's width is the object store's
-(8 on a local store, 64 on a cloud one, `LANCE_IO_THREADS` to override), and the compute pool is the tokio runtime
+`lance/guide/performance.md:117-135` sets two widths, and both hold as written. The I/O parallelism is the object
+store's, a count of requests in flight rather than of threads (8 on a local store, 64 on a cloud one, `LANCE_IO_THREADS`
+to override), and the compute pool is the tokio runtime
 `lance-cpu`, which `LANCE_CPU_THREADS` sizes. Every pool Lance sizes by CPU count counts the cgroup quota, so the
 lakehouse sets no Lance thread variable ([[LH-250]]). The pools in a lakehouse process that size themselves to the
 visible CPUs instead are numpy's OpenBLAS and pyarrow's CPU pool, which the image runs one thread wide
@@ -280,7 +301,7 @@ pools, from the pylance 13.0.0 source (tag `v13.0.0`):
   life of the process. N is `LANCE_CPU_THREADS`, otherwise `num_cpus::get()` less `LANCE_IO_CORE_RESERVATION` (2), and 1
   on two CPUs or fewer (`:19-43`); `num_cpus::get()` counts the cgroup quota.
   The re-vendored page gives pylance 15's reservation instead: a quarter of the CPUs, rounded down and capped at 2,
-  none on three CPUs or fewer (`lance/guide/performance.md:130-140`); not re-measured.
+  none on three CPUs or fewer (`lance/guide/performance.md:125-135`); not re-measured.
 - **`lance_background_thread`**, pylance's executor (`python/src/executor.rs:44-48`; `lance_backgroun` in
   `/proc/*/task/*/comm`, which keeps 15 characters): a default tokio runtime, one worker per available CPU, plus blocking
   threads started on demand that end after 10 s idle. Under load its count follows the work's concurrency, not the CPUs.
@@ -347,7 +368,7 @@ git -C "$D/lance" sparse-checkout set docs/src
 git -C "$D" clone -q --depth 1 --filter=blob:none --sparse https://github.com/lance-format/lance-namespace.git ns
 git -C "$D/ns" sparse-checkout set docs/src
 rm -rf lance_docs/lance lance_docs/ns_catalog && mkdir -p lance_docs/lance lance_docs/ns_catalog
-cp -a "$D/lance/docs/src/." lance_docs/lance/ && cp -a "$D/ns/docs/src/." lance_docs/ns_catalog/
+cp -a "$D/lance/docs/src/." lance_docs/lance/ && rm -rf lance_docs/lance/community/cards && cp -a "$D/ns/docs/src/." lance_docs/ns_catalog/
 git -C "$D/lance" log -1 --format='%H %cs'; git -C "$D/ns" log -1 --format='%H %cs'
 uv run pytest tests/integration/test_spec_conformance.py -q
 ```

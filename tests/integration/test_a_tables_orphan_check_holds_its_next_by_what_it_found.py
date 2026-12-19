@@ -608,7 +608,7 @@ def test_a_file_written_while_the_check_reads_is_no_finding(
     catalog_database: PostgresDatabase,
 ) -> None:
     """A commit landing during the check writes its transaction file after the referenced set was read, so the file looks
-    stranded; age is the only evidence an unverified file has (`lance_docs/lance/guide/read_and_write.md:1038-1045`), and a
+    stranded; age is the only evidence an unverified file has (`lance_docs/lance/guide/read_and_write.md:1633-1640`), and a
     file the check cannot place before it began reading is not a finding."""
     task = _table(database_url=catalog_database.url, bucket=bucket, options=store)
     read = orphans.referenced_paths_of

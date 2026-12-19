@@ -5,7 +5,7 @@ A writer's vended credential may put any object under the paths a commit needs (
 maintain vend may also delete one, and a session policy cannot refuse a put over an existing key. Measured on pylance
 13.0.0: a larger or smaller overwrite of a data file breaks every read, and a same-size one is served silently. Lance
 requires a published payload to stay immutable while a protected snapshot references it and checks none
-(``lance_docs/lance/format/table/blob.md:254-257``), so the catalog records each file a commit adds as the store holds
+(``lance_docs/lance/format/table/blob.md:282-285``), so the catalog records each file a commit adds as the store holds
 it, and the table's pass names every recorded file the store holds otherwise, or no longer holds while a retained
 version names it.
 

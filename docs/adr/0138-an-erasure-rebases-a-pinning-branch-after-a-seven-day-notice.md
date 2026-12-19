@@ -13,7 +13,7 @@ In Lance a branch lives inside the table: it is a shallow clone under the datase
 point (`lance_docs/lance/format/table/branch_tag.md:37-52`). Keeping branches in-table is what lets cleanup be driven
 by branch and tag expiry, with no forgotten copy to break an erasure (Jack Ye, "Branching and Shallow Cloning in Lance", <https://www.lancedb.com/blog/branching-and-shallow-clone>). The
 fork point holds the parent's files: "Lance ensures that cleanup does not delete files still referenced by any branch.
-Delete unused branches to allow their referenced files to be cleaned up" (`lance_docs/lance/guide/tags_and_branches.md:258-260`). A tag holds
+Delete unused branches to allow their referenced files to be cleaned up" (`lance_docs/lance/guide/tags_and_branches.md:324-328`). A tag holds
 a version the same way: "Tagged versions are exempted from the `LanceDataset.cleanup_old_versions()` process", and a
 tagged version is released only by deleting the tag (`lance_docs/lance/guide/tags_and_branches.md:102-105`).
 
@@ -38,7 +38,7 @@ Idea taken from: Lakekeeper's two-step expiry (mark first, reclaim later).
   owners have the same grace period to copy work out (owner, 2026-10-10). A branch has no update operation, so delete-and-recreate is its only
   release (`lance_docs/ns_catalog/namespace/operations/index.md:85-92`; CreateTableBranch takes `fromBranch` /
   `fromVersion`, `ns_catalog/namespace/operations/models/CreateTableBranchRequest.md:13-15`). The `reference=` keyword
-  of `create_branch` is the installed pylance 12.0.0 signature; `lance_docs/lance/guide/tags_and_branches.md:147-148` shows the call positionally. A tag
+  of `create_branch` is the installed pylance 12.0.0 signature; `lance_docs/lance/guide/tags_and_branches.md:175-176` shows the call positionally. A tag
   could instead be moved to the clean head (UpdateTableTag, `ns_catalog/namespace/operations/models/UpdateTableTagRequest.md:13-14`),
   which keeps its name; the owner chose deletion. The owner may copy work out before the deadline; a branch loses its
   fork point and a tag its name.
@@ -55,7 +55,7 @@ Idea taken from: Lakekeeper's two-step expiry (mark first, reclaim later).
   grace period:
   - the grace period ends and every pin (branch subtree, tag) is released;
   - compaction rewrites the fragments holding the subject, since a delete is a deletion file over an unchanged data
-    file until "deletions can be materialized by rewriting data files" (`lance_docs/lance/format/table/index.md:237`). Compaction
+    file until "deletions can be materialized by rewriting data files" (`lance_docs/lance/format/table/index.md:263`). Compaction
     also rewrites managed blob-v2 sidecars (inline, packed and dedicated), so their old `.blob` files go at the next
     cleanup (`prototypes/lance-erasure-and-commit-door/a4_blob_v2.py`, `a4b_blob_dedicated.py`);
   - every index over an erased column is rebuilt (`create_*_index(..., replace=True)`) or dropped, because compaction
@@ -69,7 +69,7 @@ Idea taken from: Lakekeeper's two-step expiry (mark first, reclaim later).
     the parent's base path while its files lie under the branch, a version no reader can open and `version/create`
     refuses. Index files are immutable
     (`lance_docs/lance/format/index/index.md:42-44`) and only an index built after the delete leaves the row out (`:54-57`,
-    `:264-265`). A rebuild works without compaction, and cleanup alone removes a dropped index's files. A fragment reuse
+    `:333-334`). A rebuild works without compaction, and cleanup alone removes a dropped index's files. A fragment reuse
     index never arises here: `compact_files(defer_index_remap=True)` is refused under stable row ids;
   - a later version exists and cleanup's `older_than` window passes. The delete predicate, which names the subject, is
     written to the delete version's `.txn` and to its manifest, so it leaves only when that version is superseded and
@@ -78,7 +78,7 @@ Idea taken from: Lakekeeper's two-step expiry (mark first, reclaim later).
     `retention_days` (`services/maintenance/src/maintenance/services/sweep.py:554-555`); pylance's own default is 14 days
     (pylance 13.0.0 `LanceDataset.cleanup_old_versions`: `older_than = timedelta(days=14)`). Cleanup on main never touches a branch's own `tree/<branch>/` history (LH-263).
 - Until cleanup runs, restoring a retained pre-erasure version brings the rows back, even after compaction
-  (`lance_docs/lance/format/table/transaction.md:943-958`; `prototypes/lance-erasure-and-commit-door/a5_restore.py`), so restore stays a high-privilege door.
+  (`lance_docs/lance/format/table/transaction.md:961-976`; `prototypes/lance-erasure-and-commit-door/a5_restore.py`), so restore stays a high-privilege door.
 - A tag can sit on a non-main branch (its ref at the dataset root carries `branch`), so the pin census reads the tag's
   branch as well as its version (`lance_docs/lance/format/table/branch_tag.md:101-127`; `prototypes/lance-erasure-and-commit-door/a6_tag_on_branch.py`). Cleanup on that branch raises
   when `error_if_tagged_old_versions=True`: the sweep passes False (`services/catalog/src/catalog/services/maintenance.py:394`)

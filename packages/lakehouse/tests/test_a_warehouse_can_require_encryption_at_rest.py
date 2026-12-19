@@ -5,9 +5,10 @@ code nor chart: `lance_storage_options` emitted credentials, endpoint and region
 client writing DIRECTLY to object storage — the whole point of the vending path — wrote unencrypted no
 matter what the warehouse intended.
 
-THE KEY NAMES ARE VERIFIED, NOT GUESSED. `lance_docs/lance/guide/object_store.md:322-324` lists them and their contract:
+THE KEY NAMES ARE VERIFIED, NOT GUESSED. `lance_docs/lance/guide/object_store.md:361-363` lists them and their contract:
 
-    aws_server_side_encryption   one of "AES256", "aws:kms", "aws:kms:dsse"
+    aws_server_side_encryption   one of "AES256", "aws:kms", "aws:kms:dsse", "sse-c" (rask takes the first
+                                 three: an SSE-C key would travel in every vended credential)
     aws_sse_kms_key_id           "If set, aws_server_side_encryption must be aws:kms or aws:kms:dsse"
     aws_sse_bucket_key_enabled   bucket keys for SSE
 
@@ -45,7 +46,7 @@ def _opts(*, server_side_encryption: str, sse_kms_key_id: str | None = None, sse
 
 
 def test_a_kms_key_without_a_kms_algorithm_is_refused() -> None:
-    """`lance_docs/lance/guide/object_store.md:323`, verbatim: "If set, `aws_server_side_encryption` must be `"aws:kms"` or
+    """`lance_docs/lance/guide/object_store.md:362`, verbatim: "If set, `aws_server_side_encryption` must be `"aws:kms"` or
     `"aws:kms:dsse"`." The store will not reject the pair; it will ignore the key id and encrypt with
     AES256, so the operator believes their KMS key is in use and it never was."""
     with pytest.raises(ValueError, match="aws:kms"):

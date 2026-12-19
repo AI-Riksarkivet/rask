@@ -65,7 +65,7 @@ PACKED = PREFIX + "packed"
 #: The ``packed`` values Lance 2.1 and later pack on, in any case; any other value leaves the struct's leaves as columns.
 _PACKING = frozenset({"true", "1", "yes", "on"})
 _PACKED_VALUES = _PACKING | {"false", "0", "no", "off"}
-#: A blob-v2 column's placement thresholds (`lance_docs/lance/guide/blob.md:382-383`: ``blob_field(..., inline_size_threshold=...,
+#: A blob-v2 column's placement thresholds (`lance_docs/lance/guide/blob.md:400-401`: ``blob_field(..., inline_size_threshold=...,
 #: dedicated_size_threshold=...)``). Lance takes each as "a non-negative integer that fits in usize" and refuses any
 #: other on write (pylance 13.0.0, ``blob.rs:108``), as an ``OSError`` a door would answer 500.
 _BLOB_THRESHOLDS = frozenset({PREFIX + "blob-inline-size-threshold", PREFIX + "blob-dedicated-size-threshold"})
@@ -209,7 +209,7 @@ def require_valid_field_encoding(schema: pa.Schema) -> None:
 
     Any other ``lance-encoding:`` key stays Lance's (`lance_docs/lance/format/table/schema.md` § Encoding Metadata calls the prefix its whole
     field configuration). The blob-v1 marker ``lance-encoding:blob`` is one: a 2.2 write converts it to Blob v2
-    (`lance_docs/lance/guide/data_types.md:53`, `lance_docs/lance/guide/blob.md:158`), as pylance 13.0.0 does (measured), so it
+    (`lance_docs/lance/guide/data_types.md:55`, `lance_docs/lance/guide/blob.md:158`), as pylance 13.0.0 does (measured), so it
     poisons nothing.
     """
     for field in _fields_within(schema):

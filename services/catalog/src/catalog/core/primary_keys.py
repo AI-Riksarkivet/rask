@@ -1,7 +1,7 @@
 """A table's unenforced primary key, held at every catalog door that lands rows ([[LH-243]]).
 
 Lance records the key in field metadata (`lance-schema:unenforced-primary-key`,
-`lance_docs/lance/format/table/index.md:81-104`) and checks it on no write. Measured on pylance 12.0.0 against a
+`lance_docs/lance/format/table/index.md:107-130`) and checks it on no write. Measured on pylance 12.0.0 against a
 table that declares `id` as its key: a create whose rows repeat a key commits both, an append re-using a
 held key commits it, and a merge-insert whose UNMATCHED source rows repeat a key inserts every copy. The
 format leaves enforcement to the writer ("Users can use specific workloads like merge-insert to enforce

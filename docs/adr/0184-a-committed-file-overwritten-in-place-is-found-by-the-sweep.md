@@ -12,7 +12,7 @@ table prefix. A session policy cannot refuse a put over an existing key. Measure
 committed data file with a larger or smaller one breaks every read, and one of the same size is served silently.
 
 - Lance requires a published payload to stay immutable while a protected snapshot references it, and verifies none
-  (`lance_docs/lance/format/table/blob.md:254-257`). The manifest records a data file's size and an index file's size, and
+  (`lance_docs/lance/format/table/blob.md:282-285`). The manifest records a data file's size and an index file's size, and
   no hash (`protos/fragment_metadata.proto:177`, `protos/table.proto:392-396` at v13.0.0). `Dataset.validate()` checks
   structure only (`rust/lance/src/dataset.rs:3066-3150`). Per-block CRCs are a proposal (lance-format/lance#3493), and an
   in-file checksum travels with a replaced file.

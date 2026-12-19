@@ -3,7 +3,7 @@
 A writer's vend may put over any file a commit adds under its table (``table_layout.WRITER_PUT_GLOBS``), and a maintain
 vend may also delete one. Lance checks no file's content: measured on pylance 13.0.0, a same-size overwrite of a data
 file is served silently, while Lance requires a published payload to stay immutable while a protected snapshot references
-it (``lance_docs/lance/format/table/blob.md:254-257``). The catalog records every file a commit adds, with its ETag and
+it (``lance_docs/lance/format/table/blob.md:282-285``). The catalog records every file a commit adds, with its ETag and
 size, before the version lands (``lakehouse.records.committed_files``, rows of the catalog's database), and each pass of
 the table reads them in one query and every file again off one listing of its root
 (:func:`lakehouse.storage.stored_objects.listed_identities`): a request per thousand objects, not one per file.
