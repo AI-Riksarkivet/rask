@@ -68,7 +68,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
   status notes in the same message as the next action. Stop and ask only when you cannot continue without
   the owner, or before anything destructive. Every delegated agent's report marks what it could not
   confirm and where it looked; a reviewer lists only problems it would block the merge for, each with
-  the file and line, why it is wrong, and how to show it fails.
+  the file and line, why it is wrong, and how to show it fails. A reviewer reports a finding only after tracing or
+  running what shows it, and names the input or sequence that fails: a state a Pydantic model, a Postgres constraint,
+  the OpenFGA model or the door's validation already refuses is no finding, and a second check for it is one. A claim
+  about how Lance, Postgres, OpenFGA, NATS or Kubernetes behaves cites `lance_docs/`, the source or a measurement, and a
+  finding that adds a guard, wrapper or shim names the failure observed: every finding is fixed, so a false one becomes
+  code.
 - **Four facts judge every design, GitOps first (owner, 2026-10-12 and 2026-10-18): GitOps, cloud native,
   Lance-namespace/table-idiomatic, zero trust, always.** Put them in every agent brief, every mattpocock skill step
   (`/grill-with-docs`, `/to-spec`, `/to-tickets`, `/implement`, `/tdd`, `/code-review`) and every option, naming the fact
@@ -449,7 +454,9 @@ Key facts that aren't obvious from any single file:
   drained, because a retroactive pass is a large unreviewable diff that would delete the measurements
   the prose exists to preserve. `scripts/comment_history_gate.py` enforces it on CHANGED lines only;
   its `--report` mode is an advisory whole-tree count and never gates. Passing the gate is a floor
-  under the rule, not proof of conformance — only a reader can tell the three kinds apart.
+  under the rule, not proof of conformance — only a reader can tell the three kinds apart. The reader's test: the
+  sentence makes sense to someone who saw neither the previous version nor the review that changed it, so a passage
+  is written as though the objection was never raised. A reason nobody stated or measured is left out.
 - **The code names no reference product** (owner, 2026-11-07: "I don't like you mentioning lakekeeper in code"). A
   comment, docstring, test, chart value or script states the rationale itself; the comparison with Lakekeeper (or any
   catalog the research reads) stays in questions, ADRs, `docs/`, issue bodies and commit messages.
@@ -519,5 +526,5 @@ Single-context: root `CONTEXT.md` plus `docs/adr/`. See `docs/agents/domain.md`.
 | Anything under `chart/`, a subchart or CRD, `helm upgrade`, a value that never reaches a pod, the 1 MiB release ceiling | `rask-helm` |
 | Lance's own API (write, scan, index choice) or a table's health | `lance-user-guide`, `lance-table-maintenance`: upstream's, pinned in `skills-lock.json`, `lance_docs/` still the authority. On a governed table only `doctor.py`'s read-only check applies; its compaction, index update and cleanup are rask maintenance's pass and its due list (`GET /management/v1/maintenance/due`), committed through the catalog's doors, so `maintain.py submit` never runs against the estate |
 
-These skills are maintained against the code and **will drift** — when you find a claim that contradicts a file, fix the skill in the same commit as the code.
+These skills are maintained against the code and **will drift** — when you find a claim that contradicts a file, fix the skill in the same commit as the code. A correction replaces the wrong sentence in place; the section does not grow.
 - See `.claude/README.md` for the full plugin/marketplace/MCP surface and bootstrap steps.

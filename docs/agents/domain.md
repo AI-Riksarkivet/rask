@@ -21,6 +21,14 @@ Every design, option, spec, ticket, refactor proposal and review is held to the 
 converges), **cloud native**, **Lance-namespace/table-idiomatic** (settled from `lance_docs/`) and **zero trust**. Name
 the fact each option meets or breaks; an option that breaks one is offered only with that said.
 
+Three questions then test its shape:
+
+- **Which way does it fail?** A failure that already errs safe (a refusal, a 503, nothing written) needs no mechanism
+  of its own.
+- **Does an override stand in for a default that should change?** Change the default.
+- **Does a deferred part decide a door's fields or a record's shape?** Then it is undecided, not deferred, and is
+  decided now.
+
 ## File structure
 
 Single-context repo (most repos):

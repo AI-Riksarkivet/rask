@@ -146,6 +146,9 @@ correlation layer (docs/adr/0047-the-python-estate-audit-2026-08-07-2026-09-05.m
 - **Membership is globbed, and so is test enrolment — except at the top level.** `[tool.pytest.ini_options] testpaths`
   globs `packages/*/tests` and `services/*/tests`, so a member's `tests/` runs in the root suite the moment it exists.
   An explicit list is how suites go missing while the run stays green. A new **top-level** `tests/<x>/` matches no glob and must be added to `testpaths` by hand.
+- **Generated files are outputs.** `docs/*-openapi.json` and `frontend/console/src/lib/api/generated/` (`make openapi`,
+  checked by `make openapi-check`) and what `go generate` writes under `operator/` (checked by `make operator-check`)
+  change only by changing their input and regenerating; a merge conflict inside one is resolved by regenerating it.
 
 ## When to load each reference
 
