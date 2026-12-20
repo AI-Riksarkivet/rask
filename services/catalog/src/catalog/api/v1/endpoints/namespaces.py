@@ -459,7 +459,7 @@ async def list_namespaces(
                 object_type="warehouse",
                 deadline_seconds=context.settings.fga_list_objects_deadline_seconds,
             )
-            among = None if listed is None else {obj.removeprefix("warehouse:") for obj in listed}
+            among = None if listed is None else {fga_ids.warehouse_id(obj) for obj in listed}
 
         async def fetch(after: str | None, size: int) -> list[tuple[str, list[str]]]:
             async with database.reading() as session:

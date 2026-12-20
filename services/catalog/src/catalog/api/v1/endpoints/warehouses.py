@@ -1368,18 +1368,21 @@ async def _planned(
     deleted (``NoSuchBucket``, raised by the build as :class:`OSError`). A plan that listed the warehouse's tables or
     namespaces before that delete's cascade detached them describes them after, and the backend answers each absent
     (measured on the deployed estate 2026-12-20, helm rev 281: :class:`TableNotFoundError` on a listed table, which
-    answered the plan's caller 404 while the warehouse still stood). Before its mark the plan cannot tell any of these
-    from a store fault or a missing object, so the row decides: a warehouse
-    whose delete another attempt runs, or that is gone or made again since, is answered as :func:`_start_delete` answers
-    it; any other failure stands.
+    answered the plan's caller 404 while the warehouse still stood), and so does a table a drop removed after the listing.
+    A table or namespace the plan listed and then finds absent was removed since, so it is a change of the warehouse's
+    contents whatever the row shows. A failed read of the store the plan cannot tell from a store fault before its mark,
+    so the row decides: a warehouse whose delete another attempt runs, or that is gone or made again since, is answered as
+    :func:`_start_delete` answers it; any other failure stands.
 
     Raises:
-        ConcurrentModificationError: A read of the store failed while another attempt deletes the warehouse, or after the
-            warehouse changed; retry.
+        ConcurrentModificationError: An object the plan listed was removed before it read it, or a read of the store
+            failed while another attempt deletes the warehouse, or after the warehouse changed; retry.
     """
     try:
         return await _plan_the_delete(record, asked, request=request, settings=settings, database=database, so=so)
-    except (InternalError, OSError, TableNotFoundError, NamespaceNotFoundError) as exc:
+    except (TableNotFoundError, NamespaceNotFoundError) as exc:
+        raise ConcurrentModificationError(f"warehouse {record.id!r} changed while it was deleted; retry") from exc
+    except (InternalError, OSError) as exc:
         async with database.reading() as session:
             changed = await warehouses.changed_under_its_delete(session, record)
         if changed:

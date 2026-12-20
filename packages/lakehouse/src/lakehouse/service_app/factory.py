@@ -19,6 +19,10 @@ and what it owns is the part of the boot that is identical in both:
    ``ErrorResponse`` body with its ``code`` (`lakehouse.problems.ns_errors`).
 4. The layers every request passes, outermost first (ADR 0203):
 
+   * ``entry_middleware``, the caller's own (the catalog's path reading), around the app's entry point
+     (:class:`_UncachedApp`) and outside the server span, so the instrumentation names the span by the route the path
+     the caller's layer leaves reaches: it matches its routes against the path it is handed, before any layer inside it
+     runs. Such a layer answers nothing, since an answer there would carry no trace.
    * OpenTelemetry's server span (:func:`_trace_every_request`): every request runs in a trace, the caller's
      ``traceparent`` continued where one is sent, so its id is the one correlation id (ADR 0209) the log lines, the
      audit trail, the problem body's ``instance``, the commits and the events it causes all carry. OUTERMOST, so every
@@ -59,7 +63,7 @@ from opentelemetry import trace
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from opentelemetry.sdk.trace import TracerProvider
 from starlette.middleware import Middleware
-from starlette.types import Receive, Scope, Send
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from lakehouse.governed.audit import configure_audit
 from lakehouse.problems.ns_errors import install_problem_handlers
@@ -111,9 +115,17 @@ class _UncachedApp(FastAPI):
     "Skipping FastAPI instrumentation due to unexpected middleware stack" and traces nothing).
     """
 
+    #: The caller's layers around the entry point, outermost first, outside the request's server span (``entry_middleware``).
+    entry_middleware: Sequence[Middleware] = ()
+
     @override
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        await NoStoreMiddleware(super().__call__)(scope, receive, send)
+        # The app on the scope, as Starlette's own entry sets it, so a layer here reads the app as every layer beneath does.
+        scope["app"] = self
+        app: ASGIApp = NoStoreMiddleware(super().__call__)
+        for layer in reversed(self.entry_middleware):
+            app = layer.cls(app, *layer.args, **layer.kwargs)
+        await app(scope, receive, send)
 
 
 def _trace_every_request(app: FastAPI) -> None:
@@ -204,6 +216,7 @@ def build_service_app(
     routers: Sequence[APIRouter] = (),
     inner_middleware: Sequence[Middleware] = (),
     outer_middleware: Sequence[Middleware] = (),
+    entry_middleware: Sequence[Middleware] = (),
 ) -> FastAPI:
     """Assemble one lance-plane service's FastAPI app. See the module docstring for what and why.
 
@@ -232,8 +245,8 @@ def build_service_app(
     to ``max_body_bytes``.
 
     ``inner_middleware`` are the caller's pure-ASGI layers that must run INSIDE every other layer, and
-    ``outer_middleware`` those that run inside the deadline and outside the body cap
-    (see the module docstring for the whole order).
+    ``outer_middleware`` those that run inside the deadline and outside the body cap, and ``entry_middleware`` those
+    that run outside the request's server span (see the module docstring for the whole order).
 
     ``audit_enabled`` arms the `lance.audit` compliance stream, and is REQUIRED for the same reason
     ``docs_enabled`` beside it is: a keyword with no default is enforced at every call site by the type
@@ -256,6 +269,7 @@ def build_service_app(
         openapi_url="/openapi.json" if docs_enabled else None,
         servers=[{"url": _SERVED_BESIDE_THE_SCHEMA}],
     )
+    app.entry_middleware = tuple(entry_middleware)
     if docs_enabled:
         _mount_docs(app)
     install_problem_handlers(app, log)

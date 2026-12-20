@@ -16,9 +16,11 @@ app factory installs where none is.
 
 import logging
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
+from fastapi.testclient import TestClient
 from lance_namespace import InternalError
 from opentelemetry import trace
 from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
@@ -28,6 +30,7 @@ from opentelemetry.trace import SpanKind, StatusCode
 from sqlalchemy.dialects.postgresql import insert
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from catalog.core.config import get_settings
 from catalog.core.rows import PrincipalRow
 from lakehouse.database import Database
 from tests.control_emitter_double import ControlEmitterDouble
@@ -58,6 +61,30 @@ def _database_spans(ended: tuple[ReadableSpan, ...]) -> list[ReadableSpan]:
 def _carried(span: ReadableSpan) -> str:
     """All a span says of itself as text: its name, its attributes and its status."""
     return f"{span.name} {dict(span.attributes or {})} {span.status.description or ''}"
+
+
+def test_a_request_through_the_public_prefix_is_traced_by_the_route_it_reached(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spans: InMemorySpanExporter
+) -> None:
+    """The platform's Gateway forwards a request with the catalog's public prefix on, and the catalog strips it before it
+    routes. The request's span is named by the route it reached, as the span of a request sent without the prefix is, so
+    the telemetry gateway groups the doors' requests by door whichever way a caller came in."""
+    for key, value in {
+        "LANCE_REST_IMPL": "dir",
+        "LANCE_REST_ROOT": str(tmp_path),
+        "LANCE_S3_ACCESS_KEY_ID": "test",
+        "LANCE_S3_SECRET_ACCESS_KEY": "test",
+        "LANCE_PUBLIC_PATH_PREFIX": "/api/catalog",
+    }.items():
+        monkeypatch.setenv(key, value)
+    get_settings.cache_clear()
+    from catalog.main import app
+
+    with TestClient(app) as client:
+        answers = [client.get(path).status_code for path in ("/api/catalog/v1/namespace/$/list", "/v1/namespace/$/list")]
+
+    served = [(span.name, (span.attributes or {}).get("http.route")) for span in spans.get_finished_spans() if span.kind is SpanKind.SERVER]
+    assert (answers, served) == ([200, 200], [("GET /v1/namespace/{id}/list", "/v1/namespace/{id}/list")] * 2)
 
 
 def test_a_requests_statements_are_spans_of_its_trace_carrying_no_value_they_bound(

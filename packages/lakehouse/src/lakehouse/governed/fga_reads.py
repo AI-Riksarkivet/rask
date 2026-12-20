@@ -34,7 +34,7 @@ from openfga_sdk.models.user_type_filter import UserTypeFilter
 from pydantic import BaseModel, ConfigDict, Field
 
 from lakehouse.governed.fga_ids import is_object_id, subject_of, user_object
-from lakehouse.governed.fga_resilience import DEFAULT_RETRY, RetryPolicy, UnansweredBatchItemsError, guarded
+from lakehouse.governed.fga_resilience import DEFAULT_RETRY, ONE_ATTEMPT, RetryPolicy, UnansweredBatchItemsError, guarded
 
 
 log = logging.getLogger(__name__)
@@ -416,9 +416,14 @@ async def whole_object_list(client: OpenFgaClient, *, user: str, relation: str, 
     ``pkg/server/commands/list_objects.go`` elides the deadline's error), so a short list reads as a whole one. The server's
     own time is inside the time measured here, so an answer that came back before ``deadline_seconds`` (the server's
     OPENFGA_LIST_OBJECTS_DEADLINE) was never cut there; one that took longer, or sits on the result cap, may have been.
+    A list OpenFGA did not answer is ``None`` too, asked once: the caller judges its candidates without it, and those
+    checks, retried, answer and audit an outage.
     """
     started = time.monotonic()
-    listing = await list_objects(client, user=user, relation=relation, object_type=object_type)
+    try:
+        listing = await list_objects(client, user=user, relation=relation, object_type=object_type, retry=ONE_ATTEMPT)
+    except ServiceUnavailableError:
+        return None
     elapsed = time.monotonic() - started
     if listing.truncated or elapsed >= deadline_seconds:
         log.info("openfga_list_objects_not_whole", extra={"relation": relation, "object_type": object_type, "elapsed_seconds": round(elapsed, 3)})

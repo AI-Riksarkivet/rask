@@ -26,7 +26,10 @@ in production, no OpenFGA:
   on 10 datastore connections held a check of one warehouse 1.8 s in its queue, and the warehouse listing answered p99
   4,155 ms against its 4,000 ms ceiling ([load/2026-12-20-rev282.md](load/2026-12-20-rev282.md)). Size the platform's
   OpenFGA so that leg passes against it, and set `auth.fgaListObjectsDeadline` to the `OPENFGA_LIST_OBJECTS_DEADLINE`
-  it runs with ([ADR 0237](adr/0237-the-root-listing-narrows-its-warehouses-by-openfgas-whole-list.md)).
+  it runs with ([ADR 0237](adr/0237-the-root-listing-narrows-its-warehouses-by-openfgas-whole-list.md)). Keep its
+  `OPENFGA_LIST_OBJECTS_MAX_RESULTS` at 1,000 (its default) or above: the catalog reads a ListObjects answer of 1,000
+  objects as possibly cut (`fga_reads.LIST_OBJECTS_SERVER_CAP`) and every shorter one as whole, so under a lower cap a
+  caller holding more objects than it is shown fewer warehouses, projects and roles than it may see, and nothing says so.
 
 - **A traffic policy on the Gateway that serves the chart's HTTPRoutes.** No lakehouse service limits a caller's
   request rate (the catalog sheds only concurrent writes). The door to limit first is the catalog's decision door,

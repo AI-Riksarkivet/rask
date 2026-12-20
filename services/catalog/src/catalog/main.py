@@ -29,7 +29,7 @@ from catalog.api.dependencies import app_wire
 from catalog.api.events_relay import attach_filings_resume, attach_published_keys
 from catalog.api.load_shed import WriteConcurrencyLimitMiddleware, commit_feed_seats, is_bulk_write
 from catalog.api.maintenance_mode import maintenance_refusal
-from catalog.api.path_reading import PathReadingMiddleware
+from catalog.api.path_reading import EscapedSlashRefusal, PathReadingMiddleware
 from catalog.api.refusal_gate import RefusalGate
 from catalog.api.security import authenticate, judge
 from catalog.api.signing_gate import commit_ids_ready_check, unsigned_refusal
@@ -538,7 +538,8 @@ app = build_service_app(
     bulk_bodies=BulkBodies(max_bytes=_settings.max_body_bytes, matches=is_bulk_write),
     request_deadline_seconds=_settings.request_deadline_seconds,
     inner_middleware=[Middleware(RefusalGate, refuser=maintenance_refusal), Middleware(RefusalGate, refuser=unsigned_refusal)],
-    outer_middleware=[Middleware(WriteConcurrencyLimitMiddleware, max_concurrent=_settings.max_concurrent_writes), Middleware(PathReadingMiddleware)],
+    outer_middleware=[Middleware(WriteConcurrencyLimitMiddleware, max_concurrent=_settings.max_concurrent_writes), Middleware(EscapedSlashRefusal)],
+    entry_middleware=[Middleware(PathReadingMiddleware)],
 )
 # A keyed resend whose key answered a success is answered it by the router's authorization, before its door runs.
 app.add_exception_handler(idempotency.AnsweredUnderTheKeyError, idempotency.answer_from_the_key)

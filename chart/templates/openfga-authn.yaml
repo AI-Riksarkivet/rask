@@ -43,8 +43,9 @@ data:
   subjects: {{ $subjects | quote }}
 ---
 {{- $deadline := "" }}{{- range $fga.extraEnvVars }}{{- if eq .name "OPENFGA_LIST_OBJECTS_DEADLINE" }}{{- $deadline = .value }}{{- end }}{{- end }}
-{{- if ne $deadline (toString .Values.auth.fgaListObjectsDeadline) }}
-{{- fail (printf "OpenFGA's OPENFGA_LIST_OBJECTS_DEADLINE is %q, but the catalog trusts a list answered before %q (auth.fgaListObjectsDeadline): a list OpenFGA cut at its deadline would be read as whole" $deadline (toString .Values.auth.fgaListObjectsDeadline)) }}
+{{- $trusted := include "lance.fgaListObjectsDeadline" . }}
+{{- if ne $deadline $trusted }}
+{{- fail (printf "OpenFGA's OPENFGA_LIST_OBJECTS_DEADLINE is %q, but the catalog trusts a list answered before %q (auth.fgaListObjectsDeadline): a list OpenFGA cut at its deadline would be read as whole" $deadline $trusted) }}
 {{- end }}
 {{- if .Values.auth.issuerMirror.enabled }}
 {{- $alias := "" }}{{- range $fga.extraEnvVars }}{{- if eq .name "OPENFGA_AUTHN_OIDC_ISSUER_ALIASES" }}{{- $alias = .value }}{{- end }}{{- end }}

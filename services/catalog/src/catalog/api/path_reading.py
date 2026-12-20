@@ -17,8 +17,10 @@ catalog under its public prefix (`LANCE_PUBLIC_PATH_PREFIX`) without rewriting i
 from the bytes as sent: a route rewriting the prefix rebuilds the path from its decoded form, so `%2B` and `%2F` arrive
 as `+` and `/` (measured on Traefik 3.7.8). A path without the prefix, an in-cluster caller's, is read as it is.
 
-Pure ASGI and outermost, so every layer beneath it reads the one path: the write shed, the body cap, the gates that
-classify a write by its path, routing and the doors.
+Two pure-ASGI layers. :class:`PathReadingMiddleware` wraps the app's entry point (the factory's ``entry_middleware``),
+outside the request's server span, so the span is named by the route the request reached and every layer beneath reads
+the one path: the write shed, the body cap, the gates that classify a write by its path, routing and the doors.
+:class:`EscapedSlashRefusal` answers inside the span, so its refusal carries the request's trace like every other.
 """
 
 import re
@@ -38,23 +40,34 @@ _ESCAPED_SLASH: Final = re.compile(rb"%2f", re.IGNORECASE)
 
 
 class PathReadingMiddleware:
-    """Read a request's path from the bytes its client sent: strip the catalog's public prefix, read a bare ``+`` as a
-    space, and refuse a path holding an escaped ``/`` with the spec's 400."""
+    """Read a request's path from the bytes its client sent: strip the catalog's public prefix and read a bare ``+`` as a
+    space. A path holding an escaped ``/`` is left as sent, for :class:`EscapedSlashRefusal`."""
 
     def __init__(self, app: ASGIApp) -> None:
         self._app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         raw = scope.get("raw_path") if scope["type"] == "http" else None
-        if raw is None:
+        if raw is None or _ESCAPED_SLASH.search(raw):
             await self._app(scope, receive, send)
-            return
-        if _ESCAPED_SLASH.search(raw):
-            await _escaped_slash_refusal()(scope, receive, send)
             return
         unprefixed = _without_prefix(raw, _public_prefix(scope))
         if unprefixed != raw or b"+" in raw:
             scope = {**scope, "raw_path": unprefixed, "path": unquote(unprefixed.decode("ascii").replace("+", " "))}
+        await self._app(scope, receive, send)
+
+
+class EscapedSlashRefusal:
+    """Refuse a path holding an escaped ``/`` with the spec's 400."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self._app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        raw = scope.get("raw_path") if scope["type"] == "http" else None
+        if raw is not None and _ESCAPED_SLASH.search(raw):
+            await _escaped_slash_refusal()(scope, receive, send)
+            return
         await self._app(scope, receive, send)
 
 

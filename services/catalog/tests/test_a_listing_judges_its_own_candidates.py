@@ -17,6 +17,7 @@ Every decision is the real model's, on a store of this test's own ([[LH-235]]).
 import asyncio
 import logging
 import uuid
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,7 @@ import pyarrow as pa
 import pytest
 from lance_namespace import RegisterTableRequest, connect
 from openfga_sdk import OpenFgaClient
+from openfga_sdk.exceptions import ApiException
 from openfga_sdk.models.list_objects_response import ListObjectsResponse
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
@@ -119,25 +121,32 @@ def test_the_root_lists_exactly_the_warehouses_its_caller_may_see(
     assert listed["namespaces"] == shown
 
 
-def test_the_root_judges_every_warehouse_when_openfgas_list_may_be_cut_at_its_deadline(
+async def _cut_at_the_deadline(*_args: Any, **_kwargs: Any) -> ListObjectsResponse:  # noqa: ANN401 — the SDK call's own arguments
+    await asyncio.sleep(0.05)
+    return ListObjectsResponse(objects=[])
+
+
+async def _unanswered(*_args: Any, **_kwargs: Any) -> ListObjectsResponse:  # noqa: ANN401 — the SDK call's own arguments
+    raise ApiException(status=503, reason="Service Unavailable")
+
+
+@pytest.mark.parametrize("listing", [pytest.param(_cut_at_the_deadline, id="cut-at-the-deadline"), pytest.param(_unanswered, id="unanswered")])
+def test_the_root_judges_every_warehouse_when_openfgas_list_is_not_whole(
     estate: Any,  # noqa: ANN401 — the conftest's GovernedCatalog
     catalog_database: PostgresDatabase,
     monkeypatch: pytest.MonkeyPatch,
+    listing: Callable[..., Awaitable[ListObjectsResponse]],
 ) -> None:
     """OpenFGA's ListObjects answers what it found so far once its deadline passes, with no sign that it stopped (v1.18.3,
     ``pkg/server/commands/list_objects.go``: the deadline's error is elided). An answer that took the deadline is
-    therefore no list of what the caller may see, and the root judges every warehouse instead of trusting it."""
+    therefore no list of what the caller may see, and neither is a list OpenFGA did not answer: the root judges every
+    warehouse instead, so an outage is answered, and audited, by the checks that judge them."""
     seeding.put_warehouse(catalog_database.url, {"id": "acme-wh", "project": "acme"})
     estate.store.write((estate.person("dave"), "reader", "warehouse:acme-wh"))
     from catalog.core.config import get_settings
 
     monkeypatch.setattr(get_settings(), "fga_list_objects_deadline_seconds", 0.05)
-
-    async def cut_at_the_deadline(*_args: Any, **_kwargs: Any) -> ListObjectsResponse:  # noqa: ANN401 — the SDK call's own arguments
-        await asyncio.sleep(0.05)
-        return ListObjectsResponse(objects=[])
-
-    monkeypatch.setattr(OpenFgaClient, "list_objects", cut_at_the_deadline)
+    monkeypatch.setattr(OpenFgaClient, "list_objects", listing)
 
     listed = _ok(estate, "/v1/namespace/$/list", caller="dave")
 

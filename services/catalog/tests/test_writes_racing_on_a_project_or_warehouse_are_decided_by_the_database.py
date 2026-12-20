@@ -452,11 +452,14 @@ def test_a_delete_meeting_another_deletes_purge_is_told_to_retry(
     assert answers == (200, (409, 14)), (first.text, second.text)
 
 
-def test_a_delete_whose_plan_meets_a_table_another_deletes_cascade_detached_is_told_to_retry(estate: GovernedCatalog, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A delete that listed a warehouse's tables before another delete's cascade detached them, and describes them after,
-    is told to retry while that delete runs, never that the warehouse is absent. Measured on the deployed estate
-    2026-12-20 (helm rev 281): such a delete answered 404, its plan's describe of a listed table refused TableNotFound,
-    and its caller went on as though the warehouse were gone while the other delete still ran."""
+@pytest.mark.parametrize("remover", ["another-delete", "a-table-drop"])
+def test_a_delete_whose_plan_meets_a_table_removed_since_it_listed_is_told_to_retry(
+    estate: GovernedCatalog, monkeypatch: pytest.MonkeyPatch, remover: str
+) -> None:
+    """A delete that listed a warehouse's tables before another delete's cascade detached them, or before a drop removed
+    one, and describes them after, is told to retry, never that the warehouse or a table is absent. Measured on the
+    deployed estate 2026-12-20 (helm rev 281): such a delete answered 404, its plan's describe of a listed table refused
+    TableNotFound, and its caller went on as though the warehouse were gone while the other delete still ran."""
     admin = estate.bearer(ROOT)
     body = {"id": "acme-wh", "project": "acme", "bucket": f"lake-{token_hex(4)}"}
     assert estate.client.post("/management/v1/warehouses", json=body, headers=admin).status_code == 200
@@ -477,12 +480,17 @@ def test_a_delete_whose_plan_meets_a_table_another_deletes_cascade_detached_is_t
     with ThreadPoolExecutor(max_workers=2) as pool:
         late = pool.submit(lambda: estate.client.delete(door, params=params, headers=admin))
         assert listed.reached.wait(30), "the late delete never listed the warehouse's tables"
-        running = pool.submit(lambda: estate.client.delete(door, params=params, headers=admin))
-        assert cascaded.reached.wait(30), "the running delete never finished its cascade"
-        listed.release.set()
-        told = late.result(timeout=60)
-        cascaded.release.set()
-        ended = running.result(timeout=60)
+        if remover == "a-table-drop":
+            ended = estate.client.post("/v1/table/acme-wh$ns$t/drop", headers=admin)
+            listed.release.set()
+            told = late.result(timeout=60)
+        else:
+            running = pool.submit(lambda: estate.client.delete(door, params=params, headers=admin))
+            assert cascaded.reached.wait(30), "the running delete never finished its cascade"
+            listed.release.set()
+            told = late.result(timeout=60)
+            cascaded.release.set()
+            ended = running.result(timeout=60)
 
     answers = ((told.status_code, told.json().get("code")), ended.status_code)
     assert answers == ((409, 14), 200), (told.text, ended.text)

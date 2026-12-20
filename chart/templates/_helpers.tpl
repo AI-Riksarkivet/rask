@@ -1105,16 +1105,20 @@ buckets only for keys its prefixes match (the `s3:prefix` condition, measured on
 {{- end }}
 {{- end -}}
 
+{{- define "lance.fgaListObjectsDeadline" -}}
+{{- $deadline := toString .Values.auth.fgaListObjectsDeadline }}
+{{- if not (regexMatch "^[0-9]+(\\.[0-9]+)?s$" $deadline) }}
+{{- fail (printf "auth.fgaListObjectsDeadline is %q: give it in seconds with an `s`, as `3s`" $deadline) }}
+{{- end }}
+{{- $deadline }}
+{{- end -}}
+
 {{- define "lance.governedFgaEnv" -}}
 {{- $root := index . 0 }}{{- $name := index . 1 }}
 - { name: RASK_FGA_ENABLED, value: "true" }
 {{- if include "lance.isFgaWriter" (list $root $name) }}
 - { name: RASK_FGA_API_URL, value: {{ include "lance.openfgaUrl" $root | quote }} }
-{{- $deadline := toString $root.Values.auth.fgaListObjectsDeadline }}
-{{- if not (regexMatch "^[0-9]+(\\.[0-9]+)?s$" $deadline) }}
-{{- fail (printf "auth.fgaListObjectsDeadline is %q: give it in seconds with an `s`, as `3s`" $deadline) }}
-{{- end }}
-- { name: RASK_FGA_LIST_OBJECTS_DEADLINE_SECONDS, value: {{ trimSuffix "s" $deadline | quote }} }
+- { name: RASK_FGA_LIST_OBJECTS_DEADLINE_SECONDS, value: {{ trimSuffix "s" (include "lance.fgaListObjectsDeadline" $root) | quote }} }
 {{- include "lance.governedFgaPins" $root }}
 {{- end }}
 {{- include "lance.fgaCredential" (list $root "env" $name) }}

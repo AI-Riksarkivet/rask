@@ -1354,7 +1354,8 @@ The defaults are the largest that fit: three catalog pods of twelve (`catalog.ma
 measured capacity, plus four), OpenFGA at ten, 89 of the 92 allowed. The refusal names each holder's share, so the
 operator sees which value to lower.
 
-## `{{- $deadline := toString $root.Values.auth.fgaListObjectsDeadline }}`
+## `{{- define "lance.fgaListObjectsDeadline" -}}`
 
 `auth.fgaListObjectsDeadline` is OpenFGA's own duration (`3s`), and the catalog reads it in seconds, so the render takes
-only a whole or decimal number of seconds with an `s` and hands the catalog the number (ADR 0237).
+only a whole or decimal number of seconds with an `s`; the catalog's env takes the number, and `openfga-authn.yaml`
+holds OpenFGA's env equal to the value (ADR 0237).

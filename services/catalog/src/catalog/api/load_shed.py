@@ -18,7 +18,7 @@ authenticated write behind it is shed with 429.
 A bulk write is known by its ROUTE, never by its header: the handlers take the raw body whatever the Content-Type says,
 so a write that names another media type, or none, buffers as much. pylance's stock REST client sends an insert with no
 Content-Type at all (measured on pylance 13.0.0, `RestNamespace.insert_into_table`). The path it reads is the one the outermost
-``PathReadingMiddleware`` leaves, the public prefix stripped and an escaped ``/`` already refused.
+``PathReadingMiddleware`` leaves, the public prefix stripped, and an escaped ``/`` already refused by ``EscapedSlashRefusal``.
 
 Pure ASGI (not ``BaseHTTPMiddleware``) so the reject happens before the body is read, mirroring body_limit.
 The in-flight counter is a plain int: the event loop is single-threaded and there is NO await between the

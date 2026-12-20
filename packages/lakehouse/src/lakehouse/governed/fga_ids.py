@@ -172,6 +172,18 @@ def warehouse_object(warehouse_id: str) -> str:
     return f"warehouse:{warehouse_id}"
 
 
+def warehouse_id(obj: str) -> str:
+    """The id of the warehouse ``warehouse:<id>`` names: the inverse of :func:`warehouse_object`.
+
+    Raises:
+        ValueError: ``obj`` is not a warehouse's object.
+    """
+    kind, typed, identifier = obj.partition(":")
+    if kind != "warehouse" or not typed or not identifier:
+        raise ValueError(f"{obj!r} is not a warehouse's object")
+    return identifier
+
+
 def tuple_migration_object(migration_id: str) -> str:
     """The FGA object a tuple migration's record names: ``tuple_migration:<id>`` (:func:`tuple_migration_id` reads it)."""
     return f"{_TUPLE_MIGRATION}:{migration_id}"
