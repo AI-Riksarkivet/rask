@@ -1118,7 +1118,7 @@ async def delete_warehouse(
         )
     so = context.settings.storage_options()
     asked = _DeleteAsked(warehouse_id=warehouse_id, cascade=cascade, purge_bucket=purge_bucket, force=force)
-    plan = await _plan_the_delete(record, asked, request=request, settings=context.settings, database=database, so=so)
+    plan = await _planned(record, asked, request=request, settings=context.settings, database=database, so=so)
     if record.managed_by == GIT and plan.trashed:
         # Ending a dropped table's trash record ends its undrop, which is its owner's to give up.
         waiting = sorted(entry.id for entry in plan.trashed)
@@ -1352,6 +1352,35 @@ class _DeletePlan(BaseModel):
     ns_conn: SkipValidation[LanceNamespace | None]
     subtrees: list[warehouse_removal.NamespaceSubtree]
     trashed: list[TrashRecord]
+
+
+async def _planned(
+    record: WarehouseRecord, asked: _DeleteAsked, *, request: Request, settings: Settings, database: Database, so: StorageOptions
+) -> _DeletePlan:
+    """:func:`_plan_the_delete`, told to retry where its reads of the warehouse's store fail because another delete is
+    removing what they read.
+
+    A replica whose connection holds the warehouse's namespace catalog as it stood before another delete's cascade lists
+    namespaces and tables that delete has removed, and its reads of them meet objects that delete's purge has deleted
+    (measured on the deployed estate 2026-12-20, helm rev 280: NotFound on a ``__manifest`` data file, raised as
+    :class:`InternalError`), and a replica holding no connection builds one against a bucket that delete has already
+    deleted (``NoSuchBucket``, raised by the build as :class:`OSError`). Before its mark the plan cannot tell either
+    from a store fault, so the row decides: a warehouse
+    whose delete another attempt runs, or that is gone or made again since, is answered as :func:`_start_delete` answers
+    it; any other failure stands.
+
+    Raises:
+        ConcurrentModificationError: A read of the store failed while another attempt deletes the warehouse, or after the
+            warehouse changed; retry.
+    """
+    try:
+        return await _plan_the_delete(record, asked, request=request, settings=settings, database=database, so=so)
+    except (InternalError, OSError) as exc:
+        async with database.reading() as session:
+            changed = await warehouses.changed_under_its_delete(session, record)
+        if changed:
+            raise ConcurrentModificationError(f"warehouse {record.id!r} changed while it was deleted, or another delete of it runs; retry") from exc
+        raise
 
 
 async def _plan_the_delete(

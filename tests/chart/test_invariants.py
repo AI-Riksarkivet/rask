@@ -725,7 +725,7 @@ def test_the_catalogs_pool_holds_a_connection_for_each_write_it_admits_at_once()
     """Each admitted write announces through the catalog's database after its commit, one transaction after another, so
     a pool smaller than the writes admitted at once queues them; measured 2026-11-30, LH-624's design note § Connections.
     The chart derives the size from `catalog.maxConcurrentWrites` unless git sets one."""
-    derived = _env_by_component(_rendered_docs("catalog.maxConcurrentWrites=10"), "catalog")
+    derived = _env_by_component(_rendered_docs("catalog.maxConcurrentWrites=10", "postgres.maxConnections=200"), "catalog")
     pinned = _env_by_component(_rendered_docs("postgres.catalog.pool.size=7"), "catalog")
 
     assert (derived["RASK_DATABASE_POOL_SIZE"], pinned["RASK_DATABASE_POOL_SIZE"]) == ("14", "7")

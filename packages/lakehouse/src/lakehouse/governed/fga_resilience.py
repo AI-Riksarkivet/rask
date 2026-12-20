@@ -90,7 +90,7 @@ class UnansweredBatchItemsError(Exception):
     The SDK reports such an item as ``allowed=False``, so reading the verdict alone turns an OpenFGA
     fault into a denial. It is transient only when no item names an ``input_error``: an input fault is
     the per-item form of the 400 :func:`lakehouse.governed.fga_reads.check` does not retry, and it recurs on every attempt. The split
-    is not exact on the deployed engine: with ``weighted_graph_check``, OpenFGA v1.18.3 reports an object
+    is not exact on every engine: with ``weighted_graph_check``, OpenFGA v1.18.3 reports an object
     carrying a control character as ``internal_error`` (measured), which :func:`lakehouse.governed.fga_ids.is_object_id` keeps from
     ever being sent.
     """

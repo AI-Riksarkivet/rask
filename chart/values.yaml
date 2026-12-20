@@ -64,6 +64,13 @@ readOnlyWindow: false
 # -- Peers whose x-forwarded-* headers uvicorn trusts in every pod the route reaches (--forwarded-allow-ips). Set to the Gateway data plane's pod CIDR; `*` is refused.
 forwardedAllowIps: 127.0.0.1
 
+# A Gateway reuses an idle backend connection for as long as it pools one, and a pod that closes it first races the
+# Gateway's next request on it: the Gateway answers that request 502 itself, with no rask body, and a stock Lance client
+# fails the write it was part of (measured 2026-12-19 on uvicorn's 5 s default behind Traefik, XC-244). The default
+# outlasts Traefik's 90 s `idleConnTimeout` and Envoy's 1 h upstream idle timeout (kgateway, Envoy Gateway, Istio).
+# -- Seconds uvicorn keeps an idle connection open in every pod the route reaches (--timeout-keep-alive); must exceed the Gateway's idle timeout for its backend connections.
+backendKeepAliveSeconds: 3700 # @schema type: integer; minimum: 1
+
 services:
   # ==== lance-ns lakehouse apps (templates/services.yaml; share the catalog image, different entrypoint) ====
   catalog:
@@ -84,8 +91,8 @@ services:
     requestThreads: 24 # @schema type: integer; minimum: 6; maximum: 256
     # -- The catalog's app id: its secret-store role (`<release>-<id>`), its bus user and its OTel service.
     appId: catalog
-    # -- Replica count of the catalog. Not rendered while autoscaling.enabled: the HPA owns the count.
-    replicas: 1 # stateless — scale freely in prod (the prod overlay bumps these); HA via podDisruptionBudget
+    # -- Replica count of the catalog where `autoscaling.enabled` is off. Not rendered while it is on: the HPA owns the count.
+    replicas: 1
 # Image registry/tag shared by every first-party container, PLUS the per-image lance-ns block so
 image:
   # A REGISTRY, e.g. ghcr.io/<org>/<repo> or localhost:5000. Required — see `rask.image` in
@@ -478,9 +485,12 @@ catalog:
   # Retry-After, shed before a body byte is buffered. Each admitted write also holds a request thread while it
   # commits, so the cap and the four threads that may wait for a commit turn together stay below
   # services.catalog.requestThreads (the render refuses otherwise, and refuses 0, which admits every write); prod
-  # lowers it further to fit the catalog memory tier — values-prod.yaml states the sizing formula.
+  # lowers it further to fit the catalog memory tier — values-prod.yaml states the sizing formula. Eight is what one
+  # 1-CPU pod serves: measured 2026-12-19 and 2026-12-20 (XC-244), eight mixed clients held a pod at its CPU limit, so
+  # a ninth write admitted only queues; and the cap sizes the pod's database pool (`postgres.catalog.pool.size`), which
+  # every replica keeps full.
   # -- Cap on concurrent in-flight Arrow-IPC writes; over it the catalog answers 429 + Retry-After. Peak buffer memory is this times `maxBodyBytes`.
-  maxConcurrentWrites: 16 # @schema type: integer; minimum: 1
+  maxConcurrentWrites: 8 # @schema type: integer; minimum: 1
   # The commit feed (GET /management/v1/commit-events) scales apart from the write path (ADR 0231): a page of 500
   # parses, checks and judges up to 500 announcements on the replica that serves it. Measured 2026-12-01 on the dev
   # estate, one catalog pod at one CPU: eight followers paging 500 events each slowed an unrelated read from 37 ms to
@@ -942,12 +952,20 @@ autoscaling:
   # to 0.4 CPU. MEASURED 2026-11-24 (XC-204, helm rev 106, after the Service lost its affinity in LH-601): sixteen stock
   # writers through `version/create` landed 1.29, 2.54 and 5.20 commits a second at one, two and four catalog replicas,
   # every pod near its limit at one and two, so replicas now add throughput in proportion and this autoscaler scales it.
-  # -- Renders a CPU-based HPA for the catalog, whose Deployment then renders no `replicas` (the HPA owns the count). Needs metrics-server; off by default.
-  enabled: false # opt-in; needs metrics-server. Targets the catalog.
+  # ON BY DEFAULT because one pod is not the capacity an estate can be left at (XC-244, measured 2026-12-19 on helm rev
+  # 277): sixteen mixed clients held one pod at its 1-CPU limit, a stock append's attempts took about 10 s, and one append
+  # in 1,205 spent Lance's 30 s commit-retry budget on a single conflict and failed unapplied; at two pods none did. Without
+  # metrics-server the autoscaler still holds `minReplicas`.
+  # -- Renders a CPU-based HPA for the catalog, whose Deployment then renders no `replicas` (the HPA owns the count). Scaling past `minReplicas` needs metrics-server.
+  enabled: true
   # -- HPA minimum replicas for the catalog.
   minReplicas: 2
-  # -- HPA maximum replicas for the catalog.
-  maxReplicas: 5
+  # The ceiling is the catalog's database's, not its CPU's: every pod keeps its pool full while idle, so the render
+  # refuses a maximum whose worst case outgrows `postgres.maxConnections` (`lance.databaseConnections`). Measured
+  # 2026-12-20 (XC-244, helm rev 279): a load drive scaled the catalog to 5 pods of 20 connections each, beside
+  # OpenFGA's 30, and the 100-connection development Postgres refused every new login, then died out of memory.
+  # -- HPA maximum replicas for the catalog; the render refuses one whose database connections do not fit `postgres.maxConnections`.
+  maxReplicas: 3
   # Meaningful only against the pod's CPU REQUEST, never its limit — see resources.catalog,
   # which exist because the shared `default` tier made this percentage measure 35 millicores.
   # -- HPA target CPU as a percentage of the pod's CPU request (not its limit).
@@ -1452,32 +1470,13 @@ openfga: # @schema skipProperties: true; additionalProperties: true
   image:
     # -- OpenFGA image tag for the subchart server and for rask's own migrate Job (templates/openfga-migrate.yaml), so schema and binary match.
     tag: v1.18.3
-  # THE FEATURE this upgrade is for. `weighted_graph_check` puts Check on the weighted-graph
-  # algorithm now instead of waiting for it to become the default — OpenFGA is moving every query
-  # endpoint onto it and will remove the legacy fallback (openfga.dev, 2026-07-21). Turning it on is
-  # safe to turn on whatever the model holds: an incompatible model silently FALLS BACK to the legacy
-  # algorithm rather than breaking, and 1.18.x logs a diagnostic when v2 would differ from v1, so the
-  # flag is also the cheapest way to find out where the two differ. WHAT THE MODEL HOLDS (`model.fga`,
-  # read 2026-11-13): intersections (`and`) in the grant-option and move verbs and exclusions
-  # (`but not`) in the managed-access rules, on `warehouse`, `namespace` and `table`. So the grant and
-  # move verbs are the ones to read that diagnostic for; the data verbs (`can_read_data`,
-  # `can_get_metadata`, `visible_below`) are unions and tuple-to-usersets alone, and every multi-type
-  # tuple-to-userset resolves on every allowed parent type.
-  #
-  # NOT set here, deliberately: `pipeline_list_objects` is already the DEFAULT since v1.11.6, and
-  # `datastore_throttling` changes behaviour under load on a Postgres THREE consumers share — decide
-  # that one against measurements, not by switching it on blind.
-  #
-  # WHY AN ENV VAR AND NOT `experimentals:` — 0.3.9's values.schema.json ENUMERATES the four flags it
-  # knew about and `weighted_graph_check` post-dates it, so `experimentals: [weighted_graph_check]`
-  # fails schema validation before a single template renders. That is not a helm-4 quirk: `helm lint
-  # chart` and `helm template chart` both die on it under the CI-pinned 3.16.4 as well. `extraEnvVars`
-  # carries no enum, the subchart appends it verbatim to the server container's env, and
-  # OPENFGA_EXPERIMENTALS is the EXACT variable `experimentals:` renders (deployment.yaml, `join ","`)
-  # — so the binary is configured identically. It also reaches the subchart's bundled migrate
-  # container, which is inert here: datastore.applyMigrations is false and templates/openfga-migrate.yaml
-  # owns migration instead. Move this back to `experimentals:` when the subchart reaches a version whose
-  # enum lists the flag; that bump is blocked on Chart.lock (see chart/Chart.yaml under openfga).
+  # OpenFGA RUNS ITS DEFAULT CHECK RESOLVER: no experimental flag is set. Measured 2026-12-20 on v1.18.3 against
+  # Postgres, with the dev estate's store copied (2,315 tuples, 41 warehouses) and one BatchCheck of
+  # `can_get_metadata` on every warehouse for a user holding none: with `weighted_graph_check` on, four such batches at
+  # once each hit the 3 s request deadline with 31 to 41 of their 41 items in error, at 10 and at 30 datastore
+  # connections alike, and one batch alone did so at 10; the default resolver answered four at once in 1.2 s at 10
+  # connections with every item answered. A refused item answers the catalog's listing 503, so a non-admin's root
+  # listing failed on an estate of 41 warehouses.
   #
   # THE ISSUER ALIAS rides here because the subchart has no value for it. A token's `iss` is the cluster
   # issuer while OpenFGA fetches keys from the mirror (`authn.oidc.issuer` below), and OpenFGA accepts an
@@ -1494,10 +1493,8 @@ openfga: # @schema skipProperties: true; additionalProperties: true
   # OpenFGA reads the list into its env at start, and a ConfigMap edit restarts nothing, so a running server keeps
   # admitting a client the chart no longer names until its pod is replaced: `podAnnotations` below makes the pod
   # template name the clients, so a change to them replaces it.
-  # -- Subchart passthrough env: OPENFGA_EXPERIMENTALS=weighted_graph_check, the OIDC issuer alias, and the subject allow-list from `rask-openfga-authn`.
+  # -- Subchart passthrough env: the OIDC issuer alias, and the subject allow-list from `rask-openfga-authn`.
   extraEnvVars:
-    - name: OPENFGA_EXPERIMENTALS
-      value: weighted_graph_check
     - name: OPENFGA_AUTHN_OIDC_ISSUER_ALIASES
       value: *serviceAccountIssuer
     - name: OPENFGA_AUTHN_OIDC_SUBJECTS
@@ -1581,28 +1578,15 @@ openfga: # @schema skipProperties: true; additionalProperties: true
     # not a side effect of a version bump.
     applyMigrations: false
     waitForMigrations: false
-    # THE SHARE OF A SERVER, declared rather than inherited ([[XC-016]]). A stock Postgres admits
-    # `max_connections=100`, the development fixture's and many a platform's, so
-    # openfga's pool is declared as a share of that server rather than left at the driver's default.
+    # THE SHARE OF A SERVER, declared rather than inherited ([[XC-016]]): OpenFGA's pool is one of the holders the
+    # render counts against `postgres.maxConnections` (`lance.databaseConnections`), so it is chosen, not pgxpool's
+    # default ceiling of 30. MEASURED 2026-09-23, twelve samples over 2.5 minutes spanning a maintenance sweep tick:
+    # OpenFGA held 28 connections, all idle, none active, in every sample; and 2026-12-20, under a load drive of 16
+    # clients (XC-244): 30 held, none active. Ten leaves its checks a connection each for far more than that.
     #
-    # MEASURED 2026-09-23, twelve samples over 2.5 minutes spanning a maintenance sweep tick: openfga
-    # held **28 connections, all idle, 0 active, every sample**; the server 49 of 100, 21 of them held
-    # by its other consumers and an operator's session. So there is no contention here, and RAISING the pool — which
-    # this row originally proposed — would buy nothing. What is real is that one component holds 28% of
-    # a shared budget because pgxpool's default ceiling is 30 and nobody chose it.
-    #
-    # 30 keeps the ceiling that has never been approached, now as a decision.
-    #
-    # `maxIdleConns: 10` DOES NOT REDUCE WHAT IS HELD, measured after deploying it: the pod carries
-    # both variables and the pool sits at 30 idle, stable across six samples over 90s — it grew from
-    # 28 to its new explicit ceiling rather than shrinking to 10. So this pair bounds the pool and does
-    # not return budget; reaping idle connections needs `connMaxIdleTime`, which the 0.3.12 schema also
-    # exposes and which nothing here has measured. It is left unset rather than guessed at.
-    #
-    # `tests/chart/test_the_shared_postgres_budget_is_declared.py` holds the arithmetic — this ceiling
-    # plus what the others hold must fit inside 75% of the server — so a later "just raise it" is
-    # refused by a number rather than by memory.
-    maxOpenConns: 30
+    # `maxIdleConns` below `maxOpenConns` returns nothing, measured: the pool grew to its open ceiling and stayed there
+    # idle. Reaping idle connections needs `connMaxIdleTime`, which nothing here has measured, so it is left unset.
+    maxOpenConns: 10
     maxIdleConns: 10
 
 # === Postgres: the catalog's database and OpenFGA's datastore, the platform's or the dev fixture (deploy/fixtures/postgres)
@@ -1618,6 +1602,10 @@ postgres:
   externalHost: ""
   # -- Port of the Postgres the catalog, its migration Job, OpenFGA and its migrate Job dial.
   port: 5432
+  # -- The server's `max_connections`, the development fixture's and a stock server's 100. The render refuses values whose worst case (every Deployment at its most replicas plus a rollout's surge, each pod's pool full, a readiness login per pod, one lock login per catalog timer, the migration Jobs) exceeds it less `reservedConnections` (`lance.databaseConnections`). A platform with a larger server, or a pooler in front, declares its own.
+  maxConnections: 100 # @schema type: integer; minimum: 1
+  # -- Connections the render leaves to what it cannot count: the server's `superuser_reserved_connections` (3 by default), an operator's session, the secret store's issuer login, a fixture's provisioning Job, and the logins catalog replicas take for a moment while racing for one timer's window.
+  reservedConnections: 8 # @schema type: integer; minimum: 0
   tls:
     ca:
       # -- ConfigMap holding the CA certificate the platform's Postgres presents a chain to, when no root in the image's trust store signs it. Every pod that dials the catalog's database verifies the server's certificate for `externalHost` (`verify-full`) against it, or against the image's trust store when it is empty. Refused with `enabled`, whose development Postgres serves no TLS inside the namespace (ADR 0220), and beside the chart's own OpenFGA or the development store, which cannot mount it.

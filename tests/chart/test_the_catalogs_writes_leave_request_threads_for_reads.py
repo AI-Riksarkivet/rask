@@ -22,7 +22,7 @@ def test_the_catalog_is_told_its_thread_pool_and_a_write_cap_below_it() -> None:
 
     told = env_of(catalog)
 
-    assert (told["LANCE_REQUEST_THREADS"], told["LANCE_MAX_CONCURRENT_WRITES"]) == ("24", "16")
+    assert (told["LANCE_REQUEST_THREADS"], told["LANCE_MAX_CONCURRENT_WRITES"]) == ("24", "8")
 
 
 def test_a_write_cap_that_with_the_turn_waiters_reaches_the_pool_fails_the_render() -> None:
@@ -30,7 +30,14 @@ def test_a_write_cap_that_with_the_turn_waiters_reaches_the_pool_fails_the_rende
     with them is refused here, and :func:`test_the_largest_write_cap_the_catalog_takes_renders` holds the other side."""
     with pytest.raises(subprocess.CalledProcessError) as refused:
         render_chart_text(
-            REPO / "chart", *_BASE, "--set", "services.catalog.requestThreads=24", "--set", f"catalog.maxConcurrentWrites={24 - COMMIT_TURN_THREAD_WAITERS}"
+            REPO / "chart",
+            *_BASE,
+            "--set",
+            "services.catalog.requestThreads=24",
+            "--set",
+            f"catalog.maxConcurrentWrites={24 - COMMIT_TURN_THREAD_WAITERS}",
+            "--set",
+            "postgres.maxConnections=200",
         )
 
     assert "must stay below services.catalog.requestThreads" in refused.value.stderr, refused.value.stderr[-600:]
@@ -39,7 +46,9 @@ def test_a_write_cap_that_with_the_turn_waiters_reaches_the_pool_fails_the_rende
 def test_the_largest_write_cap_the_catalog_takes_renders() -> None:
     largest = str(24 - COMMIT_TURN_THREAD_WAITERS - 1)
 
-    rendered = render(*_BASE, "--set", "services.catalog.requestThreads=24", "--set", f"catalog.maxConcurrentWrites={largest}")
+    rendered = render(
+        *_BASE, "--set", "services.catalog.requestThreads=24", "--set", f"catalog.maxConcurrentWrites={largest}", "--set", "postgres.maxConnections=200"
+    )
 
     (catalog,) = [container for name, process, container in containers(rendered) if f"{name}/{process}" == "Deployment/rask-catalog/catalog"]
     assert env_of(catalog)["LANCE_MAX_CONCURRENT_WRITES"] == largest

@@ -55,6 +55,7 @@ import boto3
 import botocore.exceptions
 import httpx2
 import psycopg
+import pyarrow as pa
 import pytest
 from lance_namespace import ListNamespacesRequest, ServiceUnavailableError
 from moto.core.models import DEFAULT_ACCOUNT_ID
@@ -67,8 +68,10 @@ from catalog.api.ticks import Tick
 from catalog.api.v1.endpoints import projects as project_doors
 from catalog.api.v1.endpoints import warehouses as warehouse_doors
 from catalog.core.config import get_settings
+from catalog.core.namespace import NamespaceConnections
 from catalog.services import request_lease, roles, warehouses
 from catalog.services.request_lease import LEASE
+from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.database import Database
 from lakehouse.governed import fga_writes
 from lakehouse.records.warehouse_records import WarehouseRecord
@@ -379,6 +382,74 @@ def test_a_delete_past_its_lease_keeps_it_by_the_next_step_it_takes(
 
     answers = (first.status_code, (second.status_code, second.json().get("code")))
     assert (answers, seeding.read_warehouse(two_connections.url, "acme-wh")) == ((200, (409, 14)), None), (first.text, second.text)
+
+
+def _held_with_no_manifest_data(monkeypatch: pytest.MonkeyPatch, store: Any, bucket: str, wait: Callable[[], None]) -> None:  # noqa: ANN401 — boto3's client
+    """Hold the first delete once its purge, deleting one object at a time, has left the namespace catalog no data file."""
+    monkeypatch.setattr(stored_objects, "DELETE_BATCH", 1)
+    delete = stored_objects.delete_objects
+
+    def deleted_then_held(uri: str, storage_options: StorageOptions, paths: list[str]) -> None:
+        delete(uri, storage_options, paths)
+        left = store.list_objects_v2(Bucket=bucket, Prefix="__manifest/data/")
+        if any("__manifest/data/" in path for path in paths) and not left.get("Contents"):
+            wait()
+
+    monkeypatch.setattr(stored_objects, "delete_objects", deleted_then_held)
+
+
+def _held_with_the_bucket_gone(monkeypatch: pytest.MonkeyPatch, _store: Any, _bucket: str, wait: Callable[[], None]) -> None:  # noqa: ANN401 — boto3's client
+    """Hold the first delete once its purge has deleted the bucket, before it ends the warehouse's row."""
+    purge = warehouses.purge_bucket
+
+    def purged_then_held(*args: Any, **kwargs: Any) -> int:  # noqa: ANN401 — the purge's own arguments
+        removed = purge(*args, **kwargs)
+        wait()
+        return removed
+
+    monkeypatch.setattr(warehouses, "purge_bucket", purged_then_held)
+
+
+@pytest.mark.parametrize(
+    ("hold", "stale_replica"),
+    [
+        # A replica that read the namespace catalog before the cascade lists what is gone, and its reads fail.
+        pytest.param(_held_with_no_manifest_data, True, id="a-stale-replica-mid-purge"),
+        # A replica holding no connection builds one against a bucket that no longer exists, and the build fails.
+        pytest.param(_held_with_the_bucket_gone, False, id="a-fresh-replica-after-the-bucket"),
+    ],
+)
+def test_a_delete_meeting_another_deletes_purge_is_told_to_retry(
+    estate: GovernedCatalog, moto_url: str, monkeypatch: pytest.MonkeyPatch, hold: Callable[..., None], *, stale_replica: bool
+) -> None:
+    """A delete of a warehouse whose earlier delete is emptying its bucket, served by another replica, is told to retry,
+    as a delete meeting another's mark is, and the earlier one ends the warehouse. Measured on the deployed estate
+    2026-12-20 (helm rev 280): such a delete answered 500 code 18, its plan's read of a table it still listed refused
+    NotFound on a ``__manifest`` data file the purge had deleted."""
+    admin = estate.bearer(ROOT)
+    body = {"id": "acme-wh", "project": "acme", "bucket": f"lake-{token_hex(4)}"}
+    assert estate.client.post("/management/v1/warehouses", json=body, headers=admin).status_code == 200
+    assert estate.client.post("/v1/namespace/acme-wh$ns/create", json={}, headers=admin).status_code == 200
+    rows = encode_arrow_stream(pa.table({"id": pa.array([1], pa.int64())}))
+    made = estate.client.post("/v1/table/acme-wh$ns$t/create", content=rows, headers={**admin, "Content-Type": ARROW_STREAM_MEDIA_TYPE})
+    assert made.status_code == 200, made.text
+    # The replica that served the creates holds its connection to the warehouse's root; the first delete runs on another.
+    state = app_of(estate.client).state
+    replica = state.connections if stale_replica else NamespaceConnections()
+    monkeypatch.setattr(state, "connections", NamespaceConnections())
+    gate = _Gate()
+    hold(monkeypatch, _store(moto_url), body["bucket"], gate.wait_once)
+    door, params = "/management/v1/warehouses/acme-wh", {"cascade": "true", "purge_bucket": "true"}
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        running = pool.submit(lambda: estate.client.delete(door, params=params, headers=admin))
+        assert gate.reached.wait(30), "the first delete never reached the point it waits at"
+        monkeypatch.setattr(state, "connections", replica)
+        second = estate.client.delete(door, params=params, headers=admin)
+        gate.release.set()
+        first = running.result(timeout=60)
+
+    answers = (first.status_code, (second.status_code, second.json().get("code")))
+    assert answers == (200, (409, 14)), (first.text, second.text)
 
 
 _WAREHOUSE_GRANT = ("/management/v1/warehouse/acme-wh/access/grant", "POST", {"user": "dex~erin", "relation": "reader"})

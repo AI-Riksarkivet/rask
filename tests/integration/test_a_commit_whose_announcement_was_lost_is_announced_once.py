@@ -33,6 +33,7 @@ store refusing one author record, and one version's transaction reading as none.
 import json
 import logging
 import os
+import shutil
 import struct
 from collections import Counter
 from collections.abc import Callable, Generator, Mapping
@@ -401,10 +402,32 @@ def test_a_lost_announcement_is_announced_after_one_tick_exactly_once(  # noqa: 
             superuser.execute("DELETE FROM rask.commit_marks WHERE table_uuid = %s", (floored_uuid,))
         assert reconcile().unauthored == 0
 
+        # A table its warehouse's delete removes while the walk reads it: the delete owes the table's deregister on its row and
+        # purges its bytes after the walk listed the table's versions and before it opens one. The table has left, so its
+        # read is no read the walk failed to make (measured 2026-12-20 on the dev estate: three tables of warehouses being
+        # purged counted unreadable, each within a second of its bucket's purge).
+        assert catalog.post("/v1/table/lance_catalog$db$gone/create", content=_rows(0, 1), headers=_ARROW).status_code == 200
+        gone = catalog.post("/v1/table/lance_catalog$db$gone/describe", json={"vend_credentials": False}).json()
+        gone_at = Path(str(gone["location"]).removeprefix("file://"))
+
+        def removed_once_listed(dataset: lance.LanceDataset, version: int | str | tuple[str | None, int | None]) -> lance.LanceDataset:
+            if str(dataset.uri).rstrip("/").endswith(gone_at.name):
+                monkeypatch.setattr(lance.LanceDataset, "checkout_version", real_checkout)
+                seeding.owe_table_step(catalog_database.url, gone["properties"][UUID_PROPERTY], step="deregister", by="a warehouse's delete")
+                shutil.rmtree(gone_at)
+            return real_checkout(dataset, version)
+
+        monkeypatch.setattr(lance.LanceDataset, "checkout_version", removed_once_listed)
+        caplog.clear()
+        with caplog.at_level(logging.ERROR, logger="catalog.api.commit_reconcile"):
+            left = catalog_tick(catalog_url, commit_reconcile.walk)
+        assert not gone_at.exists()
+        assert (left.unreadable, [record.getMessage() for record in caplog.records if record.name == "catalog.api.commit_reconcile"]) == (0, []), left
+
     assert [amount for amount, _ in counted.added] == [1, 1, 1, 1, 1]
     # The create, both inserts the catalog recorded, the refused one, the registered table's insert, the late table's
-    # create and insert, and the floored table's create.
-    assert [amount for amount, _ in unrecorded.added] == [0, 0, 1, 0, 0, 0, 0, 0]
+    # create and insert, the floored table's create, and the removed table's create.
+    assert [amount for amount, _ in unrecorded.added] == [0, 0, 1, 0, 0, 0, 0, 0, 0]
     assert [dict(attributes or {}) for _, attributes in counted.added] == [
         {"lance.catalog.operation": "create_table"},
         {"lance.catalog.operation": "insert"},

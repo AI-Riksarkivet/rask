@@ -28,7 +28,8 @@ all the same, so the tick does not announce it again either.
 Each find is counted on ``catalog.commit_reconcile.reannounced``, each version the catalog recorded no author for on
 ``catalog.commit_reconcile.unauthored``, and each ref whose log could not be read on ``catalog.commit_reconcile.unreadable``,
 as is each table the store did not describe, and each table whose recorded commits the database did not answer; each
-pages (`deploy/alerting/rules.yml`).
+pages (`deploy/alerting/rules.yml`). A table that left while the pass read it (its row gone, dropped, or owing the
+deregister its warehouse's delete makes before it purges the bytes) is no read the pass failed to make, and is not counted.
 
 The same tick watches every released erasure obligation for a late derived table (ADR 0183 §5,
 `catalog.services.erasure_derived.watch_released`): a table derived from the erased one, written before the release and
@@ -64,7 +65,7 @@ from uuid import UUID
 
 from fastapi import Request
 from fastapi.concurrency import run_in_threadpool
-from lance_namespace import DescribeTableRequest, NamespaceNotFoundError, PermissionDeniedError, TableNotFoundError
+from lance_namespace import DescribeTableRequest, NamespaceNotFoundError, PermissionDeniedError, ServiceUnavailableError, TableNotFoundError
 from opentelemetry import metrics
 from pydantic import BaseModel, ConfigDict, Field, SkipValidation
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -433,6 +434,19 @@ class _Reconciled(BaseModel):
         )
 
 
+async def _left(table: _LiveTable, *, database: Database) -> bool:
+    """Whether ``table`` left after the pass found it live: its row is gone, dropped, holds another location, or owes the
+    deregister a door or its warehouse's delete is making, which removes its bytes. A read that failed on a table that
+    left is no read the pass failed to make; one whose row the database did not answer is counted as one."""
+    table_uuid = str(table.uuids.table_uuid)
+    try:
+        async with database.reading() as session:
+            row = (await table_rows.of_uuids(session, [table_uuid])).get(table_uuid)
+    except ServiceUnavailableError:
+        return False
+    return row is None or row.dropped or row.path != claimed_path(table.location) or row.owed_step == "deregister"
+
+
 async def _reconcile_table(table: _LiveTable, *, tick_pass: _Pass) -> _Reconciled:
     """Announce every committed version of ``table`` past the grace the catalog has no record of announcing, and count
     what it did."""
@@ -453,6 +467,9 @@ async def _reconcile_table(table: _LiveTable, *, tick_pass: _Pass) -> _Reconcile
             )
         )
     except Exception as exc:  # noqa: BLE001 — one table this tick cannot read must not stop the others
+        if await _left(table, database=tick_pass.database):
+            log.info("commit_reconcile_table_left", extra={"table": table.segments, "error": str(exc)[:300]})
+            return _Reconciled()
         log.error("commit_reconcile_table_failed", extra={"table": table.segments, "error": str(exc)[:300]})
         _unreadable.add(1)
         unreadable += 1

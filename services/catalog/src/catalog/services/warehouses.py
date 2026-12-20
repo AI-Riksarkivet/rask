@@ -351,6 +351,17 @@ async def mark_deleting(session: AsyncSession, read: WarehouseRecord, *, by: str
     return _written(written.mappings().first())
 
 
+async def changed_under_its_delete(session: AsyncSession, read: WarehouseRecord) -> bool:
+    """Whether the warehouse ``read`` names is no longer the one a delete read: its row gone or made again since, or its
+    delete run by another attempt within the lease (``delete_runs.LEASE``, on the database's clock)."""
+    same = select(col(WarehouseRow.id)).where(
+        col(WarehouseRow.id) == read.id,
+        col(WarehouseRow.created_at) == read.created_at,
+        delete_runs.free_for_another(col(WarehouseRow.deleting_attempt), col(WarehouseRow.deleting_since)),
+    )
+    return (await session.exec(same)).first() is None
+
+
 async def renew_its_delete(session: AsyncSession, warehouse_id: str, attempt: str) -> bool:
     """Whether ``attempt`` still runs the delete of ``warehouse_id`` (no other took it over, and no end ended it), renewing
     its lease from now where it does; the row stays locked until the transaction ends."""

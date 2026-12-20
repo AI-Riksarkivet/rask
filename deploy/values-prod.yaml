@@ -17,14 +17,8 @@ auth:
   enabled: true
 
 # --- HA (P3): multi-replica stateless services + a PodDisruptionBudget. A stateful store's HA is the platform's
-# (docs/architecture/deployment.md), not here. Optionally also set autoscaling.enabled. -----
-services:
-  catalog:
-    replicas: 2
-  # --- Scaled 2026-08-27 (open_fastapi-audit: "No PodDisruptionBudget for any front-door fleet
-  # service except the gateway, and values-prod leaves all of them single-replica"). Each of these
-  # argues at its own definition site that it scales safely, and prod then left it at one — so a node
-  # drain on a cluster upgrade was a full outage window for each.
+# (docs/architecture/deployment.md), not here. The catalog's count is its autoscaler's (`autoscaling`, on by default,
+# at least two pods). A node drain on a cluster upgrade must not take a front-door service away. -----
 # The console is the estate's UI, so a node's loss or a drain must not take it away either.
 console:
   replicas: 2

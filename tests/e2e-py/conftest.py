@@ -52,7 +52,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     for item in items:
         if _HERE in item.path.parents:
             item.add_marker(pytest.mark.e2e)
-    asked = {"chaos": config.getoption("--chaos"), "soak": config.getoption("--soak") is not None}
+    asked = {"chaos": config.getoption("--chaos"), "soak": config.getoption("--soak") is not None, "load": config.getoption("--load")}
 
     def unasked(item: pytest.Item) -> bool:
         return any(item.get_closest_marker(marker) and not wanted for marker, wanted in asked.items())
@@ -77,6 +77,12 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         action="store_true",
         default=False,
         help="run the chaos drills, which take down the dependencies of the release they run against",
+    )
+    parser.addoption(
+        "--load",
+        action="store_true",
+        default=False,
+        help="run the load legs, which take the estate's capacity for their duration and scale the catalog",
     )
     parser.addoption(
         "--keep-drive",

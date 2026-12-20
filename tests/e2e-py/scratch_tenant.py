@@ -26,10 +26,15 @@ class Tenant:
         self.tables: list[str] = []
 
     def create(self) -> None:
-        admin = self.admin
+        """Make the tenant at the catalog's doors: its project, its warehouse and then :meth:`furnish`."""
         tenants.record(self.project)
-        ok(admin.http.post(f"{CATALOG}/management/v1/projects", json={"id": self.project}))
-        ok(admin.http.post(f"{CATALOG}/management/v1/warehouses", json={"id": self.project, "project": self.project}))
+        ok(self.admin.http.post(f"{CATALOG}/management/v1/projects", json={"id": self.project}))
+        ok(self.admin.http.post(f"{CATALOG}/management/v1/warehouses", json={"id": self.project, "project": self.project}))
+        self.furnish()
+
+    def furnish(self) -> None:
+        """Make the tenant's namespace in its standing warehouse and grant the job its relations there."""
+        admin = self.admin
         ok(admin.http.post(f"{CATALOG}/v1/namespace/{self.namespace}/create", json={}))
         for relation in self.grants:
             ok(admin.http.post(f"{CATALOG}/management/v1/namespace/{self.namespace}/access/grant", json={"user": self.job.principal, "relation": relation}))

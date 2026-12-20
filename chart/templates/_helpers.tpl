@@ -630,6 +630,7 @@ topologySpreadConstraints:
 {{- end -}}
 - "--proxy-headers"
 - "--forwarded-allow-ips={{ $cidr }}"
+- "--timeout-keep-alive={{ required "backendKeepAliveSeconds" .Values.backendKeepAliveSeconds | int }}"
 {{- end -}}
 
 {{/*
@@ -1464,4 +1465,26 @@ keys_shaped() { case "$1" in *,) return 1 ;; *,*) pub_shaped "${1%%,*}" && pub_s
 {{- $docs := ternary (list "/docs" "/redoc" "/openapi.json") (list) .Values.docs.enabled -}}
 {{- $rows = append $rows (dict "prefix" (include "rask.catalogPublicPrefix" $root) "component" "catalog" "service" (printf "%s-catalog" (include "lance.fullname" $root)) "port" .Values.services.catalog.port "paths" (concat (list "/v1" "/management/v1") $docs)) -}}
 {{- toJson $rows -}}
+{{- end -}}
+
+{{- define "lance.databaseConnections" -}}
+{{- $v := .Values -}}
+{{- $catalogPods := ternary $v.autoscaling.maxReplicas $v.services.catalog.replicas $v.autoscaling.enabled | int -}}
+{{- $catalogPool := $v.postgres.catalog.pool.size | default (add $v.catalog.maxConcurrentWrites 4) | int -}}
+{{- $held := dict -}}
+{{- $_ := set $held "catalog" (add (mul (add $catalogPods (div (add $catalogPods 3) 4)) (add $catalogPool 1)) 9 1) -}}
+{{- if $v.maintenance.enabled -}}
+{{- $_ := set $held "maintenance" (mul (add ($v.maintenance.worker.replicas | int) 1) (add ($v.postgres.catalog.pool.maintenanceSize | int) 1)) -}}
+{{- end -}}
+{{- if $v.openfga.enabled -}}
+{{- $fga := $v.openfga.replicaCount | int -}}
+{{- $_ := set $held "openfga" (add (mul (add $fga (div (add $fga 3) 4)) ($v.openfga.datastore.maxOpenConns | int)) 1) -}}
+{{- end -}}
+{{- $total := 0 -}}
+{{- range $held }}{{ $total = add $total . }}{{ end -}}
+{{- $allowed := sub ($v.postgres.maxConnections | int) ($v.postgres.reservedConnections | int) -}}
+{{- if gt $total $allowed -}}
+{{- fail (printf "the database connections these values can hold at once (%d: %s) exceed postgres.maxConnections less postgres.reservedConnections (%d): lower autoscaling.maxReplicas, catalog.maxConcurrentWrites or postgres.catalog.pool.size, or openfga.datastore.maxOpenConns, or declare the larger server postgres.maxConnections names" $total (toJson $held) $allowed) -}}
+{{- end -}}
+{{- $total -}}
 {{- end -}}

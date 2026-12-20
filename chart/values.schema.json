@@ -112,11 +112,11 @@
             "type": "object",
             "properties": {
                 "enabled": {
-                    "description": "Renders a CPU-based HPA for the catalog, whose Deployment then renders no `replicas` (the HPA owns the count). Needs metrics-server; off by default.",
+                    "description": "Renders a CPU-based HPA for the catalog, whose Deployment then renders no `replicas` (the HPA owns the count). Scaling past `minReplicas` needs metrics-server.",
                     "type": "boolean"
                 },
                 "maxReplicas": {
-                    "description": "HPA maximum replicas for the catalog.",
+                    "description": "HPA maximum replicas for the catalog; the render refuses one whose database connections do not fit `postgres.maxConnections`.",
                     "type": "integer"
                 },
                 "minReplicas": {
@@ -133,6 +133,11 @@
                 }
             },
             "additionalProperties": false
+        },
+        "backendKeepAliveSeconds": {
+            "description": "Seconds uvicorn keeps an idle connection open in every pod the route reaches (--timeout-keep-alive); must exceed the Gateway's idle timeout for its backend connections.",
+            "type": "integer",
+            "minimum": 1
         },
         "backups": {
             "type": "object",
@@ -1346,9 +1351,19 @@
                     "description": "Host of the platform's Postgres, which carries the catalog's database (and OpenFGA's while the chart runs OpenFGA); the render refuses it empty with `enabled` false, and refuses both set.",
                     "type": "string"
                 },
+                "maxConnections": {
+                    "description": "The server's `max_connections`, the development fixture's and a stock server's 100. The render refuses values whose worst case (every Deployment at its most replicas plus a rollout's surge, each pod's pool full, a readiness login per pod, one lock login per catalog timer, the migration Jobs) exceeds it less `reservedConnections` (`lance.databaseConnections`). A platform with a larger server, or a pooler in front, declares its own.",
+                    "type": "integer",
+                    "minimum": 1
+                },
                 "port": {
                     "description": "Port of the Postgres the catalog, its migration Job, OpenFGA and its migrate Job dial.",
                     "type": "integer"
+                },
+                "reservedConnections": {
+                    "description": "Connections the render leaves to what it cannot count: the server's `superuser_reserved_connections` (3 by default), an operator's session, the secret store's issuer login, a fixture's provisioning Job, and the logins catalog replicas take for a moment while racing for one timer's window.",
+                    "type": "integer",
+                    "minimum": 0
                 },
                 "tls": {
                     "type": "object",
@@ -1547,7 +1562,7 @@
                             "minimum": 1
                         },
                         "replicas": {
-                            "description": "Replica count of the catalog. Not rendered while autoscaling.enabled: the HPA owns the count.",
+                            "description": "Replica count of the catalog where `autoscaling.enabled` is off. Not rendered while it is on: the HPA owns the count.",
                             "type": "integer"
                         },
                         "requestThreads": {

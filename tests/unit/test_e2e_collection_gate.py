@@ -28,17 +28,19 @@ def _collected(*args: str) -> list[str]:
     return [line for line in proc.stdout.splitlines() if line.startswith(f"{E2E_DIR}/")]
 
 
-def test_a_plain_live_drive_selects_no_chaos_drill_and_no_soak():
+def test_a_plain_live_drive_selects_no_chaos_drill_no_soak_and_no_load():
     """A chaos drill takes down the release it runs against, so it runs only where the run asks for it with `--chaos`:
     the e2e-stack lane's throwaway cluster, or an explicit drive of the deployed release (XC-095). The soak reads a drive
-    an earlier run kept, so it runs only where the run names that drive with `--soak` (XC-090). A plain drive,
-    `scripts/e2e_live.sh` with no flag or `-m phase1`, selects neither."""
+    an earlier run kept, so it runs only where the run names that drive with `--soak` (XC-090). A load leg takes the
+    estate's capacity and scales the catalog, so it runs only with `--load` (XC-244). A plain drive, `scripts/e2e_live.sh`
+    with no flag or `-m phase1`, selects none of them."""
     drills = set(_collected("-m", "chaos", "--chaos"))
     soak = set(_collected("-m", "soak", "--soak", "kept-drive.json"))
+    load = set(_collected("-m", "load", "--load"))
     plain = set(_collected()) | set(_collected("-m", "phase1"))
 
-    assert drills and soak, "no chaos drill or no soak test is selected even when the run asks for them, so this gate checks nothing"
-    assert drills.isdisjoint(plain) and soak.isdisjoint(plain)
+    assert drills and soak and load, "no chaos drill, soak or load leg is selected even when the run asks for them, so this gate checks nothing"
+    assert drills.isdisjoint(plain) and soak.isdisjoint(plain) and load.isdisjoint(plain)
 
 
 def test_a_drive_that_asks_for_the_drills_runs_them_after_every_other_test():

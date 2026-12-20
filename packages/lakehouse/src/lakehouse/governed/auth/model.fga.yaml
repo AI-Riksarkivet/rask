@@ -1992,11 +1992,10 @@ tests:
     # relation definitions, and the tuple four hundred lines up (`role:stewards#assignee` → classifier
     # on `namespace:acme_gold`) is a userset SUBJECT the file stored and then never asked about.
     #
-    # IT IS NOT AN ACADEMIC SHAPE — the estate runs `weighted_graph_check` (chart/values.yaml, via
-    # OPENFGA_EXPERIMENTALS), which replaces Check's resolution with a weighted-graph walk. Userset
-    # expansion is precisely the part of that walk that differs from the old resolver, so the flag
-    # altered a path nothing here exercised. These cases are the difference between "the estate's authz
-    # is covered" and "the estate's authz is covered for the subject shape that needed it least".
+    # IT IS NOT AN ACADEMIC SHAPE — userset expansion is where OpenFGA's Check resolvers differ (the
+    # weighted-graph resolver, `weighted_graph_check`, replaces it with a weighted walk), so these cases
+    # pin the answer whichever resolver a deployment runs. They are the difference between "the estate's
+    # authz is covered" and "the estate's authz is covered for the subject shape that needed it least".
     #
     # EVERY VALUE BELOW IS THE ENGINE'S ANSWER, NOT A PREDICTION. Each was first asserted inverted and
     # corrected to what `fga model test` returned, because two of them are not what a reader expects.

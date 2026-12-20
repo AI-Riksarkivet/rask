@@ -1325,3 +1325,31 @@ A new door a service mounts at its root is a path in its row; the gate in
 `tests/chart/test_the_cluster_route_names_one_backend_per_api_prefix.py` fails until it is, and fails on a path that
 reaches only the pod's probes. A client's own prefixes are not rows: its
 release publishes them with an HTTPRoute of its own.
+
+## `{{- define "lance.databaseConnections" -}}`
+
+The most connections this release's holders can keep on the database at once, refused at render when it outgrows
+`postgres.maxConnections` less `postgres.reservedConnections`. Measured 2026-12-20 on the dev estate (XC-244, rev 279):
+the CPU autoscaler took the catalog to five pods, each keeping its pool of twenty full while idle, and with OpenFGA's
+thirty they took every slot of the 100-connection Postgres, which refused logins ("remaining connection slots are
+reserved") and was then killed out of memory, so every door answered 503 code 17. A pod never closes an idle pooled
+connection, so the budget counts every pool full.
+
+What it counts, per holder, at the most pods a rollout can run at once:
+
+- the catalog: its maximum (`autoscaling.maxReplicas` under the autoscaler, else `services.catalog.replicas`) plus the
+  default rolling surge, a quarter rounded up, each pod holding its pool plus the readiness login; then one lock login
+  per catalog timer (nine), which a replica takes only while it claims a due window and no two replicas hold at once,
+  and the migration Job's one;
+- maintenance's worker: its replicas plus its surge of one, each holding its pool plus the readiness login;
+- OpenFGA, when the chart runs it: its replicas plus a quarter surge, each up to `openfga.datastore.maxOpenConns`, and
+  its migrate Job's one.
+
+`postgres.reservedConnections` is the headroom left for what the count leaves out: the superuser slots the server keeps
+(`superuser_reserved_connections`, 3 by default), the secret store's database engine issuing and revoking
+credentials, an operator's `psql`, and timer logins racing across replicas. The development fixture's server admits 100
+(`max_connections` default); a platform's server declares its own in `postgres.maxConnections`.
+
+The defaults are the largest that fit: three catalog pods of twelve (`catalog.maxConcurrentWrites` 8, one 1-CPU pod's
+measured capacity, plus four), OpenFGA at ten, 89 of the 92 allowed. The refusal names each holder's share, so the
+operator sees which value to lower.

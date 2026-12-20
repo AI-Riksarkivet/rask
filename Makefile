@@ -663,7 +663,9 @@ k3s-up: k3s-fixtures k3s-deps k3s-stem-check k3s-values-check ## Install fixture
 # first, which the chart's own release never renders, then the operator, in the lakehouse's namespace. k3s-up grants its
 # ServiceAccount the estate role through deploy/values-local.yaml's `operator`.
 K3S_OPERATOR_VALUES ?= deploy/operator/values-local.yaml
-k3s-operator: k3s-extra-values-check ## Install or upgrade the operator's CRD release and its own release from deploy/operator/values-local.yaml and K3S_OPERATOR_EXTRA_VALUES
+K3S_OPERATOR_NAMESPACES ?= deploy/operator/namespaces-local.yaml
+k3s-operator: k3s-extra-values-check ## Install or upgrade the operator's CRD release and its own release from deploy/operator/values-local.yaml and K3S_OPERATOR_EXTRA_VALUES, after the namespaces it watches
+	$(KUBECTL) apply $(foreach f,$(K3S_OPERATOR_NAMESPACES),-f $(f))
 	$(HELM) upgrade --install rask-operator-crds ./operator/charts/rask-operator-crds --reset-values --wait
 	$(HELM) upgrade --install rask-operator ./operator/charts/rask-operator --reset-values -f $(K3S_OPERATOR_VALUES) $(foreach f,$(K3S_OPERATOR_EXTRA_VALUES),-f $(f)) --wait --timeout 5m
 
@@ -864,7 +866,7 @@ e2e-container-deletes: ## Warehouse/project delete, cascade and the gate-before-
 # not a CI lane. `make e2e-ci` remains the governed-kind-stack entry point, and wiring the
 # security-shaped ones (edge, cas) into CI is the follow-up — it needs an edit to
 # `.github/workflows/ci.yml`, which a concurrent session is holding.
-E2E_SUITES = byo-branch byo-erasure byo-pipeline cas chaos compaction edge observability phase1 soak
+E2E_SUITES = byo-branch byo-erasure byo-pipeline cas chaos compaction edge load observability phase1 soak
 .PHONY: $(addprefix e2e-,$(E2E_SUITES))   # declared HERE, not up with the other .PHONY: make
                                           # expands a rule's prerequisites AS IT READS the line,
                                           # so referencing E2E_SUITES before this assignment
@@ -914,10 +916,17 @@ check-fast: $(OPENFGA_BIN) $(POSTGRES_STAMP) $(OPENBAO_BIN) ## The pre-push suit
 # REQUIRES its targets, rather than skipping into a green: every test in this suite skips without
 # RASK_E2E_EDGE_URL, the other-audience cases without LANCE_E2E_DEX, and a live drive with no live target is a failed
 # invocation, not a pass.
-e2e-edge:           ## Each /api prefix reaches its service through the cluster Gateway and is refused there anonymously or for another audience (needs RASK_E2E_EDGE_URL, LANCE_E2E_DEX)
+e2e-edge:           ## Each /api prefix reaches its service through the cluster Gateway and is refused there anonymously or for another audience, and the catalog keeps an idle connection open past the Gateway's idle timeout (needs RASK_E2E_EDGE_URL, LANCE_E2E_DEX, LANCE_E2E_CATALOG_URL)
 	@test -n "$(RASK_E2E_EDGE_URL)" || { echo "set RASK_E2E_EDGE_URL, e.g. make e2e-edge RASK_E2E_EDGE_URL=http://10.16.51.55 LANCE_E2E_DEX=http://localhost:8080/dex"; exit 1; }
 	@test -n "$(LANCE_E2E_DEX)" || { echo "set LANCE_E2E_DEX, the Dex the estate's issuer names, e.g. http://localhost:8080/dex"; exit 1; }
-	RASK_E2E_EDGE_URL=$(RASK_E2E_EDGE_URL) LANCE_E2E_DEX=$(LANCE_E2E_DEX) uv run pytest tests/e2e-py -m edge -v --require-live
+	@test -n "$(LANCE_E2E_CATALOG_URL)" || { echo "set LANCE_E2E_CATALOG_URL, the catalog's Service address, e.g. http://<cluster ip>:2333"; exit 1; }
+	RASK_E2E_EDGE_URL=$(RASK_E2E_EDGE_URL) LANCE_E2E_DEX=$(LANCE_E2E_DEX) LANCE_E2E_CATALOG_URL=$(LANCE_E2E_CATALOG_URL) uv run pytest tests/e2e-py -m edge -v --require-live
+e2e-load:           ## The lakehouse under a mixed load of stock clients through the Gateway (XC-244): each leg drives for RASK_LOAD_SECONDS (600) with RASK_LOAD_WORKERS (16), at 1 then 2 catalog replicas, SCALING THE LIVE CATALOG and putting it back; the numbers go to RASK_LOAD_REPORT when set (needs LANCE_E2E_CATALOG_URL, LANCE_E2E_DEX, RASK_E2E_EDGE_URL, LANCE_E2E_GREPTIME_URL and kubectl on the release's cluster; `bash scripts/e2e_live.sh -m load --require-live --load` discovers them)
+	@test -n "$(LANCE_E2E_CATALOG_URL)" || { echo "  !! e2e-load needs LANCE_E2E_CATALOG_URL, LANCE_E2E_DEX, RASK_E2E_EDGE_URL, LANCE_E2E_GREPTIME_URL — a live drive with no live target is a failed invocation, not a pass"; exit 1; }
+	@test -n "$(LANCE_E2E_DEX)" || { echo "  !! e2e-load needs LANCE_E2E_CATALOG_URL, LANCE_E2E_DEX, RASK_E2E_EDGE_URL, LANCE_E2E_GREPTIME_URL — a live drive with no live target is a failed invocation, not a pass"; exit 1; }
+	@test -n "$(RASK_E2E_EDGE_URL)" || { echo "  !! e2e-load needs LANCE_E2E_CATALOG_URL, LANCE_E2E_DEX, RASK_E2E_EDGE_URL, LANCE_E2E_GREPTIME_URL — a live drive with no live target is a failed invocation, not a pass"; exit 1; }
+	@test -n "$(LANCE_E2E_GREPTIME_URL)" || { echo "  !! e2e-load needs LANCE_E2E_CATALOG_URL, LANCE_E2E_DEX, RASK_E2E_EDGE_URL, LANCE_E2E_GREPTIME_URL — a live drive with no live target is a failed invocation, not a pass"; exit 1; }
+	LANCE_E2E_CATALOG_URL=$(LANCE_E2E_CATALOG_URL) LANCE_E2E_DEX=$(LANCE_E2E_DEX) RASK_E2E_EDGE_URL=$(RASK_E2E_EDGE_URL) LANCE_E2E_GREPTIME_URL=$(LANCE_E2E_GREPTIME_URL) uv run pytest tests/e2e-py -m load -v -s --require-live --load
 e2e-observability:  ## OTLP → GreptimeDB observability proof (needs LANCE_E2E_CATALOG_URL, LANCE_E2E_GREPTIME_URL)
 	@test -n "$(LANCE_E2E_CATALOG_URL)" || { echo "  !! e2e-observability needs LANCE_E2E_CATALOG_URL, LANCE_E2E_GREPTIME_URL — a live drive with no live target is a failed invocation, not a pass"; exit 1; }
 	@test -n "$(LANCE_E2E_GREPTIME_URL)" || { echo "  !! e2e-observability needs LANCE_E2E_CATALOG_URL, LANCE_E2E_GREPTIME_URL — a live drive with no live target is a failed invocation, not a pass"; exit 1; }

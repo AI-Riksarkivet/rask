@@ -28,6 +28,9 @@ rask:
   release: rask
   # -- Refresh interval of the ExternalSecret that delivers the password.
   refreshInterval: "1h"
+# -- The server's container resources. The memory limit holds the lakehouse's declared connection budget under load
+# (`postgres.maxConnections` in rask's chart): measured 2026-12-20 (XC-244), about 100 busy backends exceeded 512Mi and the
+# server was killed out of memory.
 resources:
   requests: { cpu: 50m, memory: 128Mi }
-  limits: { cpu: "1", memory: 512Mi }
+  limits: { cpu: "1", memory: 1Gi }

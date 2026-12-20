@@ -37,7 +37,7 @@ harness leaked into the run" and "this test is exercising the enabled path".
 
 import os
 import pathlib
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from typing import Final
 
 import pytest
@@ -698,6 +698,18 @@ def event_signer() -> type[EventSigner]:
     return EventSigner
 
 
+#: The suite's OpenFGA: in memory, its check and iterator caches on for longer than any test (:class:`OpenFgaServer`).
+_IN_MEMORY_WITH_CACHES: Final = (
+    "--datastore-engine=memory",
+    "--check-query-cache-enabled",
+    "--check-query-cache-ttl=1h",
+    "--check-iterator-cache-enabled",
+    "--check-iterator-cache-ttl=1h",
+    "--list-objects-iterator-cache-enabled",
+    "--list-objects-iterator-cache-ttl=1h",
+)
+
+
 class OpenFgaServer:
     """The pinned OpenFGA on loopback, in memory, so a test asserts who may do what rather than which relation was asked ([[LH-235]]).
 
@@ -711,7 +723,9 @@ class OpenFgaServer:
     left stale, so a test that revokes and reads again proves the read asked for a fresh answer.
     """
 
-    def __init__(self, binary: str, log_dir: pathlib.Path) -> None:
+    def __init__(self, binary: str, log_dir: pathlib.Path, *, flags: tuple[str, ...] = (), settings: Mapping[str, str] | None = None) -> None:
+        """Start ``binary`` with ``flags`` (the in-memory datastore and the long caches above when none are given) and the
+        ``OPENFGA_*`` environment ``settings``, which a flag overrides."""
         import socket
         import subprocess
         import time
@@ -734,21 +748,16 @@ class OpenFgaServer:
                     [
                         binary,
                         "run",
-                        "--datastore-engine=memory",
                         f"--http-addr=127.0.0.1:{http_port}",
                         f"--grpc-addr=127.0.0.1:{grpc_port}",
                         "--playground-enabled=false",
                         "--metrics-enabled=false",
                         "--log-level=warn",
-                        "--check-query-cache-enabled",
-                        "--check-query-cache-ttl=1h",
-                        "--check-iterator-cache-enabled",
-                        "--check-iterator-cache-ttl=1h",
-                        "--list-objects-iterator-cache-enabled",
-                        "--list-objects-iterator-cache-ttl=1h",
+                        *(flags or _IN_MEMORY_WITH_CACHES),
                     ],
                     stdout=subprocess.DEVNULL,
                     stderr=stderr,
+                    env={**os.environ, **(settings or {})},
                 )
             url = f"http://127.0.0.1:{http_port}"
             deadline = time.monotonic() + 30
@@ -770,17 +779,47 @@ class OpenFgaServer:
         self._process.wait(timeout=10)
 
 
-@pytest.fixture(scope="session")
-def openfga(tmp_path_factory: pytest.TempPathFactory) -> Iterator[OpenFgaServer]:
-    """One OpenFGA per worker; every test takes its own store on it (`openfga_store`), so session scope holds."""
+def _openfga_binary() -> str:
+    """The pinned OpenFGA server binary, failing the test when the lane has none."""
     import shutil
 
     binary = shutil.which("openfga") or str(pathlib.Path(__file__).parent / ".localbin" / "openfga")
     if not os.access(binary, os.X_OK):
         pytest.fail(f"no OpenFGA server binary on PATH or at {binary}: `make openfga` exports the pinned one")
-    server = OpenFgaServer(binary, tmp_path_factory.mktemp("openfga"))
+    return binary
+
+
+@pytest.fixture(scope="session")
+def openfga(tmp_path_factory: pytest.TempPathFactory) -> Iterator[OpenFgaServer]:
+    """One OpenFGA per worker; every test takes its own store on it (`openfga_store`), so session scope holds."""
+    server = OpenFgaServer(_openfga_binary(), tmp_path_factory.mktemp("openfga"))
     yield server
     server.close()
+
+
+@pytest.fixture
+def openfga_on_postgres(tmp_path: pathlib.Path) -> Iterator[Callable[[str, Mapping[str, str]], OpenFgaStore]]:
+    """Start the pinned OpenFGA on the Postgres database a URL names, migrated as the release's migrate Job migrates it,
+    with the ``OPENFGA_*`` settings given, and answer a fresh store on it; every server started is stopped at teardown.
+
+    For a claim about how OpenFGA answers under a deployment's own settings: its datastore pool and resolver are
+    Postgres-bound, so the in-memory `openfga` cannot show them.
+    """
+    import subprocess
+
+    binary = _openfga_binary()
+    started: list[OpenFgaServer] = []
+
+    def _start(database_url: str, settings: Mapping[str, str]) -> OpenFgaStore:
+        datastore = ("--datastore-engine=postgres", f"--datastore-uri={database_url}")
+        subprocess.run([binary, "migrate", *datastore], check=True, capture_output=True)  # noqa: S603 - the pinned binary
+        server = OpenFgaServer(binary, tmp_path, flags=datastore, settings=settings)
+        started.append(server)
+        return OpenFgaStore(server.url)
+
+    yield _start
+    for server in started:
+        server.close()
 
 
 class OpenFgaStore:

@@ -1,4 +1,5 @@
 {{- $root := . }}
+{{- $_ := include "lance.databaseConnections" $root }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:

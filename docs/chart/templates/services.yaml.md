@@ -37,6 +37,13 @@ upgrade the new pods hold until the release's migration Job (`catalog-migrate.ya
 old pods keep serving meanwhile (`lance.rollout`). The app checks again before it serves
 (`catalog.core.schema.require_schema`), so a pod started some other way refuses too.
 
+## `{{- $_ := include "lance.databaseConnections" $root }}`
+
+Renders nothing: it fails the render when the connections every holder can keep at once outgrow the server the values
+name (`lance.databaseConnections` in `_helpers.tpl.md`). It sits at the head of the template, outside every block, so
+it judges each render whatever the catalog's pool values hold: the count is the whole release's, every holder's pool
+and the server's reserve, and no one container's.
+
 ## `{{- include "lance.databaseEnv" (list $root) | nindent 12 }}`
 
 The catalog's database (ADR 0230): its address (`lance.databaseEnv`) and the pool each replica holds

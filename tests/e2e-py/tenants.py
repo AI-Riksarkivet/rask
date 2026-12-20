@@ -21,12 +21,14 @@ warehouse's delete still gets the project's, and the answer names both.
 
 import os
 import re
+import time
 import uuid
 from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Final, Literal
 
 import requests
+from lance_namespace import ErrorCode
 
 
 type Kind = Literal["project", "warehouse"]
@@ -36,7 +38,7 @@ SOAK: Final = "soak"
 #: Every intent a suite names what it makes by: the scenario's tenant, criterion 2's tenant B (``c2b``), the container
 #: tier's warehouses (``e2edel``) and each module's scratch tenant (``scratch_tenant.provisioned``).
 INTENTS: Final = frozenset(
-    {"byo", SOAK, "c2b", "e2edel", "branch", "dexclient", "erasure", "guard", "iso-a", "iso-b", "judge", "lh527", "lh528", "said", "whiso"}
+    {"byo", SOAK, "c2b", "e2edel", "branch", "dexclient", "erasure", "guard", "iso-a", "iso-b", "judge", "lh527", "lh528", "load", "said", "whiso"}
 )
 #: How old a suite's tenant is before a later session's sweep ends it: longer than any session runs.
 STALE_AFTER: Final = timedelta(hours=6)
@@ -122,16 +124,50 @@ def end(http: requests.Session, catalog: str, name: str, *, kind: Kind = "projec
     if kind == "project":
         steps.append(("project", f"{base}/management/v1/projects/{name}", {}, 60.0))
     for what, url, params, timeout in steps:
-        try:
-            answer = http.delete(url, params=params, timeout=timeout)
-        except requests.RequestException as exc:  # noqa: PERF203 — one step that does not answer must not skip the next
-            failed.append(f"{name} {what}: unanswered ({type(exc).__name__})")
-            continue
-        if answer.status_code not in (200, 404):
-            failed.append(f"{name} {what}: {answer.status_code} {answer.text[:200]}")
+        outcome = _ended(http, url, params, timeout)
+        if outcome is not None:
+            failed.append(f"{name} {what}: {outcome}")
     if not failed:
         forget(name)
     return failed
+
+
+#: How long one end step is asked again while a delete of it still runs: a warehouse holding a load run's tables
+#: (about 1,300) took over five minutes to cascade, at about 4 tables a second (measured 2026-12-19, XC-244).
+ENDS_WITHIN: Final = timedelta(minutes=20)
+
+
+def _ended(http: requests.Session, url: str, params: dict[str, str], timeout: float) -> str | None:
+    """Ask the delete at ``url`` until it ends; ``None`` once it answered 200 or 404, else what it answered last.
+
+    A delete that outlives its caller's wait keeps running on the catalog, which refuses a second one beside it 409 code
+    14 and finishes it when asked again once the first has stopped, so both are asked again within :data:`ENDS_WITHIN`.
+    """
+    deadline = time.monotonic() + ENDS_WITHIN.total_seconds()
+    while True:
+        try:
+            answer = http.delete(url, params=params, timeout=timeout)
+        except requests.Timeout as exc:
+            last = f"unanswered ({type(exc).__name__})"
+        except requests.RequestException as exc:
+            return f"unanswered ({type(exc).__name__})"
+        else:
+            if answer.status_code in (200, 404):
+                return None
+            last = f"{answer.status_code} {answer.text[:200]}"
+            if not (answer.status_code == 409 and _code(answer) == ErrorCode.CONCURRENT_MODIFICATION):
+                return last
+        if time.monotonic() > deadline:
+            return f"{last}, still running after {ENDS_WITHIN}"
+        time.sleep(10)
+
+
+def _code(answer: requests.Response) -> int | None:
+    try:
+        body = answer.json()
+    except ValueError:
+        return None
+    return body.get("code") if isinstance(body, dict) else None
 
 
 def _listed(http: requests.Session, url: str, key: str) -> Iterator[dict[str, str]]:

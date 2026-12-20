@@ -8,3 +8,10 @@ image:
 
 catalog:
   url: http://rask-catalog.default.svc:2333
+
+# The load suite's size leg declares its scratch tenants in rask-load (namespaces-local.yaml), each a `load-*` project
+# with a warehouse of the same id, and may declare nothing else there.
+watchNamespaces:
+  rask-load:
+    projects: ["load-*"]
+    warehouses: ["load-*"]

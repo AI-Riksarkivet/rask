@@ -350,6 +350,7 @@ markers = [
     "chaos: criterion 5's dependency-outage drills (XC-095): each takes one dependency of the release down, so they are deselected unless the run passes --chaos",
     "compaction: compaction/GC sweep e2e",
     "edge: each public /api prefix reaches its service through the cluster Gateway and is refused there anonymously (needs RASK_E2E_EDGE_URL)",
+    "load: the lakehouse under a mixed load of stock clients through the edge, with the catalog scaled for the run (XC-244); deselected unless the run passes --load",
     "nats_auth: operator-mode NATS admits each bus client only to its own subjects, each service takes its deliveries on its own connection, and maintenance's worker shares the chart's work queue (run by `dagger call nats-auth`, which provides the broker, nsc and the nats CLI)",
     "observability: observability (OTLP/Greptime) e2e",
     "phase1: Phase 1's acceptance (XC-090): one drive of the bring-your-own scenario (`byo_scenario`), its own claims, and one module per criterion read off that drive; criterion 1, provenance, is XC-091, criterion 2, the catalog, is XC-092, criterion 4, events, is XC-094, and criterion 5, resilience, is XC-095, whose drills also carry `chaos`; criterion 3, no engine, is the import contracts `make lint-imports` runs, on a release the e2e-stack lane installs with no engine",
