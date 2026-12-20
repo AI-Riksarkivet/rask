@@ -8,4 +8,4 @@
 # Both lanes read the commit from the repository's own history, so a clone that runs them holds this commit (CI fetches
 # the whole history for those legs).
 previous:
-  sha: e953ecf39dc63eb2ef5901ccc6c9cbf9d8f81b78
+  sha: 69bd909df773ab048f6d9e5d87a3ba6dbc87850c

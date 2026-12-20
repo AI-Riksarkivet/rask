@@ -962,6 +962,10 @@ autoscaling:
   # 277): sixteen mixed clients held one pod at its 1-CPU limit, a stock append's attempts took about 10 s, and one append
   # in 1,205 spent Lance's 30 s commit-retry budget on a single conflict and failed unapplied; at two pods none did. Without
   # metrics-server the autoscaler still holds `minReplicas`.
+  # Switching it on over a running release removes the Deployment's `replicas`, which the API server then defaults to 1,
+  # so the catalog serves from one pod until the autoscaler's next sync raises it to `minReplicas` (measured 2026-12-20
+  # on the upgrade lane, k3s v1.31: two pods, then one). The Deployment never renders a count beside the autoscaler,
+  # since Argo CD and every `helm upgrade` would reapply it over the autoscaler's.
   # -- Renders a CPU-based HPA for the catalog, whose Deployment then renders no `replicas` (the HPA owns the count). Scaling past `minReplicas` needs metrics-server.
   enabled: true
   # -- HPA minimum replicas for the catalog.

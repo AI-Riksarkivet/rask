@@ -1084,7 +1084,7 @@ func (m *Rask) Lakehouse(
 	}
 
 	kubeconfig := dag.CacheVolume("rask-lakehouse-kubeconfig-" + run)
-	k3s, err := emptyCluster(registry, kubeconfig, run).Start(ctx)
+	k3s, err := emptyCluster(registry, kubeconfig, run, withoutMetrics).Start(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("starting the cluster: %w", err)
 	}

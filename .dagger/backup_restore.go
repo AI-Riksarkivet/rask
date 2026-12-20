@@ -82,7 +82,7 @@ func (m *Rask) BackupRestore(
 	clock.lap("image")
 
 	kubeconfig := dag.CacheVolume("rask-backup-restore-kubeconfig-" + run)
-	k3s, err := emptyCluster(registry, kubeconfig, run).Start(ctx)
+	k3s, err := emptyCluster(registry, kubeconfig, run, withoutMetrics).Start(ctx)
 	if err != nil {
 		return "", fmt.Errorf("starting the cluster: %w", err)
 	}

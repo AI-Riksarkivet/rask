@@ -17,14 +17,11 @@ import (
 // previousTag is the tag the previous release's catalog image is pushed under; this tree's is the chart's default, dev.
 const previousTag = "previous"
 
-// laneValues are the values both installs take on top of the governed stack's (scripts/stack_values.sh): two catalog
-// replicas, so the previous release keeps two pods serving while the paused rollout holds one new pod beside them, and
-// maintenance's audit every minute, so an audit runs after the seed, during the hold and after the upgrade within the
-// lane.
-const laneValues = `services:
-  catalog:
-    replicas: 2
-maintenance:
+// laneValues are the values both installs take on top of the governed stack's (scripts/stack_values.sh): maintenance's
+// audit every minute, so an audit runs after the seed, during the hold and after the upgrade within the lane. The
+// previous release keeps two catalog pods serving while the paused rollout holds one new pod beside them because the
+// catalog's autoscaler holds its `minReplicas`, 2, and the lane's k3s runs no metrics-server to scale past it.
+const laneValues = `maintenance:
   queue:
     auditSchedule: "0 * * * * *"
 `
@@ -96,7 +93,7 @@ func (m *Rask) UpgradeFromPrevious(
 	clock.lap("images")
 
 	kubeconfig := dag.CacheVolume("rask-upgrade-from-previous-kubeconfig-" + run)
-	k3s, err := emptyCluster(registry, kubeconfig, run).Start(ctx)
+	k3s, err := emptyCluster(registry, kubeconfig, run, withoutMetrics).Start(ctx)
 	if err != nil {
 		return "", fmt.Errorf("starting the cluster: %w", err)
 	}

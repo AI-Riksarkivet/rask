@@ -65,6 +65,10 @@ argocd_view() {
   done
   echo "--- ServiceAccounts in default"
   kubectl get serviceaccounts -o name 2>/dev/null || true
+  # Argo CD reads an autoscaler's health off its conditions and rewords a 404 in their message as a missing API version.
+  echo "--- autoscaler conditions"
+  kubectl get hpa -o json 2>/dev/null | jq -r '.items[] | .metadata.name as $n | (.status.conditions // [])[]
+    | "  \($n) \(.type)=\(.status) \(.reason): \(.message)"' || true
   echo "--- argocd-application-controller (tail)"
   kubectl -n argocd logs statefulset/argocd-application-controller --tail=60 2>/dev/null || true
   echo "--- argocd-repo-server (tail)"

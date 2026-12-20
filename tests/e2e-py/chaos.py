@@ -176,8 +176,9 @@ def scaled_to_zero(workload: Workload) -> Generator[None]:
 
 
 def killed(workload: Workload, *, container: str) -> None:
-    """The process ``container`` runs in ``workload``'s pod killed with SIGKILL, returning once the kubelet has restarted
-    the container and the pod is Ready again.
+    """The process ``container`` runs in each of ``workload``'s pods killed with SIGKILL, returning once the kubelet has
+    restarted each container and each pod is Ready again. Every replica is killed, so no pod is left to answer for the
+    workload while it is down: the catalog runs at least two (its autoscaler's `minReplicas`).
 
     The signal is sent from inside the container, by its own uid, to the one process whose command line names uvicorn
     and is not the container's PID 1: the kernel drops a SIGKILL sent to a namespace's PID 1 from inside it, which is why
@@ -187,10 +188,9 @@ def killed(workload: Workload, *, container: str) -> None:
     `python` with it when that lands before it exits (measured on CI run 39742245075). The restart that follows is the
     proof the kill landed, since a kill that never happened restarts nothing.
     """
-    pods = workload.pods()
-    assert len(pods) == 1, f"{workload.ref} runs {len(pods)} pods; the kill drill expects one"
-    pod = pods[0].removeprefix("pod/")
-    restarts = _restarts(pod, container)
+    pods = [pod.removeprefix("pod/") for pod in workload.pods()]
+    assert pods, f"{workload.ref} runs no pod, so killing it proves nothing"
+    restarts = {pod: _restarts(pod, container) for pod in pods}
     script = (
         "import os, signal\n"
         "me = os.getpid()\n"
@@ -207,9 +207,11 @@ def killed(workload: Workload, *, container: str) -> None:
         "assert len(hits) == 1, f'expected one uvicorn process, found {hits}'\n"
         "os.kill(hits[0], signal.SIGKILL)\n"
     )
-    kubectl("exec", pod, "-c", container, "--", "python", "-c", script, answers=frozenset({0, 137}))
-    until(lambda: _restarts(pod, container) > restarts, f"{pod}'s {container} was not restarted after its kill")
-    kubectl("wait", f"pod/{pod}", "--for=condition=Ready", f"--timeout={SETTLE_SECONDS:.0f}s")
+    for pod in pods:
+        kubectl("exec", pod, "-c", container, "--", "python", "-c", script, answers=frozenset({0, 137}))
+    for pod in pods:
+        until(lambda pod=pod: _restarts(pod, container) > restarts[pod], f"{pod}'s {container} was not restarted after its kill")
+        kubectl("wait", f"pod/{pod}", "--for=condition=Ready", f"--timeout={SETTLE_SECONDS:.0f}s")
 
 
 def _restarts(pod: str, container: str) -> int:

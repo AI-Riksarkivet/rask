@@ -71,7 +71,7 @@ func (m *Rask) InstallFromEmpty(
 	}
 
 	kubeconfig := dag.CacheVolume("rask-install-from-empty-kubeconfig-" + run)
-	return runInstall(ctx, installer(tool, emptyCluster(registry, kubeconfig, run), kubeconfig, run), "rask from empty")
+	return runInstall(ctx, installer(tool, emptyCluster(registry, kubeconfig, run, withoutMetrics), kubeconfig, run), "rask from empty")
 }
 
 // pushSourceImages builds every image the governed stack's render names (scripts/stack_values.sh) from `src` and pushes
@@ -137,10 +137,28 @@ func sessionRegistry(ctx context.Context, run string) (*dagger.Service, error) {
 	return registry, nil
 }
 
+// metricsAPI is whether a lane's cluster serves the resource metrics API (metrics.k8s.io). A lane that judges the
+// release's health needs it, as every platform running the chart's catalog autoscaler does: without it the autoscaler's
+// ScalingActive condition stays False, which Argo CD from 3.5 reads as Degraded on every sync (measured 2026-12-20 on
+// the GitOps lane: its sync result read "could not find version \"v2\" of autoscaling/HorizontalPodAutoscaler", Argo
+// CD's rewording of the metrics API's 404). A lane whose catalog pods must stay as they are omits it, so the autoscaler
+// holds `minReplicas` and scales nothing.
+type metricsAPI bool
+
+const (
+	withoutMetrics metricsAPI = false
+	withMetrics    metricsAPI = true
+)
+
 // emptyCluster is an empty k3s whose Docker Hub pulls go through `registry` first (k3sRegistries), writing its
 // kubeconfig to `kubeconfig`. `run` keys the service, so each call starts a cluster of its own; the kubeconfig volume is
-// named by the same run, so no earlier run's kubeconfig satisfies clusterReady's wait.
-func emptyCluster(registry *dagger.Service, kubeconfig *dagger.CacheVolume, run string) *dagger.Service {
+// named by the same run, so no earlier run's kubeconfig satisfies clusterReady's wait. `metrics` says whether the
+// cluster serves the resource metrics API through k3s's own metrics-server.
+func emptyCluster(registry *dagger.Service, kubeconfig *dagger.CacheVolume, run string, metrics metricsAPI) *dagger.Service {
+	disabled := "traefik"
+	if metrics == withoutMetrics {
+		disabled += ",metrics-server"
+	}
 	return dag.Container().From(k3sImage).
 		WithNewFile("/usr/bin/entrypoint.sh", k3sEntrypoint, dagger.ContainerWithNewFileOpts{Permissions: 0o755}).
 		WithNewFile("/etc/rancher/k3s/registries.yaml", k3sRegistries).
@@ -155,7 +173,7 @@ func emptyCluster(registry *dagger.Service, kubeconfig *dagger.CacheVolume, run 
 		WithExposedPort(6443).
 		AsService(dagger.ContainerAsServiceOpts{
 			Args: []string{"entrypoint.sh", "sh", "-c", "exec k3s server --bind-address $(ip route | grep src | awk '{print $NF}')" +
-				" --tls-san rask-k3s --disable traefik --disable metrics-server --egress-selector-mode=disabled" +
+				" --tls-san rask-k3s --disable " + disabled + " --egress-selector-mode=disabled" +
 				" --write-kubeconfig /kc/k3s.yaml --write-kubeconfig-mode 644"},
 			InsecureRootCapabilities: true,
 		})

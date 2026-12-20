@@ -50,7 +50,7 @@ func (m *Rask) GitopsFromEmpty(
 		WithEnvVariable("ARGOCD_VERSION", argoCDVersion)
 
 	kubeconfig := dag.CacheVolume("rask-gitops-from-empty-kubeconfig-" + run)
-	cluster := installer(tool, emptyCluster(registry, kubeconfig, run), kubeconfig, run)
+	cluster := installer(tool, emptyCluster(registry, kubeconfig, run, withMetrics), kubeconfig, run)
 	return runScript(ctx, cluster, "scripts/gitops_from_empty.sh", "rask from git under Argo CD")
 }
 
