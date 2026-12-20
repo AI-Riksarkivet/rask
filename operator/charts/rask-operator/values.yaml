@@ -1,8 +1,10 @@
 image:
   # -- The operator's image, built by Dagger from .docker/operator.dockerfile.
   repository: lance-operator
-  # -- The image tag; required.
+  # -- The image tag; required unless `digest` is set, and the pods' `app.kubernetes.io/version` label either way.
   tag: ""
+  # -- The image digest (sha256:...), which pins the image by content and wins over `tag`; a release sets it to its image index.
+  digest: ""
   # -- The image pull policy.
   pullPolicy: IfNotPresent
 

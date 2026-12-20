@@ -40,6 +40,15 @@ on the resource, in the namespace the resource is in. */ -}}
 {{- define "rask-operator.labels" -}}
 app.kubernetes.io/name: rask-operator
 app.kubernetes.io/instance: {{ .Release.Name }}
-app.kubernetes.io/version: {{ .Values.image.tag | quote }}
+app.kubernetes.io/version: {{ .Values.image.tag | default .Chart.AppVersion | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
+{{- end -}}
+
+{{- /* The operator's image: by digest when one is set, since a digest names the bytes and a tag can be moved. */ -}}
+{{- define "rask-operator.image" -}}
+{{- if .Values.image.digest -}}
+{{- printf "%s@%s" .Values.image.repository .Values.image.digest -}}
+{{- else -}}
+{{- printf "%s:%s" .Values.image.repository (required "image.tag or image.digest is required" .Values.image.tag) -}}
+{{- end -}}
 {{- end -}}

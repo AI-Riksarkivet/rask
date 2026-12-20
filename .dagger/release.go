@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -17,21 +18,65 @@ import (
 )
 
 // A lakehouse release ([[XC-187]], decided by the owner 2026-11-03): the git tag `lakehouse-vX.Y.Z` publishes the
-// catalog image and the console image, each as one amd64+arm64 index, and the product chart, pinned to both indexes'
-// digests, as an OCI artifact on GHCR. A client names the whole lakehouse by that one version. Every image passes a scan
-// gate before it is pushed; every index and the chart are signed as the release workflow, and each platform's manifest
-// carries its CycloneDX SBOM as an attestation signed the same way ([[XC-202]]).
-// catalogImageName is the image the product chart names `image.catalog.repository`.
-const catalogImageName = "lance-rest-catalog"
+// catalog image, the console image and the operator image, each as one amd64+arm64 index, and three charts as OCI
+// artifacts on GHCR: the product chart, pinned to the catalog's and the console's indexes' digests, and the operator's two
+// (ADR 0235), its resource definitions and the operator itself, pinned to the operator index's digest. A client names the
+// whole lakehouse, the operator included, by that one version. Every image passes a scan gate before it is pushed; every
+// index and every chart are signed as the release workflow, and each platform's manifest carries its CycloneDX SBOM as an
+// attestation signed the same way ([[XC-202]]).
+const (
+	// catalogImageName is the image the product chart names `image.catalog.repository`.
+	catalogImageName = "lance-rest-catalog"
+	// operatorImageName is the image the operator chart names `image.repository`.
+	operatorImageName = "lance-operator"
+)
 
-// releaseImage is an image a release publishes: the dockerfile stem it is built from (images.go) and its name, which the
-// chart's `rask.image` gives it and its `image.digests` pins it under.
+// The charts a release publishes, each as `oci://<registry>/charts/<name>`.
+const (
+	productChart      = "rask"
+	operatorCRDsChart = "rask-operator-crds"
+	operatorChart     = "rask-operator"
+)
+
+// releaseImage is an image a release publishes: the dockerfile stem it is built from (images.go), its name, and the
+// release chart that pins it under that name (the product chart's `image.digests`, the operator chart's `image.digest`).
 type releaseImage struct {
-	stem string
-	name string
+	stem  string
+	name  string
+	chart string
 }
 
-var releaseImages = []releaseImage{{stem: "rest-catalog", name: catalogImageName}, {stem: "frontend", name: "web-console"}}
+var releaseImages = []releaseImage{
+	{stem: "rest-catalog", name: catalogImageName, chart: productChart},
+	{stem: "frontend", name: "web-console", chart: productChart},
+	{stem: "operator", name: operatorImageName, chart: operatorChart},
+}
+
+// releaseChart is a chart a release publishes: its name, its directory in the source, and how a copy of it is pinned to
+// the release's version and to the indexes of the images it names.
+type releaseChart struct {
+	name string
+	dir  string
+	pin  func(ctx context.Context, c *dagger.Container, chart releaseChart, version, registry string, indexes map[string]string) (*dagger.Container, error)
+}
+
+// releaseCharts are published in this order: the operator's resource definitions are installed before the operator, and
+// a release whose product chart fails to publish publishes no operator chart naming it.
+var releaseCharts = []releaseChart{
+	{name: productChart, dir: "chart", pin: pinProductChart},
+	{name: operatorCRDsChart, dir: "operator/charts/rask-operator-crds", pin: pinChartVersion},
+	{name: operatorChart, dir: "operator/charts/rask-operator", pin: pinOperatorChart},
+}
+
+// releaseChartNamed is the release chart called `name`.
+func releaseChartNamed(name string) (releaseChart, error) {
+	for _, chart := range releaseCharts {
+		if chart.name == name {
+			return chart, nil
+		}
+	}
+	return releaseChart{}, fmt.Errorf("no release chart is named %q", name)
+}
 
 const (
 	// cosignImage signs and verifies a release's images and chart. Pinned by digest: on the release path it is a trust
@@ -149,13 +194,13 @@ func (m *Rask) scannedImage(ctx context.Context, build releaseBuild, image relea
 
 // Publish releases the lakehouse at `version`: it joins each image's per-architecture variants PublishImage pushed into
 // one index, `<registry>/<image>:<version>`, signs each index and every manifest in it as the release workflow, attests
-// each manifest's CycloneDX SBOM to it the same way, pushes the product chart pinned to both indexes' digests as
-// `oci://<registry>/charts/rask:<version>`, and signs the chart. Signing is keyless: cosign exchanges `identityToken`,
+// each manifest's CycloneDX SBOM to it the same way, pushes each release chart pinned to the digests of the images it
+// names as `oci://<registry>/charts/<chart>:<version>` (releaseCharts), and signs each chart. Signing is keyless: cosign exchanges `identityToken`,
 // the release workflow's GitHub OIDC token for the audience `sigstore`, for a short-lived certificate naming that workflow
 // at the release's tag, and records each signature in Sigstore's public transparency log, so no signing key exists to
 // steal or rotate, and `cosign verify` with releaseIdentity proves an artifact is the release's. Each signature and
 // attestation is verified that way as soon as it is made, so a release whose signing went wrong fails rather than
-// reporting success, and an image's fails before the chart is pushed. Nothing is built or run here, so any runner joins
+// reporting success, and an image's fails before any chart is pushed. Nothing is built or run here, so any runner joins
 // any architecture. Returns what was published, as a client pins it. Never cached: a call is a push.
 //
 // +cache="never"
@@ -300,22 +345,13 @@ func (s releaseSigner) platformOf(ctx context.Context, ref string) (dagger.Platf
 	return dagger.Platform(built.OS + "/" + built.Architecture), nil
 }
 
-// publishedRelease is what publishRelease pushed: each release image's index digest, under the image's name, and the
-// chart's digest.
+// publishedRelease is what publishRelease pushed: each release image's index digest and each release chart's digest,
+// under its name.
 type publishedRelease struct {
 	registry string
 	version  string
 	indexes  map[string]string
-	chart    string
-}
-
-// pins are the indexes as the chart's `image.digests` takes them, `<image>=sha256:<hex>`, in releaseImages' order.
-func (p publishedRelease) pins() []string {
-	pins := make([]string, 0, len(releaseImages))
-	for _, image := range releaseImages {
-		pins = append(pins, image.name+"="+p.indexes[image.name])
-	}
-	return pins
+	charts   map[string]string
 }
 
 func (p publishedRelease) report() string {
@@ -323,14 +359,28 @@ func (p publishedRelease) report() string {
 	for _, image := range releaseImages {
 		fmt.Fprintf(&report, "image  %s/%s@%s\n", p.registry, image.name, p.indexes[image.name])
 	}
-	fmt.Fprintf(&report, "chart  oci://%s/charts/rask:%s@%s\n", p.registry, p.version, p.chart)
+	for _, chart := range releaseCharts {
+		fmt.Fprintf(&report, "chart  oci://%s/charts/%s:%s@%s\n", p.registry, chart.name, p.version, p.charts[chart.name])
+	}
 	return report.String()
+}
+
+// chartIndexes are the indexes among `indexes` (each release image's digest, under its name) that the release chart
+// `chart` pins.
+func chartIndexes(chart string, indexes map[string]string) map[string]string {
+	pinned := make(map[string]string)
+	for _, image := range releaseImages {
+		if image.chart == chart {
+			pinned[image.name] = indexes[image.name]
+		}
+	}
+	return pinned
 }
 
 // publishRelease joins each release image's `children` (releaseChildren) into one index, `<registry>/<image>:<version>`,
 // refusing an index the registry then holds with any other child, signs it, and attests to each child its SBOM (`sboms`,
-// by the child's reference); then pins a copy of the product chart in `chartPusher` to the indexes' digests, pushes it
-// with `pushFlags` and signs it. Publish and ReleaseHandoff differ only in what they hand it.
+// by the child's reference); then publishes every release chart from `chartPusher` pinned to the indexes' digests
+// (publishCharts). Publish and ReleaseHandoff differ only in what they hand it.
 func (s releaseSigner) publishRelease(
 	ctx context.Context,
 	chartPusher *dagger.Container,
@@ -355,15 +405,30 @@ func (s releaseSigner) publishRelease(
 		}
 		published.indexes[image.name] = digest
 	}
-	chart, err := pushChart(ctx, chartPusher, version, registry, published.pins(), pushFlags...)
+	charts, err := s.publishCharts(ctx, chartPusher, registry, version, published.indexes, pushFlags...)
 	if err != nil {
 		return publishedRelease{}, err
 	}
-	if err := s.signArtifact(ctx, fmt.Sprintf("%s/charts/rask@%s", registry, chart)); err != nil {
-		return publishedRelease{}, err
-	}
-	published.chart = chart
+	published.charts = charts
 	return published, nil
+}
+
+// publishCharts pins a copy of each release chart in `pusher` to `version` and to the digests in `indexes` (each release
+// image's index, under its name) of the images it names, pushes it with `pushFlags` and signs it, returning each chart's
+// digest under its name.
+func (s releaseSigner) publishCharts(ctx context.Context, pusher *dagger.Container, registry, version string, indexes map[string]string, pushFlags ...string) (map[string]string, error) {
+	charts := make(map[string]string, len(releaseCharts))
+	for _, chart := range releaseCharts {
+		digest, err := pushChart(ctx, pusher, chart, version, registry, indexes, pushFlags...)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.signArtifact(ctx, fmt.Sprintf("%s/charts/%s@%s", registry, chart.name, digest)); err != nil {
+			return nil, err
+		}
+		charts[chart.name] = digest
+	}
+	return charts, nil
 }
 
 // joinIndex pushes the index `tag` from `children` (one image manifest by digest per platform) and returns its digest,
@@ -399,27 +464,93 @@ func (s releaseSigner) joinIndex(ctx context.Context, tag string, children map[d
 	return digest, nil
 }
 
-// pushChart pins a copy of the product chart in `pusher` (a container holding it, able to reach `registry`) to `digests`
-// (`<image>=sha256:<hex>`, one per release image) at `version`, packages it and pushes it to `oci://<registry>/charts`
-// with `pushFlags`, returning the chart's digest.
-func pushChart(ctx context.Context, pusher *dagger.Container, version, registry string, digests []string, pushFlags ...string) (string, error) {
-	pin := make([]string, 0, 2*len(digests))
-	for _, digest := range digests {
-		pin = append(pin, "--digest", digest)
+// pushChart pins a copy of `chart` in `pusher` (a container holding the source at its workdir, able to reach `registry`)
+// to `version` and to `indexes` (each release image's index digest, under its name), packages it and pushes it to
+// `oci://<registry>/charts` with `pushFlags`, returning the chart's digest.
+func pushChart(ctx context.Context, pusher *dagger.Container, chart releaseChart, version, registry string, indexes map[string]string, pushFlags ...string) (string, error) {
+	pinned, err := chart.pin(ctx, pusher, chart, version, registry, chartIndexes(chart.name, indexes))
+	if err != nil {
+		return "", fmt.Errorf("pinning the %s chart: %w", chart.name, err)
 	}
-	pushed, err := pusher.
-		WithExec(append([]string{"uv", "run", "python", "scripts/pin_chart_release.py", "chart", "--version", version, "--repository", registry}, pin...)).
-		WithExec([]string{"helm", "package", "chart", "-d", "/release"}).
-		WithExec([]string{"bash", "-c", fmt.Sprintf("set -euo pipefail\nexec 2>&1\nhelm push /release/rask-%s.tgz oci://%s/charts %s", version, registry, strings.Join(pushFlags, " "))}).
+	pushed, err := pinned.
+		WithExec([]string{"helm", "package", chart.dir, "-d", "/release"}).
+		WithExec([]string{"bash", "-c", fmt.Sprintf("set -euo pipefail\nexec 2>&1\nhelm push /release/%s-%s.tgz oci://%s/charts %s", chart.name, version, registry, strings.Join(pushFlags, " "))}).
 		Stdout(ctx)
 	if err != nil {
-		return "", fmt.Errorf("publishing the chart: %w", err)
+		return "", fmt.Errorf("publishing the %s chart: %w", chart.name, err)
 	}
 	chartDigest := pushedDigest.FindStringSubmatch(pushed)
 	if chartDigest == nil {
-		return "", fmt.Errorf("helm push printed no digest:\n%s", pushed)
+		return "", fmt.Errorf("helm push printed no digest for the %s chart:\n%s", chart.name, pushed)
 	}
 	return chartDigest[1], nil
+}
+
+// pinProductChart pins the product chart with scripts/pin_chart_release.py: its version, the registry, and `indexes`
+// under the images' names as its `image.digests`.
+func pinProductChart(_ context.Context, c *dagger.Container, chart releaseChart, version, registry string, indexes map[string]string) (*dagger.Container, error) {
+	pin := []string{"uv", "run", "python", "scripts/pin_chart_release.py", chart.dir, "--version", version, "--repository", registry}
+	for _, name := range slices.Sorted(maps.Keys(indexes)) {
+		pin = append(pin, "--digest", name+"="+indexes[name])
+	}
+	return c.WithExec(pin), nil
+}
+
+// pinChartVersion writes `version` into the chart's Chart.yaml as its `version` and `appVersion`, so the operator's
+// charts carry the release's one version as the product chart does.
+func pinChartVersion(ctx context.Context, c *dagger.Container, chart releaseChart, version, _ string, _ map[string]string) (*dagger.Container, error) {
+	return editOnce(ctx, c, chart.dir+"/Chart.yaml",
+		lineEdit{`^version: .*$`, "version: " + version},
+		lineEdit{`^appVersion: .*$`, fmt.Sprintf("appVersion: %q", version)})
+}
+
+// pinOperatorChart pins the operator chart to the release: its version (pinChartVersion), and its image to
+// `<registry>/lance-operator` at the operator index's digest, with the version as its tag, which labels the pods. The
+// pinned copy is rendered once, and a render naming any other image refuses the release.
+func pinOperatorChart(ctx context.Context, c *dagger.Container, chart releaseChart, version, registry string, indexes map[string]string) (*dagger.Container, error) {
+	digest := indexes[operatorImageName]
+	if !onlyDigest.MatchString(digest) {
+		return nil, fmt.Errorf("no index digest for %s to pin, got %q", operatorImageName, digest)
+	}
+	pinned, err := pinChartVersion(ctx, c, chart, version, registry, indexes)
+	if err != nil {
+		return nil, err
+	}
+	pinned, err = editOnce(ctx, pinned, chart.dir+"/values.yaml",
+		lineEdit{`^  repository: ` + operatorImageName + `$`, "  repository: " + registry + "/" + operatorImageName},
+		lineEdit{`^  tag: ""$`, fmt.Sprintf("  tag: %q", version)},
+		lineEdit{`^  digest: ""$`, fmt.Sprintf("  digest: %q", digest)})
+	if err != nil {
+		return nil, err
+	}
+	// catalog.url is the one value the chart requires that a release cannot know; any address renders the image line.
+	want := fmt.Sprintf(`          image: "%s/%s@%s"`, registry, operatorImageName, digest)
+	return pinned.WithExec([]string{"bash", "-c", `set -euo pipefail
+held="$(helm template rask-operator "$0" --set-string catalog.url=http://rask-catalog:2333 | grep -E '^ +image: ')"
+[ "$held" = "$1" ] || { printf 'the pinned operator chart renders %s, not %s\n' "$held" "$1" >&2; exit 1; }`, chart.dir, want}), nil
+}
+
+// lineEdit replaces the one line `pattern` (a multi-line regular expression) matches with `line`.
+type lineEdit struct {
+	pattern string
+	line    string
+}
+
+// editOnce applies `edits` to the file at `path` in `c`'s workdir, refusing an edit whose pattern matches no line or
+// several, so a pin never lands on the wrong key or on none; the file is written only once every edit applied.
+func editOnce(ctx context.Context, c *dagger.Container, path string, edits ...lineEdit) (*dagger.Container, error) {
+	text, err := c.File(path).Contents(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("reading %s: %w", path, err)
+	}
+	for _, edit := range edits {
+		pattern := regexp.MustCompile("(?m)" + edit.pattern)
+		if found := len(pattern.FindAllStringIndex(text, -1)); found != 1 {
+			return nil, fmt.Errorf("%s: expected exactly one line matching %q, found %d", path, edit.pattern, found)
+		}
+		text = pattern.ReplaceAllLiteralString(text, edit.line)
+	}
+	return c.WithNewFile(path, text), nil
 }
 
 // withRegistryLogin logs helm in `c` in to `host` as `username` with `password`, read on stdin from a mounted file, so it
@@ -565,8 +696,8 @@ const dryRunRegistry = "rask-registry:5000/rask"
 
 // ReleaseDryRun runs a release of `version` end to end and publishes nothing ([[XC-202]]): each release image is built
 // for the engine's own platform, held to the scan gate PublishImage holds it to, pushed into a registry that lives only
-// in this session, signed, its SBOM attested, and both verified, and the product chart is pinned to both digests, pushed
-// there, signed and verified too. Signing, attesting, verifying and reading the registry run the code Publish runs, with
+// in this session, signed, its SBOM attested, and both verified, and every release chart is pinned to the digests of the
+// images it names, pushed there, signed and verified too. Signing, attesting, verifying and reading the registry run the code Publish runs, with
 // a registry credential mounted as Publish mounts one (the session registry asks for none). A dry run has no release
 // workflow to sign as, so it signs with a key pair generated in the session and uploads nothing to a transparency log:
 // only where the signing identity comes from differs from Publish. Returns each artifact by digest with its verification.
@@ -607,7 +738,7 @@ func (m *Rask) ReleaseDryRun(
 	var report strings.Builder
 	fmt.Fprintf(&report, "dry run of lakehouse-v%s on %s, published nowhere\n", version, platform)
 	build := releaseBuild{src: src, built: time.Now().UTC().Format(time.RFC3339), vcsRef: vcsRef, version: version, platform: platform}
-	digests := make([]string, 0, len(releaseImages))
+	digests := make(map[string]string, len(releaseImages))
 	for _, image := range releaseImages {
 		container, err := m.scannedImage(ctx, build, image)
 		if err != nil {
@@ -621,19 +752,21 @@ func (m *Rask) ReleaseDryRun(
 		if err := signer.signImage(ctx, ref, map[dagger.Platform]*dagger.File{platform: m.sbomContainer(container, image.name)}); err != nil {
 			return "", err
 		}
-		digests = append(digests, image.name+"="+digest)
+		digests[image.name] = digest
 		fmt.Fprintf(&report, "image  %s  passed the scan gate (no fixable %s), signed and its SBOM attested, both verified\n", ref, releaseScanSeverity)
 	}
 
-	chartDigest, err := pushChart(ctx, withRenderableChart(m.base(src)).WithServiceBinding("rask-registry", registry), version, dryRunRegistry, digests, "--plain-http")
+	charts, err := signer.publishCharts(ctx, withRenderableChart(m.base(src)).WithServiceBinding("rask-registry", registry), dryRunRegistry, version, digests, "--plain-http")
 	if err != nil {
 		return "", err
 	}
-	chart := fmt.Sprintf("%s/charts/rask@%s", dryRunRegistry, chartDigest)
-	if err := signer.signArtifact(ctx, chart); err != nil {
-		return "", err
+	for _, chart := range releaseCharts {
+		pins := ""
+		if pinned := chartIndexes(chart.name, digests); len(pinned) > 0 {
+			pins = fmt.Sprintf("  pins %v,", pinned)
+		}
+		fmt.Fprintf(&report, "chart  oci://%s/charts/%s:%s@%s%s signed, signature verified\n", dryRunRegistry, chart.name, version, charts[chart.name], pins)
 	}
-	fmt.Fprintf(&report, "chart  oci://%s/charts/rask:%s@%s  pins %s, signed, signature verified\n", dryRunRegistry, version, chartDigest, strings.Join(digests, " "))
 	return report.String(), nil
 }
 
@@ -668,8 +801,8 @@ func sessionSigner(ctx context.Context, registry *dagger.Service, keys string) (
 // ReleaseHandoff proves a release signs only what passed its scan gate ([[XC-215]]). In a registry that lives only in this
 // session it pushes, for each release image and platform, an image standing for the one PublishImage scanned (A), then
 // moves that image's `<version>-<arch>` tag to another (B), as anything able to push could between the release's two
-// jobs. Publishing from the references the scan returned must build each index from exactly the A images, and the chart
-// fetched as Lakehouse fetches one (verifiedChart) must pin exactly those indexes. A handover that misses an image, names
+// jobs. Publishing from the references the scan returned must build each index from exactly the A images, and each chart
+// that pins an image, fetched as Lakehouse fetches one (verifiedChart), must pin exactly those indexes. A handover that misses an image, names
 // one twice, names another repository or names another image's digest is refused; and once the same version's chart tag
 // is moved to a chart granting a workload cluster-admin, that chart is refused whether nobody signed it or another key did
 // ([[XC-216]]). Nothing is built or scanned: each image is one file on an empty filesystem for its platform, so both architectures run
@@ -778,7 +911,7 @@ func (m *Rask) ReleaseHandoff(
 		fmt.Fprintf(&report, "index    %s holds the scanned %s and none of the moved tags' images\n", index, strings.Join(slices.Sorted(maps.Values(held)), " "))
 	}
 
-	chart, err := signer.verifiedChart(ctx, fetcher, dryRunRegistry+"/charts/rask", version)
+	chart, err := signer.verifiedChart(ctx, fetcher, dryRunRegistry+"/charts/"+productChart, version)
 	if err != nil {
 		return "", err
 	}
@@ -786,14 +919,34 @@ func (m *Rask) ReleaseHandoff(
 	if err != nil {
 		return "", err
 	}
-	if !maps.Equal(pins, published.indexes) {
-		return "", fmt.Errorf("the verified chart pins %v, not the published indexes %v", pins, published.indexes)
+	if want := chartIndexes(productChart, published.indexes); !maps.Equal(pins, want) {
+		return "", fmt.Errorf("the verified chart pins %v, not the published indexes %v", pins, want)
 	}
-	fmt.Fprintf(&report, "chart    oci://%s/charts/rask:%s@%s verified, pins %s\n", dryRunRegistry, version, published.chart, strings.Join(published.pins(), " "))
+	fmt.Fprintf(&report, "chart    oci://%s/charts/%s:%s@%s verified, pins %v\n", dryRunRegistry, productChart, version, published.charts[productChart], pins)
+	if _, err := signer.verifiedChart(ctx, fetcher, dryRunRegistry+"/charts/"+operatorCRDsChart, version); err != nil {
+		return "", err
+	}
+	fmt.Fprintf(&report, "chart    oci://%s/charts/%s:%s@%s verified\n", dryRunRegistry, operatorCRDsChart, version, published.charts[operatorCRDsChart])
+	operator, err := signer.verifiedChart(ctx, fetcher, dryRunRegistry+"/charts/"+operatorChart, version)
+	if err != nil {
+		return "", err
+	}
+	operatorPin, err := operatorImage(ctx, fetcher, operator)
+	if err != nil {
+		return "", err
+	}
+	if want := fmt.Sprintf("%s/%s@%s", dryRunRegistry, operatorImageName, published.indexes[operatorImageName]); operatorPin != want {
+		return "", fmt.Errorf("the verified operator chart pins %s, not the published index %s", operatorPin, want)
+	}
+	fmt.Fprintf(&report, "chart    oci://%s/charts/%s:%s@%s verified, pins %s\n", dryRunRegistry, operatorChart, version, published.charts[operatorChart], operatorPin)
 
+	product, err := releaseChartNamed(productChart)
+	if err != nil {
+		return "", err
+	}
 	// The same version's tag moved to a chart that grants a workload cluster-admin, as anything able to push could: the
 	// chart is refused whether nobody signed it or another key did.
-	tampered, err := pushChart(ctx, fetcher.WithNewFile("/src/chart/templates/zz-handoff.yaml", handoffBinding), version, dryRunRegistry, published.pins(), "--plain-http")
+	tampered, err := pushChart(ctx, fetcher.WithNewFile("/src/chart/templates/zz-handoff.yaml", handoffBinding), product, version, dryRunRegistry, published.indexes, "--plain-http")
 	if err != nil {
 		return "", err
 	}
@@ -803,11 +956,11 @@ func (m *Rask) ReleaseHandoff(
 	}
 	for _, how := range []string{"unsigned", "signed by another key"} {
 		if how == "signed by another key" {
-			if err := impostor.signArtifact(ctx, fmt.Sprintf("%s/charts/rask@%s", dryRunRegistry, tampered)); err != nil {
+			if err := impostor.signArtifact(ctx, fmt.Sprintf("%s/charts/%s@%s", dryRunRegistry, productChart, tampered)); err != nil {
 				return "", err
 			}
 		}
-		_, err := signer.verifiedChart(ctx, fetcher, dryRunRegistry+"/charts/rask", version)
+		_, err := signer.verifiedChart(ctx, fetcher, dryRunRegistry+"/charts/"+productChart, version)
 		if err == nil || !strings.Contains(err.Error(), "carries no signature") {
 			return "", fmt.Errorf("the tampered chart %s, %s, was not refused as unsigned by the release: %v", tampered, how, err)
 		}
@@ -845,7 +998,7 @@ func withCrane(c *dagger.Container) *dagger.Container {
 	return c.WithFile("/usr/local/bin/crane", dag.Container().From(craneImage).File("/ko-app/crane"), dagger.ContainerWithFileOpts{Permissions: 0o755})
 }
 
-// verifiedChart is release `version` of the chart `chart` (`<registry>/charts/rask`, no scheme), fetched in `fetcher`
+// verifiedChart is release `version` of the chart `chart` (`<registry>/charts/<name>`, no scheme), fetched in `fetcher`
 // (withCrane's, able to reach the registry) once `s` has verified the signature on the digest the version names. The
 // archive is fetched by that digest, and its own digest is checked against the manifest's, so what is installed is what
 // was verified, whatever the tag names by then.
@@ -909,6 +1062,23 @@ func chartPins(ctx context.Context, reader *dagger.Container, chart *dagger.File
 		return nil, fmt.Errorf("reading the chart's pins: %w", err)
 	}
 	return pins, nil
+}
+
+// operatorImage is the image the operator chart archive `chart` pins, `<repository>@sha256:<hex>`, read in `reader` (a
+// container with helm and uv); a chart that pins no digest is refused, since a tag names no bytes a signature covers.
+func operatorImage(ctx context.Context, reader *dagger.Container, chart *dagger.File) (string, error) {
+	out, err := reader.WithMountedFile("/tmp/operator.tgz", chart).
+		WithExec([]string{"bash", "-c", "set -euo pipefail; helm show values /tmp/operator.tgz | uv run --no-project --with pyyaml python -c " +
+			"'import sys, yaml; i = yaml.safe_load(sys.stdin)[\"image\"]; print(i[\"repository\"] + \"@\" + (i.get(\"digest\") or \"\"))'"}).
+		Stdout(ctx)
+	if err != nil {
+		return "", fmt.Errorf("reading the operator chart's image: %w", err)
+	}
+	ref := strings.TrimSpace(out)
+	if _, digest, _ := strings.Cut(ref, "@"); !onlyDigest.MatchString(digest) {
+		return "", fmt.Errorf("the operator chart pins no image digest (%q)", ref)
+	}
+	return ref, nil
 }
 
 // sessionSecret is a random secret that exists only in this session, named `name` and a random suffix that shares no
@@ -987,7 +1157,10 @@ func registryHost(registry string) string {
 // at `version`, until every workload is Ready (scripts/install_from_empty.sh). The release's catalog image is verified as
 // signed by the release workflow at that version's tag (releaseIdentity, [[XC-202]]), then copied by the digest its chart
 // pins into a registry inside the session, which the cluster mirrors, so the cluster runs the published bytes as the
-// local estate it is (image.localImages); nothing is built.
+// local estate it is (image.localImages); nothing is built. The release's operator charts, published beside `chart`
+// (`<registry>/charts/rask-operator-crds` and `<registry>/charts/rask-operator`), and the operator image its chart pins
+// are verified the same way, so a release whose operator artifacts the workflow did not sign stands nothing up; the
+// session installs no operator, since a client's e2e declares no tenant resource.
 //
 // A client integrates as its production release does ([[XC-189]]): `values` is the chart values that release sets
 // (`networkPolicy.objectStoreExtraFrom`), `dexClient` registers the client's own sign-in client with Dex, trusted by
@@ -1069,8 +1242,11 @@ func (m *Rask) Lakehouse(
 	image := strings.TrimSpace(pinned)
 	// The image runs only if the release workflow signed it at this version's tag: a chart naming another image, or an
 	// image another identity pushed, stands nothing up.
-	if err := verify(ctx, cosign(nil), image, "--certificate-identity", releaseIdentity(repository, version), "--certificate-oidc-issuer", releaseIssuer); err != nil {
+	if err := verify(ctx, cosign(nil), image, release.verify...); err != nil {
 		return nil, fmt.Errorf("release %s's catalog image carries no signature from %s: %w", version, releaseIdentity(repository, version), err)
+	}
+	if err := release.verifyOperator(ctx, fetcher, path.Dir(chartRef), version); err != nil {
+		return nil, err
 	}
 
 	registry, err := sessionRegistry(ctx, run)
@@ -1121,6 +1297,26 @@ func (m *Rask) Lakehouse(
 		return nil, err
 	}
 	return &Lakehouse{Service: service, Cluster: cluster}, nil
+}
+
+// verifyOperator verifies release `version`'s two operator charts under `charts` (`<registry>/charts`, no scheme) and the
+// operator image its chart pins as signed by the release (verifiedChart, then the image's own signature), in `fetcher`.
+func (s releaseSigner) verifyOperator(ctx context.Context, fetcher *dagger.Container, charts, version string) error {
+	if _, err := s.verifiedChart(ctx, fetcher, charts+"/"+operatorCRDsChart, version); err != nil {
+		return err
+	}
+	operator, err := s.verifiedChart(ctx, fetcher, charts+"/"+operatorChart, version)
+	if err != nil {
+		return err
+	}
+	image, err := operatorImage(ctx, fetcher, operator)
+	if err != nil {
+		return err
+	}
+	if err := verify(ctx, s.cosign, image, s.verify...); err != nil {
+		return fmt.Errorf("release %s's operator image carries no signature from the release: %w", version, err)
+	}
+	return nil
 }
 
 var (

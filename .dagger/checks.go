@@ -75,9 +75,9 @@ func (m *Rask) Typecheck(
 	return m.base(src).WithExec([]string{"uv", "run", "--no-sync", "ty", "check"}).Stdout(ctx)
 }
 
-// goImage is the toolchain for the Go plane's own gates, pinned to the `go` directive in
-// .dagger/go.mod so the formatter that judges this module is the one the module is written for.
-const goImage = "golang:1.26.10-trixie@sha256:fd9a91f0ece5664556f4851d06dce5e5b505a71166dffd385a03ba9d200b6983"
+// goImage is the toolchain for the Go plane's own gates, at the patch release operator/go.mod's `go` directive names,
+// so the operator is formatted, vetted and tested by the toolchain its image is built with.
+const goImage = "golang:1.26.12-trixie@sha256:b2c8c53becd3d01a624909c470eb30447fd04bbdd6785b24dfc6ec9842f73045"
 
 // GoFmt is the Go plane's formatting gate, and it exists because there wasn't one.
 //

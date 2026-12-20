@@ -458,11 +458,15 @@ repository's release workflow (`<owner>/<name>`):
 | --- | --- |
 | The catalog image, amd64 and arm64 in one index | `<registry>/lance-rest-catalog@sha256:…` (the chart already names it) |
 | The console image, amd64 and arm64 in one index | `<registry>/web-console@sha256:…` (the chart already names it) |
-| The product chart, pinned to both indexes' digests | `oci://<registry>/charts/rask`, `--version X.Y.Z` |
+| The operator image, amd64 and arm64 in one index | `<registry>/lance-operator@sha256:…` (the operator chart already names it) |
+| The product chart, pinned to the catalog's and the console's indexes' digests | `oci://<registry>/charts/rask`, `--version X.Y.Z` |
+| The operator's resource definitions (ADR 0235), installed before the operator | `oci://<registry>/charts/rask-operator-crds`, `--version X.Y.Z` |
+| The operator, pinned to its index's digest | `oci://<registry>/charts/rask-operator`, `--version X.Y.Z` |
 | A lakehouse for its e2e | `dagger install github.com/<owner>/<name>@lakehouse-vX.Y.Z`, then `dag.Rask().Lakehouse("X.Y.Z", "oci://<registry>/charts/rask", "<owner>/<name>", …)` |
 
 A new GHCR package is private until its visibility is set, and a job token cannot set it. So on the first release, the
-org's package settings make each of the three packages public once: `lance-rest-catalog`, `web-console` and `charts/rask`.
+org's package settings make each of the six packages public once: `lance-rest-catalog`, `web-console`, `lance-operator`,
+`charts/rask`, `charts/rask-operator-crds` and `charts/rask-operator`.
 Every later release publishes into them as they stand.
 
 Each architecture's images are built natively on a runner of their own (`dagger call publish-image`): under emulation
@@ -472,8 +476,10 @@ digest, which the workflow hands to the publish job as an artifact. `dagger call
 exactly those images, one per image and platform, each bound to its repository and to the platform its own config names,
 into one index per image, and refuses an index the registry then holds with any other child; it never resolves a
 `<version>-<arch>` tag, so an image pushed over one after the scan is not what is signed ([[XC-215]]). It pushes the
-chart with `scripts/pin_chart_release.py`'s pin ([[XC-202]]). It signs each
-index, every manifest in it and the chart keylessly, as the release workflow at the release's tag (a short-lived
+product chart with `scripts/pin_chart_release.py`'s pin ([[XC-202]]), and the operator's two charts with the release's
+version as their `version` and `appVersion`, the operator chart's `image` set to the operator index by digest and the
+pinned render checked to name exactly that image. It signs each
+index, every manifest in it and every chart keylessly, as the release workflow at the release's tag (a short-lived
 Sigstore certificate for the workflow's OIDC token, recorded in the public transparency log, so no signing key exists),
 attests each platform manifest's CycloneDX SBOM the same way, and verifies each signature and attestation as it is
 made. A client checks one with `cosign verify --certificate-identity
@@ -482,11 +488,13 @@ https://github.com/<owner>/<name>/.github/workflows/release.yml@refs/tags/lakeho
 `cosign verify-attestation --type cyclonedx` and the same two flags against a platform manifest. `dagger call
 release-dry-run --version <semver>` runs the same path end to end into a registry that lives only in its session,
 signing with a key pair generated there, and publishes nothing. `dagger call release-handoff` (an `ms-gates` leg) moves
-every tag after its stand-in scan and proves the indexes and the verified chart hold only the scanned images. The released chart is a real deployment by default, so it refuses the
+every tag after its stand-in scan and proves the indexes and the verified charts (the product chart and the operator
+chart) hold only the scanned images. The released chart is a real deployment by default, so it refuses the
 development stand-ins until an install names the platform's services. `Lakehouse` is the exception: it stands the
 release up as the local estate it is. It verifies the chart as signed by the release workflow at that version's tag, on the
 digest the tag names, and fetches the archive by that digest ([[XC-216]]); verifies the catalog image the chart pins the
-same way, copies it into a registry inside the session, installs that verified archive with the development fixtures
+same way, and the operator's two charts and the operator image its chart pins the same way (it installs no operator),
+copies the catalog image into a registry inside the session, installs that verified archive with the development fixtures
 (`scripts/install_from_empty.sh`, `CHART`), and
 returns a `RaskLakehouse` whose `Service` serves the catalog on 2333, Dex on 5556 and the object store on 9000. Bind that service as `rask-catalog`,
 `rask-dex` and `rask-rustfs`, so a token's issuer and a vended endpoint resolve under the names the catalog uses.

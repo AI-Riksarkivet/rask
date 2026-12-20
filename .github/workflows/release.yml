@@ -1,8 +1,10 @@
 name: Lakehouse release
 
 # A lakehouse release ([[XC-187]], decided by the owner 2026-11-03): pushing the tag `lakehouse-vX.Y.Z` publishes the
-# catalog and console images (amd64 + arm64, one index each) and the product chart pinned to both indexes' digests to
-# public GHCR, each image held to the scan gate before it is pushed, every index and the chart signed as this workflow,
+# catalog, console and operator images (amd64 + arm64, one index each), the product chart pinned to the catalog's and the
+# console's indexes' digests, and the operator's two charts (its resource definitions, and the operator pinned to its
+# index's digest), all at that one version, to public GHCR, each image held to the scan gate before it is pushed, every
+# index and every chart signed as this workflow,
 # and each platform's manifest attested its CycloneDX SBOM the same way ([[XC-202]]); the tag itself is the pin for the Dagger module another repository calls to stand the lakehouse
 # up (`dagger call lakehouse --version X.Y.Z --chart oci://<registry>/charts/rask --repository <owner>/<name>`), which verifies those signatures. Each index is built from the image
 # references by digest its image jobs returned ([[XC-215]]), never from a tag, so what is signed is what passed the scan
@@ -68,7 +70,7 @@ jobs:
           pattern: pushed-*
           merge-multiple: true
           path: ${{ runner.temp }}/pushed
-      - name: Join the images into indexes, sign them and attest their SBOMs, publish the chart pinned to them and sign it
+      - name: Join the images into indexes, sign them and attest their SBOMs, publish the charts pinned to them and sign them
         env:
           DAGGER_NO_NAG: "1"
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
