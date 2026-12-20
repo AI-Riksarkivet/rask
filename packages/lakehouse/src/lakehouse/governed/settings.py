@@ -36,6 +36,10 @@ class FgaSettings:
     fga_api_url: str = Field(default="http://openfga:8080", alias="RASK_FGA_API_URL")
     fga_store_id: str | None = Field(default=None, alias="RASK_FGA_STORE_ID")
     fga_timeout_seconds: float = Field(default=5.0, ge=0.1, alias="RASK_FGA_TIMEOUT_SECONDS")
+    #: OpenFGA's ListObjects deadline (its OPENFGA_LIST_OBJECTS_DEADLINE, 3 s by default). Past it the server answers what
+    #: it found so far with no sign that it stopped (v1.18.3, ``pkg/server/commands/list_objects.go``), so an answer that
+    #: took this long is not trusted as a whole list (:func:`lakehouse.governed.fga_reads.whole_object_list`).
+    fga_list_objects_deadline_seconds: float = Field(default=3.0, gt=0, alias="RASK_FGA_LIST_OBJECTS_DEADLINE_SECONDS")
     #: This pod's projected ServiceAccount token for the `rask-openfga` audience, presented as the bearer of
     #: every OpenFGA request and read on each one, because the kubelet rotates it ([[XC-077]]). Unset sends
     #: no credential, which only an OpenFGA without authn admits; the chart sets it wherever auth is on.

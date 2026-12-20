@@ -8,6 +8,7 @@ too.
 
 import asyncio
 import logging
+import time
 from collections.abc import Callable, Collection, Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Any, Final, NoReturn
@@ -406,6 +407,23 @@ async def list_fga_user_objects(
         extra={"relation": relation, "object_type": object_type},
         retry=retry,
     )
+
+
+async def whole_object_list(client: OpenFgaClient, *, user: str, relation: str, object_type: str, deadline_seconds: float) -> list[str] | None:
+    """The objects of ``object_type`` the principal ``user`` holds ``relation`` on, or ``None`` where the answer may be cut.
+
+    OpenFGA ends a ListObjects at its deadline and answers what it found by then, as a success (v1.18.3,
+    ``pkg/server/commands/list_objects.go`` elides the deadline's error), so a short list reads as a whole one. The server's
+    own time is inside the time measured here, so an answer that came back before ``deadline_seconds`` (the server's
+    OPENFGA_LIST_OBJECTS_DEADLINE) was never cut there; one that took longer, or sits on the result cap, may have been.
+    """
+    started = time.monotonic()
+    listing = await list_objects(client, user=user, relation=relation, object_type=object_type)
+    elapsed = time.monotonic() - started
+    if listing.truncated or elapsed >= deadline_seconds:
+        log.info("openfga_list_objects_not_whole", extra={"relation": relation, "object_type": object_type, "elapsed_seconds": round(elapsed, 3)})
+        return None
+    return listing.objects
 
 
 #: Tuples per page of every whole read (:func:`read_all_tuples`, :func:`census`): one object's, one subject's, or the
@@ -1032,4 +1050,5 @@ __all__ = [
     "read_subject_tuples",
     "read_tuples",
     "reject_stored_clock",
+    "whole_object_list",
 ]

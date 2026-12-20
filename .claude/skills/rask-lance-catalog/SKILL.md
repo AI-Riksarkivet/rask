@@ -230,7 +230,10 @@ Two contracts stack here, and confusing them is how bugs happen:
   (`object_grants.parent_edge_mover`, [[LH-568]]); a table created again
   under a dropped name is another uuid and inherits nothing; a name holding a space never reaches OpenFGA. Every
   listing batch-checks its own candidates on their uuids and fills its page (`visible_pages.authorized_page`, [[LH-223]]);
-  only `/management/v1/me` calls `list_objects`, and the estate admin's raw ListObjects explorer. Grant, review and
+  `list_objects` decides no item. The root listing (`GET /v1/namespace/$/list`) narrows its warehouse candidates to
+  OpenFGA's list for the caller where `fga_reads.whole_object_list` judges it whole (answered before
+  `auth.fgaListObjectsDeadline`, which the chart holds equal to OpenFGA's own, and under the 1,000 cap) and still checks
+  each one it serves (ADR 0237); `/management/v1/me` and the estate admin's raw ListObjects explorer call it too. Grant, review and
   access answers carry `object` (the uuid object) and `name`; a control event's `object_id` is the uuid object with
   `object_name` beside it.
   A check-only service asks the decision door's `/management/v1/decisions/check` about objects by uuid, or about

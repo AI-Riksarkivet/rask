@@ -23,7 +23,7 @@ session.
 """
 
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from contextlib import suppress
 from datetime import datetime
 from enum import StrEnum
@@ -160,13 +160,17 @@ async def served_ids(session: AsyncSession, *, estate: str) -> list[str]:
     return sorted({estate, *ids})
 
 
-async def served_ids_after(session: AsyncSession, *, estate: str, after: str | None, limit: int) -> list[str]:
-    """Up to ``limit`` of :func:`served_ids` after the id ``after``, in order: the keyset a root listing pages by."""
+async def served_ids_after(session: AsyncSession, *, estate: str, after: str | None, limit: int, among: Collection[str] | None = None) -> list[str]:
+    """Up to ``limit`` of :func:`served_ids` after the id ``after``, in order: the keyset a root listing pages by; only those
+    ``among`` names where it names any."""
     statement = select(WarehouseRow.id).where(col(WarehouseRow.deleted_at).is_(None))
     if after is not None:
         statement = statement.where(col(WarehouseRow.id) > after)
+    if among is not None:
+        statement = statement.where(col(WarehouseRow.id).in_(list(among)))
     ids = list(await session.exec(statement.order_by(col(WarehouseRow.id)).limit(limit)))
-    return sorted({*ids, *([estate] if after is None or estate > after else [])})[:limit]
+    serves_estate = (after is None or estate > after) and (among is None or estate in among)
+    return sorted({*ids, *([estate] if serves_estate else [])})[:limit]
 
 
 async def warehouse_page(session: AsyncSession, *, after: ListingKey | None, limit: int) -> list[WarehouseRecord]:

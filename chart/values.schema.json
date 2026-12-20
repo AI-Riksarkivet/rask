@@ -39,6 +39,10 @@
                     "description": "NetworkPolicy egress rules ({to, ports}) admitting the pods that dial `fgaApiUrl` (the catalog and the openfga-model hook) to it, at the port a policy sees. Required under networkPolicy.enabled while `openfga.enabled` is false.",
                     "type": "array"
                 },
+                "fgaListObjectsDeadline": {
+                    "description": "OpenFGA's ListObjects deadline in whole or decimal seconds with an `s` (RASK_FGA_LIST_OBJECTS_DEADLINE_SECONDS); must equal OpenFGA's own.",
+                    "type": "string"
+                },
                 "fgaStoreId": {
                     "description": "Pin the OpenFGA store id used by every service and the openfga-model hook. Empty = the newest store named `lance-catalog`.",
                     "type": "string"

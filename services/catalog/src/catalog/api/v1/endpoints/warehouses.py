@@ -40,6 +40,7 @@ from lance_namespace import (
     NamespaceNotFoundError,
     PermissionDeniedError,
     ServiceUnavailableError,
+    TableNotFoundError,
 )
 from pydantic import BaseModel, ConfigDict, SkipValidation
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -1364,8 +1365,11 @@ async def _planned(
     namespaces and tables that delete has removed, and its reads of them meet objects that delete's purge has deleted
     (measured on the deployed estate 2026-12-20, helm rev 280: NotFound on a ``__manifest`` data file, raised as
     :class:`InternalError`), and a replica holding no connection builds one against a bucket that delete has already
-    deleted (``NoSuchBucket``, raised by the build as :class:`OSError`). Before its mark the plan cannot tell either
-    from a store fault, so the row decides: a warehouse
+    deleted (``NoSuchBucket``, raised by the build as :class:`OSError`). A plan that listed the warehouse's tables or
+    namespaces before that delete's cascade detached them describes them after, and the backend answers each absent
+    (measured on the deployed estate 2026-12-20, helm rev 281: :class:`TableNotFoundError` on a listed table, which
+    answered the plan's caller 404 while the warehouse still stood). Before its mark the plan cannot tell any of these
+    from a store fault or a missing object, so the row decides: a warehouse
     whose delete another attempt runs, or that is gone or made again since, is answered as :func:`_start_delete` answers
     it; any other failure stands.
 
@@ -1375,7 +1379,7 @@ async def _planned(
     """
     try:
         return await _plan_the_delete(record, asked, request=request, settings=settings, database=database, so=so)
-    except (InternalError, OSError) as exc:
+    except (InternalError, OSError, TableNotFoundError, NamespaceNotFoundError) as exc:
         async with database.reading() as session:
             changed = await warehouses.changed_under_its_delete(session, record)
         if changed:

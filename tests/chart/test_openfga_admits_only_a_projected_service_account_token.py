@@ -144,6 +144,12 @@ def test_only_a_tuple_writer_holds_an_openfga_token_and_no_governed_service_deci
             'mounts the Secret "other-infra-credentials" as openfga-config, but this release renders the datastore credentials as "rask-infra-credentials"',
             id="another-releases-credentials",
         ),
+        # The catalog trusts a ListObjects answered before OpenFGA's deadline as whole, so the two are one value.
+        pytest.param(
+            ("--set-string", "auth.fgaListObjectsDeadline=5s"),
+            'OpenFGA\'s OPENFGA_LIST_OBJECTS_DEADLINE is "3s", but the catalog trusts a list answered before "5s"',
+            id="a-list-deadline-other-than-openfgas",
+        ),
     ],
 )
 def test_a_name_the_subchart_cannot_template_is_refused_unless_it_is_this_releases(values: tuple[str, ...], refusal: str) -> None:

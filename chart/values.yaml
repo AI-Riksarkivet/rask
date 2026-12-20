@@ -299,6 +299,12 @@ auth:
   # templates/openfga-authn.yaml refuses a render where the two differ.
   # -- The Kubernetes ServiceAccount token issuer every door verifies service tokens against (RASK_SA_ISSUER); must equal OpenFGA's issuer alias or the render fails.
   serviceAccountIssuer: &serviceAccountIssuer https://kubernetes.default.svc.cluster.local
+  # OpenFGA ends a ListObjects at this deadline and answers what it found by then as a success, so the catalog trusts a
+  # list only when it came back sooner. The anchor is OpenFGA's own OPENFGA_LIST_OBJECTS_DEADLINE (`openfga.extraEnvVars`),
+  # and templates/openfga-authn.yaml refuses a render where the two differ; against the platform's OpenFGA, set it to the
+  # deadline that server runs with.
+  # -- OpenFGA's ListObjects deadline in whole or decimal seconds with an `s` (RASK_FGA_LIST_OBJECTS_DEADLINE_SECONDS); must equal OpenFGA's own.
+  fgaListObjectsDeadline: &fgaListObjectsDeadline 3s
   # A door verifies a service token offline, so a token outlives its pod and its account by whatever lifetime it was
   # minted with, and the issuer signs any lifetime a TokenRequest asks for. A token minted for longer than this is
   # refused whatever is left of it. An hour is a TokenRequest's own default; the chart's pods project 600 s.
@@ -1499,6 +1505,8 @@ openfga: # @schema skipProperties: true; additionalProperties: true
       value: *serviceAccountIssuer
     - name: OPENFGA_AUTHN_OIDC_SUBJECTS
       valueFrom: { configMapKeyRef: { name: rask-openfga-authn, key: subjects } }
+    - name: OPENFGA_LIST_OBJECTS_DEADLINE
+      value: *fgaListObjectsDeadline
   # THE POD NAMES THE CLIENTS ITS SUBJECT LIST ADMITS, so the next reconcile restarts OpenFGA whenever they change. The
   # subchart renders `podAnnotations` verbatim, with no tpl, so the list is written here, and templates/openfga-authn.yaml
   # refuses a render where it differs from the clients the chart derives (`lance.openfgaClients`).

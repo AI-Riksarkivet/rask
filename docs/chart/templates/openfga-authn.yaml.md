@@ -38,3 +38,10 @@ equal to the account: the reconcile that changes the account replaces the pod.
 
 No FGA client renders (auth off): an empty list would admit every subject, so name one no ServiceAccount
 can have (a namespace cannot be `-`).
+
+## `{{- $deadline := "" }}{{- range $fga.extraEnvVars }}{{- if eq .name "OPENFGA_LIST_OBJECTS_DEADLINE" }}{{- $deadline = .value }}{{- end }}{{- end }}`
+
+OpenFGA answers a ListObjects that reached its deadline with what it found so far, as a success (v1.18.3,
+`pkg/server/commands/list_objects.go`), so the catalog reads a list as whole only when it came back sooner (ADR 0237).
+The subchart's env cannot template, so `auth.fgaListObjectsDeadline` is an anchor both read, and a render where they
+differ is refused.

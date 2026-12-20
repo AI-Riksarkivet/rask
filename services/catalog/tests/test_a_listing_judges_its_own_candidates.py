@@ -2,10 +2,11 @@
 
 A listing route opens on the container's ``can_get_metadata``, which a grant on any one child below it lights (C1's
 upward visibility), so the route opening says nothing about its contents: each item is judged on itself, a table on
-``can_read_data`` and a namespace on ``can_get_metadata`` ([[LH-223]], [[LH-524]]). It never asks OpenFGA which objects
-the caller reaches across the estate: that answer stops at the server's ceiling of 1,000 objects, and a caller holding
-more than that elsewhere saw a small namespace listed short. Pagination counts only what the caller can see, so a page
-is not cut before the items are judged.
+``can_read_data`` and a namespace on ``can_get_metadata`` ([[LH-223]], [[LH-524]]). OpenFGA's own list of what the
+caller reaches decides no item: it stops at the server's ceiling of 1,000 objects and at its deadline, each answered as a
+whole list. The root alone narrows its warehouse candidates by that list where it came back whole (ADR 0237), and still
+judges each one it serves. Pagination counts only what the caller can see, so a page is not cut before the items are
+judged.
 
 An item whose uuid cannot be read, a table whose location no claim names among them, is left out of the page and logged,
 so it never takes the listing down for the callers it was never answered to ([[LH-534]]).
@@ -13,6 +14,7 @@ so it never takes the listing down for the callers it was never answered to ([[L
 Every decision is the real model's, on a store of this test's own ([[LH-235]]).
 """
 
+import asyncio
 import logging
 import uuid
 from pathlib import Path
@@ -21,6 +23,8 @@ from typing import Any
 import pyarrow as pa
 import pytest
 from lance_namespace import RegisterTableRequest, connect
+from openfga_sdk import OpenFgaClient
+from openfga_sdk.models.list_objects_response import ListObjectsResponse
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.governed.audit import AUDIT_LOGGER
@@ -113,3 +117,28 @@ def test_the_root_lists_exactly_the_warehouses_its_caller_may_see(
     listed = _ok(estate, "/v1/namespace/$/list", caller=caller)
 
     assert listed["namespaces"] == shown
+
+
+def test_the_root_judges_every_warehouse_when_openfgas_list_may_be_cut_at_its_deadline(
+    estate: Any,  # noqa: ANN401 — the conftest's GovernedCatalog
+    catalog_database: PostgresDatabase,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """OpenFGA's ListObjects answers what it found so far once its deadline passes, with no sign that it stopped (v1.18.3,
+    ``pkg/server/commands/list_objects.go``: the deadline's error is elided). An answer that took the deadline is
+    therefore no list of what the caller may see, and the root judges every warehouse instead of trusting it."""
+    seeding.put_warehouse(catalog_database.url, {"id": "acme-wh", "project": "acme"})
+    estate.store.write((estate.person("dave"), "reader", "warehouse:acme-wh"))
+    from catalog.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "fga_list_objects_deadline_seconds", 0.05)
+
+    async def cut_at_the_deadline(*_args: Any, **_kwargs: Any) -> ListObjectsResponse:  # noqa: ANN401 — the SDK call's own arguments
+        await asyncio.sleep(0.05)
+        return ListObjectsResponse(objects=[])
+
+    monkeypatch.setattr(OpenFgaClient, "list_objects", cut_at_the_deadline)
+
+    listed = _ok(estate, "/v1/namespace/$/list", caller="dave")
+
+    assert listed["namespaces"] == ["acme-wh"]

@@ -1353,3 +1353,8 @@ credentials, an operator's `psql`, and timer logins racing across replicas. The 
 The defaults are the largest that fit: three catalog pods of twelve (`catalog.maxConcurrentWrites` 8, one 1-CPU pod's
 measured capacity, plus four), OpenFGA at ten, 89 of the 92 allowed. The refusal names each holder's share, so the
 operator sees which value to lower.
+
+## `{{- $deadline := toString $root.Values.auth.fgaListObjectsDeadline }}`
+
+`auth.fgaListObjectsDeadline` is OpenFGA's own duration (`3s`), and the catalog reads it in seconds, so the render takes
+only a whole or decimal number of seconds with an `s` and hands the catalog the number (ADR 0237).

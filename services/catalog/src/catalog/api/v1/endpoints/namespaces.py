@@ -81,7 +81,7 @@ from catalog.services.tables import registering
 from lakehouse.database import Database
 from lakehouse.events.control_events import CatalogControlEvent, ControlUuids
 from lakehouse.events.lineage_events import DatasetUuids
-from lakehouse.governed import fga_ids
+from lakehouse.governed import fga_ids, fga_reads
 from lakehouse.naming import CATALOG_DELIMITER
 from lakehouse.records import trash
 from lakehouse.records.trash import TrashRecord
@@ -442,15 +442,30 @@ async def list_namespaces(
         # THE ROOT'S CHILDREN ARE THE WAREHOUSES ([[LH-593]]): the estate's own and each that stands, read by name from the
         # token on. Each is judged like any other item, on `can_get_metadata`, so a caller is shown exactly the warehouses
         # they may see.
+        # THE CANDIDATES ARE WHAT OPENFGA LISTS FOR THE CALLER where its answer is whole. A refused warehouse costs OpenFGA
+        # a walk of its whole subtree (`visible_below from child`), so judging every warehouse grows with the estate:
+        # measured 2026-12-20 on helm rev 281, 101 warehouses of 20 tables each, a caller seeing one waited p99 4.4 s under
+        # load for 50 to 200 datastore queries a refusal. The list is reached from the caller's own grants. It only narrows
+        # the candidates, each still judged and audited, so a wrong list can hide a warehouse and never show one; a list
+        # that may be cut (`fga_reads.whole_object_list`) narrows nothing.
         estate = context.settings.estate_warehouse
+        authz = decisions.authorization(context)
+        among: set[str] | None = None
+        if authz is not None:
+            listed = await fga_reads.whole_object_list(
+                authz.client,
+                user=authz.subject,
+                relation=visible_pages.LISTING_RELATION,
+                object_type="warehouse",
+                deadline_seconds=context.settings.fga_list_objects_deadline_seconds,
+            )
+            among = None if listed is None else {obj.removeprefix("warehouse:") for obj in listed}
 
         async def fetch(after: str | None, size: int) -> list[tuple[str, list[str]]]:
             async with database.reading() as session:
-                return [(name, [name]) for name in await warehouses.served_ids_after(session, estate=estate, after=after, limit=size)]
+                return [(name, [name]) for name in await warehouses.served_ids_after(session, estate=estate, after=after, limit=size, among=among)]
 
-        namespaces, token = await visible_pages.authorized_rows(
-            decisions.authorization(context), resolver, kind="namespace", fetch=fetch, page_token=page_token, limit=limit
-        )
+        namespaces, token = await visible_pages.authorized_rows(authz, resolver, kind="namespace", fetch=fetch, page_token=page_token, limit=limit)
         return ListNamespacesResponse(namespaces=namespaces, page_token=token)
     response, names = await namespace_subtrees.drain_namespaces(ns, segments)
     response.namespaces, response.page_token = await visible_pages.authorized_page(

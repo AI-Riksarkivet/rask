@@ -63,7 +63,7 @@ from moto.s3.models import s3_backends
 from pydantic import BaseModel, ConfigDict, Field, SkipValidation
 
 from catalog.api import owed_steps
-from catalog.api.authz import hierarchy, object_grants, warehouse_grants
+from catalog.api.authz import hierarchy, object_grants, objects, warehouse_grants
 from catalog.api.ticks import Tick
 from catalog.api.v1.endpoints import projects as project_doors
 from catalog.api.v1.endpoints import warehouses as warehouse_doors
@@ -450,6 +450,42 @@ def test_a_delete_meeting_another_deletes_purge_is_told_to_retry(
 
     answers = (first.status_code, (second.status_code, second.json().get("code")))
     assert answers == (200, (409, 14)), (first.text, second.text)
+
+
+def test_a_delete_whose_plan_meets_a_table_another_deletes_cascade_detached_is_told_to_retry(estate: GovernedCatalog, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A delete that listed a warehouse's tables before another delete's cascade detached them, and describes them after,
+    is told to retry while that delete runs, never that the warehouse is absent. Measured on the deployed estate
+    2026-12-20 (helm rev 281): such a delete answered 404, its plan's describe of a listed table refused TableNotFound,
+    and its caller went on as though the warehouse were gone while the other delete still ran."""
+    admin = estate.bearer(ROOT)
+    body = {"id": "acme-wh", "project": "acme", "bucket": f"lake-{token_hex(4)}"}
+    assert estate.client.post("/management/v1/warehouses", json=body, headers=admin).status_code == 200
+    assert estate.client.post("/v1/namespace/acme-wh$ns/create", json={}, headers=admin).status_code == 200
+    rows = encode_arrow_stream(pa.table({"id": pa.array([1], pa.int64())}))
+    made = estate.client.post("/v1/table/acme-wh$ns$t/create", content=rows, headers={**admin, "Content-Type": ARROW_STREAM_MEDIA_TYPE})
+    assert made.status_code == 200, made.text
+    listed, cascaded = _Gate(), _Gate()
+    _held_at(objects, "identify_descendants")(monkeypatch, listed.wait_once)
+    purge = warehouses.purge_bucket
+
+    def held_then_purged(*args: Any, **kwargs: Any) -> int:  # noqa: ANN401 — the purge's own arguments
+        cascaded.wait_once()
+        return purge(*args, **kwargs)
+
+    monkeypatch.setattr(warehouses, "purge_bucket", held_then_purged)
+    door, params = "/management/v1/warehouses/acme-wh", {"cascade": "true", "purge_bucket": "true"}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        late = pool.submit(lambda: estate.client.delete(door, params=params, headers=admin))
+        assert listed.reached.wait(30), "the late delete never listed the warehouse's tables"
+        running = pool.submit(lambda: estate.client.delete(door, params=params, headers=admin))
+        assert cascaded.reached.wait(30), "the running delete never finished its cascade"
+        listed.release.set()
+        told = late.result(timeout=60)
+        cascaded.release.set()
+        ended = running.result(timeout=60)
+
+    answers = ((told.status_code, told.json().get("code")), ended.status_code)
+    assert answers == ((409, 14), 200), (told.text, ended.text)
 
 
 _WAREHOUSE_GRANT = ("/management/v1/warehouse/acme-wh/access/grant", "POST", {"user": "dex~erin", "relation": "reader"})
