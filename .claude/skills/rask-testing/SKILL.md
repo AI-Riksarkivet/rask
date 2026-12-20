@@ -242,6 +242,23 @@ from the root conftest.
 | The chart                     | `tests/chart/chart_render.py`: `references/fixtures.md` § The chart                                          |
 | Evidence no door can write (a committed manifest that does not decode), on a deployed estate | `tests/e2e-py/plant.py::planted`: written from inside the catalog pod under its own store session, on a scratch object of the test's own, put back and read back equal when the block ends (owner, 2026-11-13: committed legs plant this way) |
 
+## Properties, protocols and flakes in rask
+
+- **Property tests** (`writing-python` → `references/testing.md` § Property tests) fit four seams: a name's rule
+  (`catalog.core.identifiers.require_names`) and the request path's decoding (`catalog.api.path_reading`), a location's
+  spellings (`lakehouse.lancekit.base_refs`: `normalise`, `decoded_path`), and the manifest wire's round trip
+  (`lakehouse.lancekit.manifest_wire`: `encode_varint`, `read_varint`). rask does not depend on hypothesis (measured
+  2026-12-20: no `pyproject.toml` or `uv.lock` names it); adding it is a row of its own.
+- **Protocols to model-check** (`testing-python` → `references/protocols.md`), each a claim on a row that expires and
+  is taken over: a project's or warehouse's delete (`catalog.services.delete_runs`: `LEASE`, `free_for_another`), a
+  request's owed steps (`catalog.services.request_lease.LEASE`, settled by the `catalog-owed-steps` timer,
+  `catalog.api.owed_steps`), a cascade's fence (`catalog.services.cascade_fences`) and the drift repair's claim
+  (`catalog.services.namespace_judgements`). None has a model (2026-12-20); the first is a row the owner starts.
+- **Flakes** (`testing-python` § Flakes): look first at the `time.sleep` calls left in the offline suites, 38 in 29
+  files (measured 2026-12-20: `grep -rn "time.sleep" --include=*.py services/*/tests packages/*/tests tests/integration
+  tests/unit`), most in `services/catalog/tests/test_a_stock_client_commits_every_operation_through_version_create.py`
+  (5) and `services/maintenance/tests/test_the_worker_is_a_process_of_its_own.py` (3).
+
 ## Skips and prose
 
 - **Skips not to copy**: `pytest.skip("helm not available")` in `chart_render.render_text` and every
