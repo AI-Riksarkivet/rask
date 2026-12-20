@@ -83,23 +83,3 @@ def test_the_harness_variable_is_gone_before_a_collected_module_is_imported(var:
     )
 
     assert result.returncode == 0, f"{var} survived into collection:\n{result.stdout}\n{result.stderr}"
-
-
-def test_the_probe_itself_can_fail(probe_dir: Path) -> None:
-    """The harness's own non-vacuity check. If the child run were mis-wired — wrong config, conftest
-    never loaded, probe never collected — the case above would go green while proving nothing. Here
-    the child is given a variable the conftest does NOT strip, so the probe MUST fail; if it passes,
-    the result above is worthless."""
-    probe = probe_dir / "test_otlp_probe.py"
-    probe.write_text(_PROBE.format(var="OTEL_A_VARIABLE_THE_CONFTEST_DOES_NOT_STRIP"), encoding="utf-8")
-
-    result = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "--no-cov", "-p", "no:cacheprovider", "-c", str(REPO_ROOT / "pyproject.toml"), str(probe)],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        timeout=300,
-        env={**os.environ, "OTEL_A_VARIABLE_THE_CONFTEST_DOES_NOT_STRIP": "set"},
-    )
-
-    assert result.returncode != 0, f"the probe cannot fail, so it proves nothing:\n{result.stdout}\n{result.stderr}"

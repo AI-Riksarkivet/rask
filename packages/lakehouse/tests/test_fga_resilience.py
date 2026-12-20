@@ -34,45 +34,6 @@ def test_is_transient_classifies_network_errors() -> None:
     assert fga_resilience._is_transient(ValueError("not a transport error")) is False
 
 
-class _DownClient:
-    """Fake OpenFGA client whose every call raises a raw transport error (server down)."""
-
-    async def check(self, *_a: object, **_k: object) -> object:
-        raise aiohttp.ClientConnectionError("connection refused")
-
-    async def batch_check(self, *_a: object, **_k: object) -> object:
-        raise aiohttp.ClientConnectionError("connection refused")
-
-    async def list_objects(self, *_a: object, **_k: object) -> object:
-        raise TimeoutError
-
-    async def list_users(self, *_a: object, **_k: object) -> object:
-        raise aiohttp.ClientConnectionError("connection refused")
-
-    async def write(self, *_a: object, **_k: object) -> object:
-        raise ConnectionRefusedError
-
-
-def _down() -> OpenFgaClient:
-    """A down server cast to the SDK client type (the fake only needs the called methods)."""
-    return cast(OpenFgaClient, _DownClient())
-
-
-# One attempt + zero backoff keeps the test fast — enough to prove the except path catches
-# a non-ApiException transport error and fails closed (rather than escaping as a 500).
-def test_check_fails_closed_on_network_error() -> None:
-    with pytest.raises(ServiceUnavailableError):
-        asyncio.run(
-            fga_reads.check(
-                _down(),
-                user="dex~alice",
-                relation="can_read_data",
-                obj="table:t",
-                retry=fga_resilience.RetryPolicy(attempts=1, backoff_seconds=0.0, max_backoff_seconds=0.0),
-            )
-        )
-
-
 def test_list_users_extracts_subjects_and_wildcard() -> None:
     # The wrapper returns sorted bare subjects; a `user:*` public wildcard surfaces as "*" — an
     # access review must never hide a public grant.

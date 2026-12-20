@@ -1,8 +1,8 @@
 """Unit tests for compaction → lineage emission (#7b + §4 failure visibility) — infra-free.
 
 Drives the async emit with stdlib ``asyncio.run`` (the project convention). Covers:
-* the OpenLineage maintenance-event shapes (COMPLETE and FAIL) as a reader of the topic finds them (the wire is held
-  to the OpenLineage schema by `tests/unit/test_openlineage_spec_conformance.py`),
+* a FAIL event's error message: its cap and its best-effort retryable classification (each event's whole wire, COMPLETE
+  and FAIL, is held to the OpenLineage schema and to its signed bytes by `tests/unit/test_openlineage_spec_conformance.py`),
 * that a pass's emit never raises, even for an emitter that predates the FAIL protocol (which dataset gets which
   event is `services/maintenance/tests/test_a_pass_emits_each_dataset_on_its_lane.py`'s), and that a pass is named
   only by the table its manifest row named,
@@ -18,9 +18,7 @@ from typing import Any, cast
 
 from lakehouse.events.lineage_events import DatasetUuids
 from maintenance.core.lineage_emit import (
-    EXPIRE_VERSIONS,
     UNRESOLVED,
-    build_maintenance_event,
     build_maintenance_fail_event,
     classify_retryable,
 )
@@ -31,23 +29,6 @@ from maintenance.services.table_pass import emit_pass_lineage
 # --------------------------------------------------------------------------- #
 # maintenance event shape + the cross-service wire contract
 # --------------------------------------------------------------------------- #
-
-
-def test_a_maintenance_event_is_a_completed_input_less_run_on_the_dataset() -> None:
-    # A reader of the topic finds a pass as a completed, input-less run on the dataset, so it derives no edge: nothing
-    # was derived from anything. Its run carries no `nominalTime`: a pass is no schedule time of the table's run
-    # (ADR 0180).
-    event = build_maintenance_event(
-        table_id="cleaned$features",
-        namespace="cleaned",
-        job_namespace="compaction",
-        run_id="r2",
-        event_time="2026-06-30T00:00:00Z",
-    )
-    assert (event["eventType"], event["run"]["facets"]["rask_lance"]["operation"]) == ("COMPLETE", EXPIRE_VERSIONS)
-    assert [d["name"] for d in event["outputs"]] == ["cleaned$features"]
-    assert event.get("inputs", []) == []
-    assert set(event["run"]["facets"]) == {"rask_lance"}
 
 
 # --------------------------------------------------------------------------- #
@@ -66,15 +47,6 @@ def _fail_event(**overrides: Any) -> dict[str, Any]:
     }
     kwargs.update(overrides)
     return build_maintenance_fail_event(**kwargs)
-
-
-def test_a_fail_event_is_a_failed_run_on_the_dataset_naming_its_error() -> None:
-    # A FAILED run on the dataset, which derives no edge, because a failed run derived nothing.
-    event = _fail_event()
-    assert set(event["run"]["facets"]) == {"errorMessage", "rask_lance"}
-    assert (event["eventType"], event["run"]["facets"]["rask_lance"]["operation"]) == ("FAIL", EXPIRE_VERSIONS)
-    assert [d["name"] for d in event["outputs"]] == ["ns$table"]
-    assert event["run"]["facets"]["errorMessage"]["message"] == "maintain: Commit conflict for version 42"
 
 
 def test_fail_event_caps_the_error_message() -> None:

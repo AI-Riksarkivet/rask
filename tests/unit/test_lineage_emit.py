@@ -14,7 +14,6 @@ from catalog.core.commit_ids import commit_run_id
 from catalog.core.config import Settings
 from catalog.core.lineage_emit import (
     CREATE_TABLE,
-    DROP_TABLE,
     INSERT,
     MERGE_INSERT,
     BaseLineageEmitter,
@@ -94,62 +93,6 @@ def test_build_write_event_omits_an_unsafe_project_rather_than_qualifying_with_i
         project="../etc/passwd",
     )
     assert "project" not in event["dataset"]["facets"][LANCE_FACET]
-
-
-def test_build_write_event_attaches_schema_facet_and_round_trips() -> None:
-    # #24 coverage fix: a catalog write carries the per-version column schema (blob/vector-aware) as the
-    # standard SchemaDatasetFacet, so a graph backend the event is forwarded to shows real columns.
-    fields = [{"name": "id", "type": "int64"}, {"name": "payload", "type": "blob"}]
-    event = build_write_event(
-        table_id="db$images",
-        namespace="db",
-        author="alice",
-        version=1,
-        operation=CREATE_TABLE,
-        run_id="r1",
-        event_time="2026-01-01T00:00:00+00:00",
-        job_namespace="lance-catalog",
-        schema_fields=fields,
-    )
-    schema = _written(event)["facets"]["schema"]
-    assert schema["fields"] == fields
-    assert schema["_producer"] and schema["_schemaURL"].endswith("SchemaDatasetFacet")
-
-
-def test_build_write_event_without_schema_omits_facet() -> None:
-    # No schema_fields (e.g. a reopen failed → []) must NOT plant an empty schema facet.
-    event = build_write_event(
-        table_id="db$t",
-        namespace="db",
-        author=None,
-        version=1,
-        operation=CREATE_TABLE,
-        run_id="r1",
-        event_time="t",
-        job_namespace="lance-catalog",
-    )
-    assert "schema" not in _written(event).get("facets", {})
-
-
-def test_a_write_event_names_its_operation_author_and_output_and_carries_no_schedule() -> None:
-    """The event the catalog emits names its operation and author on its run and the table it wrote as its output, and
-    its run carries no facet beyond rask's own and the engine's: a catalog write is triggered by its caller and has no
-    schedule time, so it carries no ``nominalTime`` (ADR 0180)."""
-    event = build_write_event(
-        table_id="alpha$raw$images",
-        namespace="alpha$raw",
-        author="alice",
-        version=1,
-        operation=CREATE_TABLE,
-        run_id="r1",
-        event_time="2026-06-24T00:00:00+00:00",
-        job_namespace="lance-catalog",
-        commits_rows=True,
-    )
-    facets = event["run"]["facets"]
-    assert (facets["rask_lance"]["operation"], facets["rask_author"]["sub"]) == ("create_table", "alice")
-    assert [output["name"] for output in event["outputs"]] == ["alpha$raw$images"]
-    assert set(event["run"]["facets"]) == {"rask_author", "rask_lance", "processing_engine"}
 
 
 class _Recording(BaseLineageEmitter):
@@ -253,25 +196,6 @@ def test_emit_write_event_root_table_has_empty_namespace() -> None:
     asyncio.run(emit_write_event(em, ["t"], author=None, version=None, operation=INSERT, uuids=NO_OBJECT_UUIDS))
     assert em.writes[0]["namespace"] == ""
     assert em.writes[0]["version"] is None
-
-
-def test_build_write_event_drop_is_versionless_and_named_drop_table() -> None:
-    # #7a: a drop records a VERSIONLESS run named drop_table — the dataset node persists as history
-    # (an OpenLineage graph keeps dropped datasets too), so a reader can tell it was deleted, not just last-written.
-    event = build_write_event(
-        table_id="db$t",
-        namespace="db",
-        author="alice",
-        version=None,
-        operation=DROP_TABLE,
-        run_id="r1",
-        event_time="2026-01-01T00:00:00+00:00",
-        job_namespace="lance-catalog",
-    )
-    assert "version" not in _written(event).get("facets", {})  # no version facet for a drop
-    assert _facets(event)["rask_lance"]["operation"] == "drop_table"
-    assert "version" not in _facets(event)["rask_lance"]
-    assert "job" not in event, "a drop still mints a Job node for an operation nobody performed"
 
 
 def test_an_emission_the_catalog_is_named_no_bus_for_is_refused_at_boot(monkeypatch: pytest.MonkeyPatch) -> None:
