@@ -93,26 +93,22 @@ source needs no pass of its own: the catalog vends no session to delete its byte
 the clone's tag stands. It can only SUBTRACT: with both flags on the scan previews and
 reclaims nothing.
 
-## `- { name: MAINTENANCE_FLOOR_RAISE_ENABLED, value: {{ hasKey .Values.maintenance "floorRaise" | ternary .Val...`
-
-[[LH-094]]. The floor raise writes ONE metadata-only commit to a dataset whose orphans
-sit above its Lance listing floor, so the cleanup of the table's next pass can enumerate
-them. It runs in each table's orphan check, when the check found stranded files, and the
-worker then holds a pass of the table, so its cleanup runs on the raised floor
-(`maintenance.services.orphan_check`). It deletes nothing —
-the delete stays `cleanup_old_versions`'s, under Lance's own rule.
-Rendered unconditionally: a setting with no path from values is one no deployed estate
-can turn on. TWO FLAGS, because "does this estate want the behaviour" and "does this
-check act" are different questions, and the dry run defaults TRUE here where the purge's
-defaults false: nothing gates this writer but these two flags, and the safe default for
-an ungated writer is to plan only.
-
 ## `{{- $check := required "maintenance.orphanCheck is unset — upgrade with --reset-then-reuse-values, not --reuse-values" $root.Values.maintenance.orphanCheck }}`
 
 Each table's orphan check (owner, 2026-11-09/10) is a task the worker runs. Each of its three values is `required`, so a release upgraded with `--reuse-values` from one
 that predates them fails the render rather than starting a worker on a setting pydantic would refuse; `enabled: false`
 is a value, not an absent one, and renders. The schema holds `ceilingDays` to at least the one-day floor and
 `maxSeconds` to the 60 s the worker's settings accept.
+
+## `- { name: MAINTENANCE_UNREFERENCED_GRACE_SECONDS, value: {{ required "maintenance.orphanCheck.unreferencedGr...`
+
+[[LH-642]]. A losing commit's transaction file, and the deletion file it wrote, lie above
+the table's Lance listing floor, which `cleanup_old_versions` never lists. Each table's
+orphan check deletes those two kinds once the store's clock puts them past this grace,
+under the table's maintain-tier vend (`maintenance.services.orphan_check`). The grace is
+the one Lance itself gives an unverified file (`lance_docs/lance/guide/read_and_write.md`:
+an unreferenced file younger than seven days may belong to a write in progress). Required,
+so a release whose values lack it fails the render instead of a pod.
 
 ## `- { name: MAINTENANCE_TUPLE_REBUILD_ENABLED, value: {{ hasKey .Values.maintenance "tupleRebuild" | ternary ...`
 
@@ -181,9 +177,8 @@ catalog vend:
 - a cleanup's deletes by the table's `maintain`-tier credential
   (`POST /management/v1/table/{id}/credentials?tier=maintain`, [[LH-219]]): get and delete over the table's prefix
   except its `_refs/`, the put of its history fence and the delete of its committed-file records, and no put of the
-  table's (ADR 0204); the catalog refuses it for a table whose policy keeps its whole history. A pass's two commits, the
-  disarm of Lance's commit-path cleanup and the listing-floor raise, are the catalog's, at
-  `POST /management/v1/table/{id}/maintenance/disarm` and `.../maintenance/floor`;
+  table's (ADR 0204); the catalog refuses it for a table whose policy keeps its whole history. A pass's one commit, the
+  disarm of Lance's commit-path cleanup, is the catalog's, at `POST /management/v1/table/{id}/maintenance/disarm`;
 - the trash purge's deletes by a reclaim session the catalog vends for one due table record
   (`POST /management/v1/trash/{kind}/{uuid}/credentials`): list and delete over that record's place and its data
   directories, and nothing on the control root. The record's release stamp and its end are the catalog's own writes

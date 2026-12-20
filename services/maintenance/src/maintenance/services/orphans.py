@@ -1,12 +1,11 @@
-"""Unreferenced-file detection — the reclamation gap, REPORTED and never acted on.
+"""Unreferenced-file detection — the reclamation gap, found by a read-only scan.
 
-**NOTHING DELETES. NOTHING MUTATES.** Every path here is read-only. An orphan reclaimer that deletes
-on its first run against a rule nobody has validated is how a maintenance job eats live data, so this
-produces a report a later, separately-decided reclaimer can consume once the report has run clean on
-a real estate.
+**NOTHING HERE DELETES. NOTHING MUTATES.** Every path in this module is read-only. The one reclaimer acting
+on what it finds is the table's orphan check (:mod:`maintenance.services.orphan_check`), which deletes only
+the stranded transaction and deletion files, and only once the store's clock puts them past their grace.
 
-`cleanup_old_versions` reclaims OLD VERSIONS. It does not reclaim files that no version references at
-all, and nothing else does either — the phrase "remove orphans" appeared nowhere in this service.
+`cleanup_old_versions` reclaims OLD VERSIONS, and of the files no version references at all only those it
+lists: the rest stand until the orphan check deletes them.
 
 What can be unreferenced, by the directories the Lance table layout names (``lance_docs/lance/format/table/layout.md``:
 ``data/``, ``_deletions/``, ``_indices/``, ``_transactions/``, ``_versions/``):
@@ -27,7 +26,7 @@ What can be unreferenced, by the directories the Lance table layout names (``lan
   commit is invisible to cleanup at any `older_than` and with any flag — permanently, once a dataset
   has collapsed to one live version — while a data or index file, and any file below the floor, clears
   itself once it passes 7 days. `OrphanFile.reclaimable_by_lance` carries which, because only the
-  first class justifies a reclaimer;
+  first class is the orphan check's to delete;
 * manifests of versions that were deleted;
 * `_versions/latest_version_hint.json`, which the layout calls "purely an optimization" and "always
   safe to delete" (``layout.md`` § Version Hint).
@@ -134,7 +133,7 @@ _TRACKED_DATA_FILE = "data file"
 #: one scan O(versions x fragments). A dataset past it is EXCLUDED before any version is read; it is
 #: never walked in part, because a partial referenced set would mark live files as orphans, the single
 #: most dangerous way this pass can be wrong. The tables it reaches are the busy ones, whose expiry keeps
-#: raising the listing floor that floor-bound residue waits behind.
+#: moving the listing floor that floor-bound residue waits behind.
 _MAX_VERSIONS = 500
 
 #: Ceiling on the files one scan's referenced set holds: the set is kept whole while the listing is matched against it,
@@ -347,8 +346,8 @@ def _classify_against_floor(orphans: list[OrphanFile], ds: lance.LanceDataset, d
     `1792418837.0` for a file boto3 read at `1792418837.942` on RustFS 1.0.3, against a floor of
     `1792418837.559`, and a moto server lists whole seconds through both clients. Such an mtime places the file
     anywhere in that second, so it is Lance's only when the whole second lies at or below the floor
-    (:func:`listed_at_or_below`, which the listing-floor pass asks too); a file the scan cannot place falls to the floor-bound class, which the
-    listing-floor pass resolves.
+    (:func:`listed_at_or_below`); a file the scan cannot place falls to the floor-bound class, which the orphan check
+    deletes once past its grace.
 
     An unreadable floor leaves the class None. "We could not tell" and "Lance will take it" must stay
     distinguishable, for the same reason `checked=False` is not `orphans=[]`.

@@ -34,8 +34,8 @@ CATALOG_URL = "http://catalog.test"
 VENDED = {"aws_access_key_id": "test", "aws_secret_access_key": "test", "aws_endpoint": "http://store.vended.example"}
 #: The maintain-tier door's path, the table's id named: `/management/v1/table/{id}/credentials?tier=maintain`.
 MAINTAIN_TIER_DOOR = rf"^{CATALOG_URL}/management/v1/table/(?P<table>[^/]+)/credentials"
-#: A maintainer door's path, the table's id and the door named: `/management/v1/table/{id}/maintenance/{disarm|floor}`.
-MAINTAINER_DOOR = rf"^{CATALOG_URL}/management/v1/table/(?P<table>[^/]+)/maintenance/(?P<act>disarm|floor)"
+#: The maintainer door's path, the table's id named: `/management/v1/table/{id}/maintenance/disarm`.
+MAINTAINER_DOOR = rf"^{CATALOG_URL}/management/v1/table/(?P<table>[^/]+)/maintenance/disarm"
 
 
 def described_by(catalog: httpx.Client | httpx2.Client) -> Callable[[str], str]:
@@ -66,9 +66,9 @@ def _forwarded_to(catalog: TestClient) -> Callable[..., httpx.Response]:
 def maintain_tier_door(location_of: Callable[[str], str], *, catalog: TestClient | None = None) -> Generator[respx.MockRouter]:
     """Answer each maintain-tier vend maintenance asks `CATALOG_URL` for, over the location ``location_of`` gives the table.
 
-    With ``catalog``, the real catalog app answers maintenance's maintainer doors too (the route named ``maintainer``):
-    the disarm and the floor raise are that app's own commits (`catalog.services.maintenance_commits`), so their path,
-    query, body and answer are the app's, never a copy of them here ([[LH-575]]).
+    With ``catalog``, the real catalog app answers maintenance's maintainer door too (the route named ``maintainer``):
+    the disarm is that app's own commit (`catalog.services.maintenance_commits`), so its path, query, body and answer
+    are the app's, never a copy of them here ([[LH-575]]).
     """
 
     def _vend(_request: httpx.Request, table: str) -> httpx.Response:

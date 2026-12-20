@@ -50,7 +50,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from catalog.core import lineage_emit, run_context, table_objects
 from catalog.core.config import Settings
-from catalog.services import commit_rows, maintenance_commits, managed_versions, provenance
+from catalog.services import commit_rows, managed_versions, provenance
 from catalog.services.tables import commits, versions
 from lakehouse.database import Database
 from lakehouse.lancekit import auto_cleanup
@@ -69,9 +69,6 @@ log = logging.getLogger(__name__)
 #: Lance operations a version can carry that no door announces: a branch's first version (Lance's own ``create_branch``
 #: commits a ``Clone``). A disarm of commit-path cleanup is the other version no door announces (:func:`_only_disarms`).
 _UNANNOUNCED: Final = frozenset({"Clone"})
-#: The operations a door stamps on a commit nothing announces: the pass asks for its recorded author, as for
-#: any door's commit (ADR 0187), and announces none ([[LH-575]]).
-_AUTHORED_UNANNOUNCED: Final = frozenset({maintenance_commits.RAISE_LISTING_FLOOR})
 
 
 class Commit(BaseModel):
@@ -269,8 +266,7 @@ def scan_ref(
     transaction's uuid is one every reader of the table sees. ``authenticates`` is whether the
     catalog authenticates its callers: where it does, a missing version the catalog recorded no author for was committed
     past every door, and is counted rather than announced, since an announcement must name who made it; so is a version
-    whose transaction cannot be read, or whose operation no door commits. A version of an operation a door stamps and nothing announces (:data:`_AUTHORED_UNANNOUNCED`, a floor
-    raise) is confirmed once its author is recorded, and counted otherwise, never announced.
+    whose transaction cannot be read, or whose operation no door commits.
 
     Raises:
         ReconcileReadError: The ref's ``_versions/`` could not be listed, or a retained version could not be read or is
@@ -378,13 +374,6 @@ def _judge_version(reading: _RefReading, handle: lance.LanceDataset, version: in
         commit = None
     if commit is None:
         return _VersionFinding()
-    if commit.operation in _AUTHORED_UNANNOUNCED:
-        if when < reading.after:
-            # Past the horizon, as every other version: its author is judged only while a follower could still be told.
-            return _VersionFinding(forget=commit)
-        record = reading.record_of(commit.transaction_uuid, version, reading.key)
-        counted = _signed_for(record, reading.ref_location, reading.so, version=version) is None and reading.authenticates
-        return _VersionFinding(unauthored=counted, forget=commit if record is not None else None)
     if announced:
         return _VersionFinding(forget=commit)
     record = reading.record_of(commit.transaction_uuid, version, reading.key)

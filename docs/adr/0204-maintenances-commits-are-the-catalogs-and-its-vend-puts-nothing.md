@@ -1,6 +1,6 @@
 # 0204. Maintenance's commits are the catalog's, and its vend puts nothing of a table (2026-11-12)
 
-**Status:** accepted. Source: [[LH-575]] (#797), audit item M7 of the 2026-11-09 code audit, folded into that row as a
+**Status:** accepted, amended by [ADR 0238](0238-each-tables-orphan-check-deletes-the-residue-above-its-listing-floor.md) (the floor door is gone; the disarm is the one maintainer door). Source: [[LH-575]] (#797), audit item M7 of the 2026-11-09 code audit, folded into that row as a
 pre-approved zero-trust gap (CLAUDE.md § Four facts). Amends [ADR 0197](0197-maintenance-writes-only-under-a-vend-and-no-workload-holds-a-store-key.md)
 decision 3, and the "a maintain-tier credential" in [ADR 0187](0187-a-re-announcement-is-signed-only-for-the-author-the-catalog-recorded.md)'s
 context.

@@ -407,22 +407,15 @@ class MaintenanceSettings(SignatureDoorSettings, MaintenanceStore, MaintenanceCa
     #: act they guard.
     trash_purge_dry_run: bool = Field(default=False, alias="MAINTENANCE_TRASH_PURGE_DRY_RUN")
 
-    #: Write one metadata-only commit to a table whose orphans sit above its Lance listing floor, so the
-    #: table's next pass can enumerate them ([[LH-094]], owner ruling 2026-09-19). Its table's own orphan
-    #: check decides it, on that check's findings alone.
-    #:
-    #: OFF BY DEFAULT because it writes a version to a GOVERNED table for a GC side effect, which is a
-    #: real cost an estate should choose rather than inherit. It is the cheaper of the two routes the
-    #: ruling weighed: the alternative had this service delete the named bytes itself, on live tables,
-    #: against a floor rule it derived rather than one upstream enforces.
-    #:
-    #: SEPARATE FROM ITS DRY RUN, for the reason the trash purge's pair already establishes: this flag
-    #: is whether the estate wants the behaviour, the other is whether this tick acts. An operator
-    #: turning it on to SEE what it would touch must not thereby commit to a governed dataset.
-    floor_raise_enabled: bool = Field(default=False, alias="MAINTENANCE_FLOOR_RAISE_ENABLED")
-    #: Run the real selection and refusals, write nothing. DEFAULT TRUE, the opposite of the trash
-    #: purge's, and deliberately: nothing gates this writer but its two flags, so its brake is this one.
-    floor_raise_dry_run: bool = Field(default=True, alias="MAINTENANCE_FLOOR_RAISE_DRY_RUN")
+    #: How old, by the store's clock, a transaction or deletion file no retained version references must be before a
+    #: table's orphan check deletes it (`maintenance.services.orphan_check`, [[LH-642]]). Lance's own cleanup lists those
+    #: two directories only up to its earliest retained manifest, so one written above it is never Lance's to delete. Age
+    #: is the only thing that tells an abandoned file from one an operation is still writing
+    #: (`lance_docs/lance/guide/read_and_write.md:1656-1661`), so the default is Lance's own age protection for an
+    #: unverified file, seven days. The chart refuses less than an hour (`maintenance.orphanCheck.unreferencedGraceSeconds`),
+    #: the longest the catalog lets a commit attempt hold a file it has not committed
+    #: (`maintenance.services.expiry.DETACHED_MANIFEST_GRACE`): below it a file still being written is deleted.
+    unreferenced_grace_seconds: int = Field(default=7 * 24 * 3600, ge=0, alias="MAINTENANCE_UNREFERENCED_GRACE_SECONDS")
 
     #: Each table's orphan check: a task of its own per table (`maintenance.services.orphan_check`), held at an
     #: interval that adapts to what it finds between a one-day floor and this ceiling (owner, 2026-11-09/10). Off, no
@@ -434,7 +427,7 @@ class MaintenanceSettings(SignatureDoorSettings, MaintenanceStore, MaintenanceCa
     store_events_expected: bool = Field(default=False, alias="MAINTENANCE_STORE_EVENTS_EXPECTED")
     #: The longest a clean or an excluded table goes between two checks, in days: a clean table's interval doubles up to
     #: it, and an excluded table (a branch, MemWAL, an unsupported flag, too many files) waits it (owner, 2026-11-10:
-    #: "30 days is fine"). A table whose floor was raised waits its retention and a day, whatever this says.
+    #: "30 days is fine").
     orphan_check_ceiling_days: int = Field(default=30, ge=1, alias="MAINTENANCE_ORPHAN_CHECK_CEILING_DAYS")
     #: Rebuild authorization tuples the control-plane registries still justify ([[LH-061]], owner
     #: ruling 2026-09-19 overturning the standing deferral on a write-capable reconcile).
@@ -453,7 +446,7 @@ class MaintenanceSettings(SignatureDoorSettings, MaintenanceStore, MaintenanceCa
     tuple_rebuild_max_per_tick: int = Field(default=50, ge=1, le=MAX_OBJECTS_PER_REQUEST, alias="MAINTENANCE_TUPLE_REBUILD_MAX_PER_TICK")
 
     #: [[LH-061]]'s REPAIR half — revoking tuples whose object no longer exists. OFF and DRY-RUN by
-    #: default, the same two flags the rebuild and the floor raise carry, and for the same reason:
+    #: default, the same two flags the rebuild carries, and for the same reason:
     #: "does this estate want the behaviour" and "does this tick act" are different questions, and an
     #: operator turning it on to SEE what it would revoke must not thereby write to the authz store.
     #: The default here is the stricter of the two available defaults on purpose — this pass DELETES,

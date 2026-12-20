@@ -606,14 +606,6 @@
                     "description": "Deploy the maintenance service (its worker, the hourly audit and the write-event lane).",
                     "type": "boolean"
                 },
-                "floorRaise": {
-                    "description": "Write one metadata-only commit per stranded table, from its own orphan check, to raise its Lance listing floor so residue becomes reclaimable. Off by default.",
-                    "type": "boolean"
-                },
-                "floorRaiseDryRun": {
-                    "description": "Plan and report floor raises without committing. Defaults true; set false to commit once `floorRaise` is on.",
-                    "type": "boolean"
-                },
                 "lineageEmit": {
                     "description": "Emit a lineage event per dataset whose versions a pass reclaimed and a FAIL event per errored one; covers every table the catalog's `__manifest` names.",
                     "type": "boolean"
@@ -630,7 +622,7 @@
                     "type": "object",
                     "properties": {
                         "ceilingDays": {
-                            "description": "The longest a clean or an excluded table goes between two orphan checks, in days: a clean table's interval doubles up to it, and an excluded table waits it. A table whose floor was raised waits its retention and a day, whatever this says.",
+                            "description": "The longest a clean or an excluded table goes between two orphan checks, in days: a clean table's interval doubles up to it, and an excluded table waits it.",
                             "type": "integer",
                             "minimum": 1
                         },
@@ -642,6 +634,11 @@
                             "description": "One orphan check's bound, in seconds, as `queue.maxPassSeconds` is a pass's: past it the check is counted (`maintenance.passes.overran`, kind orphans), and at twice it its replica exits.",
                             "type": "integer",
                             "minimum": 60
+                        },
+                        "unreferencedGraceSeconds": {
+                            "description": "How old, by the store's clock, an unreferenced transaction or deletion file above the listing floor must be before the check deletes it, in seconds. Age is the only thing that tells an abandoned file from one an operation is still writing (lance_docs/lance/guide/read_and_write.md), so the default is Lance's own seven days, and less than an hour is refused: the catalog lets a commit attempt hold an uncommitted file that long.",
+                            "type": "integer",
+                            "minimum": 3600
                         }
                     },
                     "additionalProperties": false

@@ -17,10 +17,9 @@ walk that finds no verb fails collection (`empty_parameter_set_mark` in the root
 `/maintenance/` specifically, rather than every table suffix, because this sub-path is where the
 catalog's non-spec composite verbs live. They share one property that makes the rule stateable: each
 either destroys version history, rewrites fragments, or replaces an index, so `can_drop` is the floor
-for all of them and a cheaper answer is always wrong. The two maintainer doors are the stated exception
-(ADR 0204, [[LH-575]]): a disarm removes the keys that would let a commit delete versions, and a floor raise
-commits a stamp that changes no row, so they sit at the maintainer rung the sweep holds, and every verb added
-next still meets the owner bar.
+for all of them and a cheaper answer is always wrong. The maintainer door is the stated exception
+(ADR 0204, [[LH-575]]): a disarm removes the keys that would let a commit delete versions, so it sits at the
+maintainer rung the sweep holds, and every verb added next still meets the owner bar.
 """
 
 from typing import Final
@@ -32,8 +31,8 @@ from catalog.api.authz.rungs import action_relation
 
 
 OWNER_RELATION = "can_drop"
-#: The maintainer doors: neither destroys history, rewrites a fragment nor replaces an index.
-MAINTAINER_DOORS: Final = frozendict({"maintenance/disarm": "can_maintain", "maintenance/floor": "can_maintain"})
+#: The maintainer door: it neither destroys history, rewrites a fragment nor replaces an index.
+MAINTAINER_DOORS: Final = frozendict({"maintenance/disarm": "can_maintain"})
 
 
 def _maintenance_suffixes() -> list[str]:

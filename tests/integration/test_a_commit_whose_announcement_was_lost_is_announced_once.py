@@ -32,7 +32,6 @@ store refusing one author record, and one version's transaction reading as none.
 
 import json
 import logging
-import os
 import shutil
 import struct
 from collections import Counter
@@ -40,7 +39,7 @@ from collections.abc import Callable, Generator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, Final
 
@@ -56,7 +55,6 @@ from lance_namespace import DescribeTableRequest, DescribeTableResponse, Interna
 from catalog.services.owed_publisher import Delivery, OwedPublisher
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
 from lakehouse.lancekit import manifest_wire
-from lakehouse.lancekit.listing_floor import FLOOR_KEY
 from lakehouse.lancekit.manifest_names import committed_version
 from lakehouse.naming import UUID_PROPERTY
 from tests import seeding
@@ -133,14 +131,6 @@ def _commits(served: list[dict[str, Any]], table: str) -> list[tuple[str, str, s
                 author = (facets.get("rask_author") or {}).get("sub")
                 found.append((output["name"], facets["rask_lance"]["operation"], output["facets"]["version"]["datasetVersion"], author))
     return found
-
-
-def _aged(location: str, by: timedelta) -> None:
-    """Stamp every manifest of the table at ``location`` ``by`` older on the store, as a store lists a version committed
-    that long ago."""
-    then = (datetime.now(UTC) - by).timestamp()
-    for manifest in (Path(location.removeprefix("file://")) / "_versions").iterdir():
-        os.utime(manifest, (then, then))
 
 
 def _stamped_behind(location: str, version: int, behind: timedelta) -> None:
@@ -343,12 +333,9 @@ def test_a_lost_announcement_is_announced_after_one_tick_exactly_once(  # noqa: 
             ("lance_catalog$db$t", "insert", "5", _ALICE),
         ]
 
-        # Config commits ([[LH-575]]): a floor raise through its door, its author recorded and announced nowhere; a floor
-        # stamp set straight at the store, past every door, counted; and a disarm, the commit every door makes before its
-        # own, neither.
-        raised = catalog.post("/management/v1/table/lance_catalog$db$t/maintenance/floor", json={})
-        assert (raised.status_code, raised.json()["version"] is not None) == (200, True), raised.text
-        lance.dataset(location).update_config({FLOOR_KEY: "1"})
+        # Config commits ([[LH-575]]): a key set straight at the store, past every door, counted; and a disarm, the commit
+        # every door makes before its own, not.
+        lance.dataset(location).update_config({"past.every.door": "1"})
         lance.dataset(location).delete_config_keys(["lance.auto_cleanup.interval"])
         configs = reconcile()
         assert (configs.reannounced, configs.unauthored) == (0, 1), configs
@@ -389,19 +376,6 @@ def test_a_lost_announcement_is_announced_after_one_tick_exactly_once(  # noqa: 
         seeding.put_commit_mark(catalog_database.url, late_uuid, ref="", version=9)
         assert (reconcile().reannounced, seeding.commit_marks(catalog_database.url, late_uuid)) == (0, {"": 2})
 
-        # A floor raise confirmed and its author forgotten, then its table's mark gone, as a deploy that discards every mark
-        # leaves it: a raise older than the horizon is confirmed as every other version is, and counted nobody's.
-        assert catalog.post("/v1/table/lance_catalog$db$floored/create", content=_rows(0, 1), headers=_ARROW).status_code == 200
-        floored = catalog.post("/management/v1/table/lance_catalog$db$floored/maintenance/floor", json={})
-        assert floored.status_code == 200, floored.text
-        floored_uuid = catalog.post("/v1/table/lance_catalog$db$floored/describe", json={}).json()["properties"][UUID_PROPERTY]
-        assert (reconcile().unauthored, seeding.commit_authors_of(catalog_database.url, floored_uuid)) == (0, [])
-        floored_at = catalog.post("/v1/table/lance_catalog$db$floored/describe", json={"vend_credentials": False}).json()["location"]
-        _aged(floored_at, timedelta(days=2))
-        with psycopg.connect(catalog_database.url, autocommit=True) as superuser:
-            superuser.execute("DELETE FROM rask.commit_marks WHERE table_uuid = %s", (floored_uuid,))
-        assert reconcile().unauthored == 0
-
         # A table its warehouse's delete removes while the walk reads it: the delete owes the table's deregister on its row and
         # purges its bytes after the walk listed the table's versions and before it opens one. The table has left, so its
         # read is no read the walk failed to make (measured 2026-12-20 on the dev estate: three tables of warehouses being
@@ -426,8 +400,8 @@ def test_a_lost_announcement_is_announced_after_one_tick_exactly_once(  # noqa: 
 
     assert [amount for amount, _ in counted.added] == [1, 1, 1, 1, 1]
     # The create, both inserts the catalog recorded, the refused one, the registered table's insert, the late table's
-    # create and insert, the floored table's create, and the removed table's create.
-    assert [amount for amount, _ in unrecorded.added] == [0, 0, 1, 0, 0, 0, 0, 0, 0]
+    # create and insert, and the removed table's create.
+    assert [amount for amount, _ in unrecorded.added] == [0, 0, 1, 0, 0, 0, 0, 0]
     assert [dict(attributes or {}) for _, attributes in counted.added] == [
         {"lance.catalog.operation": "create_table"},
         {"lance.catalog.operation": "insert"},

@@ -267,7 +267,7 @@ build straight from the root uv workspace via `uv sync --package <name>`, one do
     filters, absence and the commit verdict, the manifest's wire and names in `manifest_wire` and `manifest_names`, its
     feature checks in `features`, the table layout in `table_layout` and `branch_layout`, a location's spellings in
     `base_refs`, the bounded session in `lance_session`, and the config keys
-    in `auto_cleanup` and `listing_floor`); the events (`lakehouse.events`: `control_events`, `control_emit`, `signature_doors`, `lineage_events`,
+    in `auto_cleanup`); the events (`lakehouse.events`: `control_events`, `control_emit`, `signature_doors`, `lineage_events`,
     `cloud_events`, the CloudEvents envelope each event rides the bus in, `bus`, the one module
     that publishes an event and reads a stream, on the process's own connection to NATS JetStream, `bus_delivery`,
     a delivery and the one reading of its body as an envelope, the OpenLineage builders in

@@ -1,6 +1,6 @@
 ---
 name: rask-lance-catalog
-description: "The Lance catalog and the governance layer above it — the Lance Namespace spec (54 ops, the 24-code problem+json error model, the `POST /v1/<object>/{id}/<action>` route grammar) and rask's own `project > warehouse > namespace > table` hierarchy (a name's first segment is its warehouse): the guards, the registries, the declaration git holds, protection/trash, and `services/maintenance`. Use when adding or changing a catalog endpoint; raising an error from the catalog; touching the hierarchy guards, the project/warehouse registries, the declaration (the estate declaration the catalog converges, the tenant resources the operator reconciles, `managed_by: git`) or `seed_ownership`; designing create/drop/undrop/cascade or protection semantics; working on compaction, maintenance's work queue and a table's pass, the hourly audit or the daily scan, a table's orphan check or the listing-floor raise, or the reconciler; or answering \"is this spec-conformant\"."
+description: "The Lance catalog and the governance layer above it — the Lance Namespace spec (54 ops, the 24-code problem+json error model, the `POST /v1/<object>/{id}/<action>` route grammar) and rask's own `project > warehouse > namespace > table` hierarchy (a name's first segment is its warehouse): the guards, the registries, the declaration git holds, protection/trash, and `services/maintenance`. Use when adding or changing a catalog endpoint; raising an error from the catalog; touching the hierarchy guards, the project/warehouse registries, the declaration (the estate declaration the catalog converges, the tenant resources the operator reconciles, `managed_by: git`) or `seed_ownership`; designing create/drop/undrop/cascade or protection semantics; working on compaction, maintenance's work queue and a table's pass, the hourly audit or the daily scan, a table's orphan check and the residue it deletes, or the reconciler; or answering \"is this spec-conformant\"."
 ---
 
 # rask lance catalog — the spec and the estate's layer above it
@@ -668,8 +668,7 @@ the rule:
   that version, or whose transaction cannot be read (`commit_reconcile_unidentified`), counts
   `catalog.commit_reconcile.unauthored` (both page, `deploy/alerting/rules.yml`). A mark moves only past versions
   confirmed announced, unannounced by design (a `Clone`, a pure disarm of commit-path cleanup),
-  confirmed by its recorded author (a listing-floor raise, announced nowhere; any other config-only commit needs a
-  recorded author, ADR 0204) or unauthored,
+  confirmed by its recorded author (a config-only commit needs a recorded author, ADR 0204) or unauthored,
   and in the transaction that deletes each confirmed version's author row: a database that refuses it moves no mark.
   A registered table's first mark is its register's ([[LH-550]]): the register door mints the table's uuid, reads each
   ref's head (`commit_reconcile.registered_heads`, answered by `store_refusal` as its two other guards are, the read of
@@ -1441,8 +1440,8 @@ governing their data. The project-scoped surface is the console's project page, 
   (`fga_ids.user_object`); a bare name in it is refused when the catalog's settings are read ([[LH-063]]). An owner is a
   maintainer and keeps the maintainer doors, and is
   not vended the tier. The tier gets and deletes on the table's prefix but `_refs/` and puts nothing at all
-  (its hold of the table's history is a row of the catalog's database): maintenance's two commits are the catalog's, at the maintainer doors
-  `maintenance/disarm` and `maintenance/floor` (ADR 0204, [[LH-575]]), and the warehouse scope probe signs with a `probe`
+  (its hold of the table's history is a row of the catalog's database): maintenance's one commit is the catalog's, at the maintainer door
+  `maintenance/disarm` (ADR 0204, [[LH-575]]), and the warehouse scope probe signs with a `probe`
   tier of its own, which no door vends. The management door refuses the tier 409 code 19 for a table whose maintenance policy keeps its
   whole history (`cleanup_enabled` false, `lakehouse.records.maintenance_policies.PolicyRecord.keeps_whole_history`, gate
   `require_reclaimable_history` in `api/v1/endpoints/credentials.py`) or is there and cannot be read as a policy (it may
@@ -1722,20 +1721,21 @@ governing their data. The project-scoped surface is the console's project page, 
   2026-11-09/10; ADR 0198's 2026-11-10 amendment): a task of its own per table (`maintenance.task.orphans.<uuid>`,
   `services/orphan_check.py`) that takes its table's claim (`table.<uuid>`, so never beside its pass), applies the
   pass's guards (the row at the location holds the task's uuid, `trash.keeps`, `governs`, a `__manifest` row), scans the main dataset
-  (`orphans.scan_dataset`, with an age cut: a file not surely before the scan began reading is no finding), raises the
-  listing floor on its own findings (`floor.raise_listing_floor`, which asks the catalog's `maintenance/floor` door to
-  commit the stamp, ADR 0204; then a follow-up pass of the table), logs one
-  `maintenance_orphan_check` line and counts `maintenance.orphans.checks` by `lance.maintenance.outcome` and `maintenance.orphans.stranded`.
-  Its next check rides the schedule's body (`Task.interval_hours`): stranded or undecided -> a day; after a raise ->
-  the retention plus a day; clean or only Lance-reclaimable -> twice its interval up to
+  (`orphans.scan_dataset`, with an age cut: a file not surely before the scan began reading is no finding), deletes
+  the stranded `_transactions/` and `_deletions/` files the store's clock puts past
+  `maintenance.orphanCheck.unreferencedGraceSeconds` (7 days, Lance's own grace for an unverified file) under the table's
+  maintain-tier vend, unless the table's policy keeps its whole history ([[LH-642]], `orphan_check._delete_aged`), logs
+  one `maintenance_orphan_check` line and counts `maintenance.orphans.checks` by `lance.maintenance.outcome`,
+  `maintenance.orphans.removed` and `maintenance.orphans.stranded` (files past their grace the check could not delete,
+  the catalog having withheld the vend; a file within its grace counts nowhere).
+  Its next check rides the schedule's body (`Task.interval_hours`): stranded or undecided -> a day; every stranded file
+  deleted (`reclaimed`), clean or only Lance-reclaimable -> twice its interval up to
   `maintenance.orphanCheck.ceilingDays` (30); excluded (a branch, MemWAL, an unsupported flag, files through a base,
   past 500 versions, `orphans._MAX_REFERENCED_FILES` referenced or `_MAX_LISTED_FILES` listed files) or an ungoverned
   bucket -> the ceiling; trashed or gone -> none;
   a failed read raises, so the worker retries. Its bound is its own (`orphanCheck.maxSeconds`, `Worker`'s
   `max_seconds_by_kind`). A table's pass holds its first check a day out (`TaskQueue.schedule_first`, refused while one
-  is held; the audit holds a missing one the same way). A raise moves the floor only once the table's pass cleans
-  beneath it, so while a raise stands above the floor (`floor.raise_stands`) the pass cleans from the first reclaimable
-  version rather than from `minVersionsToExpire`.
+  is held; the audit holds a missing one the same way).
 - **Three Lance file classes look like orphans and are not.** A scan that names any of them would
   drive a reclaimer into live data, and all three were found by running against a real estate, not by
   reading the layout doc: `_refs/tags/*.json` are TAGS, which PIN versions (`cleanup_old_versions`
@@ -1746,11 +1746,7 @@ governing their data. The project-scoped surface is the console's project page, 
   forever: `cleanup_old_versions` lists those two directories only up to the floor. `data/` and
   `_indices/` are listed past it (lance #8944 for `data/`, pylance 13.0.0), so an unreferenced data or
   index file is Lance's own to reclaim once it is 7 days old; `orphans._LISTED_PAST_THE_FLOOR_KINDS`
-  classifies by that, and the floor raise (`floor.py`, [[LH-094]]) acts only for the floor-bound kinds. A table carrying
-  the raise's stamp (`lakehouse.lancekit.listing_floor.FLOOR_KEY`) is raised again only once its floor has moved past the stamp (measured
-  2026-11-10 on pylance 13.0.0: a second raise over a moved floor, then one cleanup, removed the file stranded since).
-  The floor and the stamp are read off one handle, and a reading that fails refuses the raise, so a store that fails a
-  second read never reads as "never raised".
+  classifies by that, and the orphan check deletes only the floor-bound kinds, past their grace ([[LH-642]]).
   The cost of #8944: a vended-credential writer that stages fragments and commits more than 7 days later
   loses them to the `cleanup_old_versions` a table's pass runs.
 - A seed that writes tuples straight to OpenFGA makes projects no registry knows ("ghost projects"), so the
@@ -1838,8 +1834,8 @@ governing their data. The project-scoped surface is the console's project page, 
   credential (`Database.read_blocking`); a read the database does not answer decides nothing and the pass retries. A table's pass asks `trash.keeps` by the task's
   uuid before it opens anything, and a table the trash keeps gets no pass and no next time, its branches with it
   (`table_pass.run_table_pass`, ended `trashed`), its own trash task deciding what follows. A table's orphan check asks
-  the same `trash.keeps` before it opens anything, and a trashed table is checked no more, so the listing-floor raise it
-  makes never writes to a trashed table. The vend door's describe is not this gate:
+  the same `trash.keeps` before it opens anything, and a trashed table is checked no more, so the check never deletes
+  from a trashed table. The vend door's describe is not this gate:
   a Lance commit is a put-if-not-exists on the store, so a writer holding any credential could commit.
   The storage walk (`reconcile._trashed_keys`) and the trash purge compare a row's location as the path it decodes to
   (`base_refs.decoded_path`, [[LH-318]]): a row holds the location `describe_table` answered, which

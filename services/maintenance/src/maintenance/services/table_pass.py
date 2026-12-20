@@ -76,7 +76,6 @@ from maintenance.services.expiry import (
     expire_versions,
     lost_staged_manifests,
 )
-from maintenance.services.floor import raise_stands
 from maintenance.services.naming import PolicyOwners, TableIds, policy_owners, read_uuids, row_at
 from maintenance.services.plan import DatasetPlan, PlanContext, cadence_skip, last_maintained, resolve_plan
 
@@ -240,7 +239,7 @@ _VEND_ANSWERS: Final[frozendict[type[Exception], tuple[str, Callable[[DatasetRes
 
 
 #: Every answer of the vend door that stops a write, caught as one.
-_VEND_STOPS: Final = tuple(_VEND_ANSWERS)
+VEND_STOPS: Final = tuple(_VEND_ANSWERS)
 
 #: The catalog's answers about the name a pass asked its vend under. A rename or a drop landing during the pass changes
 #: them, so a table they park is asked about again after ``retry_seconds`` ([[LH-575]]).
@@ -289,7 +288,7 @@ def _disarm(uri: str, table: str, *, readings: PassReadings, settings: Maintenan
     """
     try:
         answered = credentials.disarm_cleanup(table, settings, branch=_branch_of(uri, table, readings=readings))
-    except _VEND_STOPS as exc:
+    except VEND_STOPS as exc:
         log.warning("auto_cleanup_disarm_failed", extra={"uri": uri, "error": f"{type(exc).__name__}: {exc}"[:300]})
         return DisarmOutcome(failure=exc)
     if answered.disarmed:
@@ -334,17 +333,9 @@ def _data_directories(uri: str, *, uuid: str, readings: PassReadings, opened: Da
     return held
 
 
-def _expiry_policy(uri: str, plan: DatasetPlan, *, settings: MaintenanceSettings, opened: DatasetOpener) -> ExpiryPolicy:
-    """``plan``'s expiry policy for the dataset at ``uri``: reclaiming from ``MAINTENANCE_MIN_VERSIONS_TO_EXPIRE``
-    versions, and from one while a listing-floor raise stands above the floor (:func:`maintenance.services.floor
-    .raise_stands`). A dataset that cannot be read keeps the usual count; the pass's own open reports it."""
-    threshold = settings.min_versions_to_expire
-    try:
-        if raise_stands(opened()):
-            threshold = 1
-    except Exception as exc:  # noqa: BLE001 — an unread dataset keeps the usual count, and the pass's own open reports it
-        log.warning("maintenance_floor_raise_unread", extra={"uri": uri, "error": f"{type(exc).__name__}: {exc}"[:300]})
-    return plan.expiry_policy(min_reclaimable=threshold, staged_grace=timedelta(seconds=settings.staged_manifest_grace_seconds))
+def _expiry_policy(plan: DatasetPlan, *, settings: MaintenanceSettings) -> ExpiryPolicy:
+    """``plan``'s expiry policy: reclaiming from ``MAINTENANCE_MIN_VERSIONS_TO_EXPIRE`` versions."""
+    return plan.expiry_policy(min_reclaimable=settings.min_versions_to_expire, staged_grace=timedelta(seconds=settings.staged_manifest_grace_seconds))
 
 
 def _expire(uri: str, named: NamedDataset, plan: DatasetPlan, *, readings: PassReadings, settings: MaintenanceSettings, opened: DatasetOpener) -> DatasetResult:
@@ -357,7 +348,7 @@ def _expire(uri: str, named: NamedDataset, plan: DatasetPlan, *, readings: PassR
     """
     table = named.table
     options = settings.storage_options()
-    policy = _expiry_policy(uri, plan, settings=settings, opened=opened)
+    policy = _expiry_policy(plan, settings=settings)
     directories = _data_directories(uri, uuid=named.owners.table_uuid, readings=readings, opened=opened)
     now = readings.context.now
     probe = _probe_before_vending(uri, options, policy=policy, directories=directories, now=now, opened=opened)
@@ -367,7 +358,7 @@ def _expire(uri: str, named: NamedDataset, plan: DatasetPlan, *, readings: PassR
         return expire_versions(target.model_copy(update={"reclaimable_versions": probe.reclaimable_versions}), policy, opener=opened)
     try:
         vended = readings.vends.write_options_for(uri, settings, table_id=table)
-    except _VEND_STOPS as exc:
+    except VEND_STOPS as exc:
         return _stopped_by_vend(probe, target, exc)
     disarm = _disarm(uri, table, readings=readings, settings=settings) if probe.armed else DisarmOutcome()
     history = TableHistory(database=readings.database, table_uuid=named.owners.table_uuid)
@@ -427,7 +418,7 @@ def maintain_dataset(uri: str, *, readings: PassReadings, settings: MaintenanceS
     A table the expiry found dropped since the pass read the trash is left there: its due record is deleted, and nothing
     else is read or stamped.
 
-    The dataset is opened once for what the pass reads before the expiry (its floor raise, its declared bases, the probe,
+    The dataset is opened once for what the pass reads before the expiry (its declared bases, the probe,
     and the expiry itself when it holds no vend), and once again after it, for what reads the table as the expiry left
     it (its due record, its committed files, its unrecorded bases). An expiry holding a vend opens under the vend, so
     every commit it makes signs with it.
@@ -928,7 +919,7 @@ def _dataset_due_at(result: DatasetResult, readings: PassReadings, *, settings: 
     plan = resolve_plan(result.uri, context=readings.context, owners=named.owners)
     options = settings.storage_options()
     opened = DatasetOpener(result.uri, options)
-    policy = _expiry_policy(result.uri, plan, settings=settings, opened=opened)
+    policy = _expiry_policy(plan, settings=settings)
     try:
         ds = opened()
         due = [at for at in (versions_due_at(ds, policy, now=now), staged_due_at(ds, result.uri, policy=policy, options=options, now=now)) if at is not None]

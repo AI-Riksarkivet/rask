@@ -2,7 +2,7 @@
 
 A FINDING IS ONLY ACTIONABLE IF THE TWO ARE TOLD APART, and most orphans clear themselves. Measured on the deployed
 estate 2026-09-18: the count went 1011 -> 32 inside ten minutes as the ordinary sweep reclaimed 979 files at the +7-day
-anniversary of the writes that produced them. Only the residue that never falls earns a listing-floor raise.
+anniversary of the writes that produced them. Only the residue that never falls is the orphan check's to delete.
 
 WHAT DECIDES WHICH DEPENDS ON THE DIRECTORY. `cleanup_old_versions` clamps its listing of `_versions/`,
 `_transactions/` and `_deletions/` to the commit timestamp of the EARLIEST RETAINED MANIFEST, before the

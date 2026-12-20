@@ -2550,31 +2550,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/management/v1/table/{id}/maintenance/floor": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Raise Listing Floor
-         * @description Commit the listing-floor stamp ``rask.maintenance.floor_raised_at`` on main: a version that changes no row, so the
-         *     table's next cleanup can drop the manifests beneath it and with them the floor Lance lists its transaction and
-         *     deletion files above ([[LH-094]]).
-         *
-         *     The catalog stamps it on its own clock and records the caller as the version's author (ADR 0187). A ``dry_run`` is
-         *     judged as the raise is, the caller's rung and the table's name, and commits nothing.
-         */
-        post: operations["raise_listing_floor_management_v1_table__id__maintenance_floor_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/management/v1/table/{id}/maintenance/preview": {
         parameters: {
             query?: never;
@@ -8236,28 +8211,6 @@ export interface components {
         };
         /** @enum {string} */
         FailedStep: "open" | "refs" | "maintain" | "auto_cleanup" | "committed files" | "pass";
-        /**
-         * FloorRaiseRequest
-         * @description A raise of a table's listing floor, or its dry run. A field it does not name is refused, since a misnamed
-         *     ``dry_run`` would otherwise commit the raise its caller only meant to preview.
-         */
-        FloorRaiseRequest: {
-            /**
-             * Dry Run
-             * @default false
-             */
-            dry_run?: boolean;
-        };
-        /**
-         * FloorRaised
-         * @description What a raise of a table's listing floor committed ([[LH-094]], [[LH-575]]); nothing on a dry run.
-         */
-        FloorRaised: {
-            /** Raised At */
-            raised_at?: number | null;
-            /** Version */
-            version?: number | null;
-        };
         /**
          * FoundTableAnswer
          * @description A table the search found: its name (``<warehouse>$<namespace>$<table>``) and the uuid its grants are held by.
@@ -17274,64 +17227,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CleanupDisarmed"];
-                };
-            };
-            /** @description Validation Error */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemDetails"];
-                };
-            };
-            /** @description Service Unavailable */
-            503: {
-                headers: {
-                    /** @description How many seconds to wait before retrying. */
-                    "Retry-After"?: number;
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemDetails"];
-                };
-            };
-            /** @description Error */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemDetails"];
-                };
-            };
-        };
-    };
-    raise_listing_floor_management_v1_table__id__maintenance_floor_post: {
-        parameters: {
-            query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
-                delimiter?: string | null;
-            };
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["FloorRaiseRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["FloorRaised"];
                 };
             };
             /** @description Validation Error */

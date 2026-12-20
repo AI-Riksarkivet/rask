@@ -100,7 +100,7 @@ Reclamation is still bounded by Lance's listing floor: `cleanup_old_versions` cl
 `_transactions/` and `_deletions/` to the earliest RETAINED manifest's commit timestamp, so those files
 written above that instant are invisible to it ([[LH-094]]); `data/` is listed past the floor from
 pylance 13.0.0 (lance #8944). This reports what it reclaimed rather than asserting the bytes are gone,
-and a caller who needs that guarantee needs the floor raised first. Nor does it reclaim a file no
+and what lies above it is the orphan check's, once past its grace ([[LH-642]]). Nor does it reclaim a file no
 version references that is younger than 7 days — an aborted write's residue — because Lance cannot
 tell it from an in-flight write's (`lance_docs/lance/guide/read_and_write.md` cleanup_old_versions `delete_unverified`).
 And the external payloads it names are those a version retained when the erasure starts points at; one

@@ -15,8 +15,8 @@ pylance 13.0.0 on a throwaway store and on the deployed one (LH-469, #594); Rust
 (R3, measured 2026-10-18, git history at 64ef118a9). Whole-prefix delete belongs to the maintain tier, all but `_refs/`:
 a tag exempts its version from cleanup and a branch keeps its files (`lance_docs/lance/guide/tags_and_branches.md`), so a
 maintainer that could delete a ref could free a version a hold keeps ([[XC-084]]). It writes nothing of the table: a
-reclaim deletes, and the commits maintenance makes (a disarm, a floor raise) are the catalog's, made at its maintainer
-doors under the catalog's own credential and recorded as the caller's ([[LH-575]]). Its reclaim's own records on the
+reclaim deletes, and the commit maintenance makes (a disarm) is the catalog's, made at its maintainer
+door under the catalog's own credential and recorded as the caller's ([[LH-575]]). Its reclaim's own records on the
 control root, the table's history fence and the records of its committed files, are the maintain vend's too, and only its
 own table's ([[LH-219]]).
 

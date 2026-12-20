@@ -5,7 +5,7 @@ failure as an absence or a commit verdict (``absence``, ``commit_verdict``), the
 ``manifest_names``), the feature flags a pass refuses a table by (``features``), where a table's and a branch's files
 live (``table_layout``, ``branch_layout``), the one rule for comparing a location's spellings (``base_refs``), the
 process's bounded Lance session (``lance_session``), and the manifest config keys the estate reads and writes
-(``auto_cleanup``, ``listing_floor``).
+(``auto_cleanup``).
 
 The package imports nothing else in the library, so every plane builds on it and it builds on none of them
 (`.importlinter`). The Arrow codec of the namespace doors and the store-outage classifier sit beside it

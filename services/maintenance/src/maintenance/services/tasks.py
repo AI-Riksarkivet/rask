@@ -10,7 +10,7 @@ runs on one replica at a time, as the queue hands it out.
 import logging
 from collections.abc import AsyncGenerator, Callable, Collection
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from functools import partial
 from typing import Final, get_args
 
@@ -71,13 +71,10 @@ async def run_task(
 
 
 async def _check_orphans(task: Task, *, settings: MaintenanceSettings, queue: TaskQueue, database: Database) -> None:
-    """Run ``task``'s check, hold the table's pass after a raise so its cleanup runs on the raised floor, and hold the next
-    check at the interval the check chose, which rides the schedule's body."""
+    """Run ``task``'s check and hold the next one at the interval the check chose, which rides the schedule's body."""
     checked = await run_in_threadpool(partial(run_orphan_check, task, settings, database=database))
     now = datetime.now(UTC)
     try:
-        if checked.raised:
-            await queue.follow_up(Task(kind="table", uuid=task.uuid, location=task.location), now + timedelta(seconds=settings.commit_pass_delay_seconds))
         if checked.next_check is not None:
             hours = int(checked.next_check.total_seconds() // 3600)
             await queue.schedule_at(task.model_copy(update={"interval_hours": hours}), now + checked.next_check)

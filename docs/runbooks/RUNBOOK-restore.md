@@ -188,8 +188,8 @@ server; it replaces the server.
   read its transaction back (`transaction_unread` at WARNING in the catalog's log). A follower's cursor ahead of the
   restored feed does not stall (§ The cursor rule).
 - **Every restored object's modification time is the restore's.** A file the restore wrote reads as younger than the
-  manifests that reference it; maintenance's listing-floor pass is what makes such residue reclaimable again
-  (`maintenance.services.floor`). Every restored manifest reads as committed at the restore, while each provenance row
+  manifests that reference it; such residue above the listing floor is deleted by each table's orphan check once past
+  its grace (`maintenance.services.orphan_check`, [[LH-642]]). Every restored manifest reads as committed at the restore, while each provenance row
   keeps the time it was recorded: the commit reconcile looks each version it finds young up by its key, so a commit the
   catalog recorded is never announced again, however long before the restore it was recorded
   (`catalog.services.commit_reconcile.RecordedCommits.among`).

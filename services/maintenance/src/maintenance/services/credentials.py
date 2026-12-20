@@ -57,8 +57,6 @@ from lakehouse.maintenance_doors import (
     CloneEndingEntry,
     CloneEndingFinishResponse,
     CloneEndingsResponse,
-    FloorRaised,
-    FloorRaiseRequest,
     GhostRevokeRequest,
     GhostRevokeResponse,
     GrantCensusResponse,
@@ -534,23 +532,8 @@ def disarm_cleanup(table_id: str, settings: MaintenanceCatalogDoor, *, branch: s
         TableNotGoverned: The catalog names the table absent.
         VendUndecided: The door could not be asked or decided nothing.
     """
-    door = _maintainer_door(table_id, settings, act="disarm", answer="a disarm of its commit-path cleanup", params={"branch": branch} if branch else {})
+    door = _disarm_door(table_id, settings, params={"branch": branch} if branch else {})
     return _parsed(_answered(settings, door), CleanupDisarmed, asked_for=door.asked_for)
-
-
-def raise_floor(table_id: str, settings: MaintenanceCatalogDoor, *, dry_run: bool) -> FloorRaised:
-    """Have the catalog commit the listing-floor stamp on ``table_id``'s main, recording this identity as the version's
-    author; a ``dry_run`` is judged as the raise is and commits nothing ([[LH-094]], [[LH-575]]).
-
-    Raises:
-        VendingNotDirect: No catalog door is configured.
-        MaintenanceDenied: The door refused: this identity holds no can_maintain on the table (403), or the table changed
-            since the door resolved it (409).
-        TableNotGoverned: The catalog names the table absent.
-        VendUndecided: The door could not be asked or decided nothing.
-    """
-    door = _maintainer_door(table_id, settings, act="floor", answer="a raise of its listing floor", body=FloorRaiseRequest(dry_run=dry_run))
-    return _parsed(_answered(settings, door), FloorRaised, asked_for=door.asked_for)
 
 
 def list_clone_endings(settings: MaintenanceCatalogDoor) -> list[CloneEndingEntry]:
@@ -681,16 +664,13 @@ def _maintain_door(table_id: str, settings: MaintenanceCatalogDoor) -> Door:
     )
 
 
-def _maintainer_door(
-    table_id: str, settings: MaintenanceCatalogDoor, *, act: str, answer: str, params: dict[str, str] | None = None, body: FloorRaiseRequest | None = None
-) -> Door:
-    """The maintainer door ``act`` names on ``table_id`` (``/management/v1/table/{id}/maintenance/<act>``), asked at
-    ``can_maintain``."""
+def _disarm_door(table_id: str, settings: MaintenanceCatalogDoor, *, params: dict[str, str]) -> Door:
+    """The maintainer door that disarms ``table_id``'s commit-path cleanup (``/management/v1/table/{id}/maintenance/disarm``),
+    asked at ``can_maintain``."""
     return Door(
-        path=f"/management/v1/table/{_segment(table_id)}/maintenance/{act}",
-        params=params or {},
-        body=body,
-        answer=answer,
+        path=f"/management/v1/table/{_segment(table_id)}/maintenance/disarm",
+        params=params,
+        answer="a disarm of its commit-path cleanup",
         asked_for=table_id,
         denial=denial_remedy(asked_for=table_id, identity=settings.catalog_service_identity),
     )

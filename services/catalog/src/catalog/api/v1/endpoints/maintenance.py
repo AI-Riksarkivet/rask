@@ -12,9 +12,9 @@ maintenance's passes wrote them (ADR 0162), to the callers that may maintain eac
 each table's jobs in their order on its own compute, and commits through ``version/create``, which judges the result
 (``docs/MAINTENANCE-JOBS.md``).
 
-``maintenance/disarm`` and ``maintenance/floor`` make the two commits maintenance's passes need, under the catalog's own
-credential, since its vend puts nothing of a table ([[LH-575]], :mod:`catalog.services.maintenance_commits`). Both sit at
-the maintainer rung (``can_maintain``), which the maintenance identity holds and every owner keeps.
+``maintenance/disarm`` makes the one commit maintenance's passes need, under the catalog's own credential, since its vend
+puts nothing of a table ([[LH-575]], :mod:`catalog.services.maintenance_commits`). It sits at the maintainer rung
+(``can_maintain``), which the maintenance identity holds and every owner keeps.
 """
 
 import logging
@@ -25,16 +25,14 @@ from typing import Annotated
 from fastapi import APIRouter, Query
 from fastapi.concurrency import run_in_threadpool
 
-from catalog.api import lineage_deps
 from catalog.api.authz import decisions, visible_pages
 from catalog.api.authz.context import AuthzContextDep
 from catalog.api.dependencies import DatabaseDep, DoorTableDep, StorageOptionsDep
-from catalog.api.security import CurrentToken
 from catalog.schemas import DueTable, GcPreview, GcRequest, GcRunResult, MaintenanceDueResponse
 from catalog.services import maintenance, maintenance_commits, table_claims
 from lakehouse.governed import fga_ids
 from lakehouse.lancekit import branch_layout
-from lakehouse.maintenance_doors import CleanupDisarmed, FloorRaised, FloorRaiseRequest
+from lakehouse.maintenance_doors import CleanupDisarmed
 from lakehouse.records import maintenance_due
 from lakehouse.records.history_holds import HistoryWork
 from lakehouse.storage import stored_objects
@@ -126,21 +124,6 @@ async def disarm_commit_path_cleanup(
     door commits on. A config-only commit, made only when a key is set; the answer names the keys it removed."""
     version, disarmed = await run_in_threadpool(partial(maintenance_commits.disarm, table, so, branch=branch))
     return CleanupDisarmed(version=version, disarmed=disarmed)
-
-
-@table_router.post("/{id}/maintenance/floor")
-async def raise_listing_floor(*, id: str, body: FloorRaiseRequest, table: DoorTableDep, so: StorageOptionsDep, token: CurrentToken) -> FloorRaised:
-    """Commit the listing-floor stamp ``rask.maintenance.floor_raised_at`` on main: a version that changes no row, so the
-    table's next cleanup can drop the manifests beneath it and with them the floor Lance lists its transaction and
-    deletion files above ([[LH-094]]).
-
-    The catalog stamps it on its own clock and records the caller as the version's author (ADR 0187). A ``dry_run`` is
-    judged as the raise is, the caller's rung and the table's name, and commits nothing."""
-    if body.dry_run:
-        return FloorRaised()
-    properties = lineage_deps.door_stamp(token, maintenance_commits.RAISE_LISTING_FLOOR)
-    version, raised_at = await run_in_threadpool(partial(maintenance_commits.raise_listing_floor, table, so, transaction_properties=properties))
-    return FloorRaised(version=version, raised_at=raised_at)
 
 
 @due_router.get("/due")

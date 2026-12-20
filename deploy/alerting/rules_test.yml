@@ -1979,8 +1979,8 @@ tests:
               severity: "warning"
               service: "maintenance"
             exp_annotations:
-              summary: "A table holds unreferenced files above its listing floor"
-              description: "A table's orphan check found files no version references above the table's listing floor, where Lance's cleanup does not look: their bytes stay until the floor is raised. Read the `maintenance_orphan_check` log for the table and the count."
+              summary: "A table holds unreferenced files past their grace that its orphan check could not delete"
+              description: "A table's orphan check found files no version references above the table's listing floor, where Lance's cleanup does not look, past their grace, and could not delete them: the catalog withheld the table's maintain-tier vend. Read the `maintenance_unreferenced_not_deleted` log for the table and the catalog's answer."
       - eval_time: 3h
         alertname: MaintenanceOrphanChecksFailing
         exp_alerts:
@@ -1990,7 +1990,7 @@ tests:
               lance_maintenance_outcome: "incomplete"
             exp_annotations:
               summary: "Table orphan checks ended incomplete"
-              description: "Orphan checks ended incomplete in the last day: incomplete, a read of the table's files or versions failed; raised, the check itself failed. Those tables' unreferenced files are not found until a check completes. Read the `maintenance_orphan_check` log for the table and the error."
+              description: "Orphan checks ended incomplete in the last day: a read or a delete of the table's files or versions failed. Those tables' unreferenced files are not found until a check completes. Read the `maintenance_orphan_check` log for the table and the error."
       - eval_time: 30h
         alertname: MaintenanceBasesUnrecorded
         exp_alerts: []

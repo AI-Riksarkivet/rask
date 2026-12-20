@@ -48,7 +48,7 @@ What that costs, measured at `78b773220`:
 | Hand-built mechanisms standing in for a transaction | 19,200 lines, 20.7% of production source (29% with the adjacent ones) |
 | Production defects of the 2026-11-26 review that sit in them | 16 of 26 |
 | Of the 11 serious ones | 8 |
-| Repairers the design relies on that ship off or dry-run in `chart/values.yaml` | trash purge, drift repair, tuple rebuild, tombstone sweep, floor raise |
+| Repairers the design relies on that ship off or dry-run in `chart/values.yaml` | trash purge, drift repair, tuple rebuild, tombstone sweep |
 | States with no automatic repair | a rename cut between its two backend calls; lost parent edges; a project left `deleting_by` |
 
 No ADR decides "no catalog database" against an alternative; it is a premise. ADR 0107 names the price: the operational

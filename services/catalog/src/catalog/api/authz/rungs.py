@@ -201,11 +201,10 @@ OWNER_SUFFIX_RELATION: Final[frozendict[str, frozendict[str, str]]] = frozendict
                 # retention policy that schedules them.
                 "maintenance/preview": "can_drop",
                 "maintenance/run": "can_drop",
-                # [[LH-575]] the two commits maintenance's passes make, which are the catalog's, since its vend puts nothing of a
-                # table: a disarm removes Lance's commit-path cleanup keys and a floor raise commits a stamp, neither changing a row
-                # or which versions a cleanup may reach. The maintainer rung the sweep holds, which every owner keeps.
+                # [[LH-575]] the commit maintenance's passes make, which is the catalog's, since its vend puts nothing of a
+                # table: a disarm removes Lance's commit-path cleanup keys, changing no row or which versions a cleanup may
+                # reach. The maintainer rung the sweep holds, which every owner keeps.
                 "maintenance/disarm": "can_maintain",
-                "maintenance/floor": "can_maintain",
                 # [[LH-073]] erasure destroys the table's PAST — every ref's rows, the tags pinning the versions
                 # that held them, and the history itself. That is a stronger claim than a drop, and `can_drop`
                 # is the highest rung there is, so it gates here. The writer rung would let a plain data writer

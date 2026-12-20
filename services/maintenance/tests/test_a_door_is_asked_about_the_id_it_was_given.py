@@ -1,8 +1,8 @@
 """Every catalog door maintenance asks is asked about the id it was given, whatever characters the id holds.
 
 A name holds `?`, `#`, `%` and spaces (`catalog.core.identifiers.require_names`), and a door's path carries the id. Sent
-bare, `?` and `#` end the path, so the table is never vended, disarmed or floor-raised, and a literal `%41` is decoded
-by the catalog to `A`, so the disarm and the floor raise reach another table. Driven through the door client's real
+bare, `?` and `#` end the path, so the table is never vended or disarmed, and a literal `%41` is decoded by the
+catalog to `A`, so the disarm reaches another table. Driven through the door client's real
 HTTP pipeline with the catalog behind respx: what is asserted is the path on the wire, which the catalog decodes back
 (`catalog.api.path_reading`). One route answers the whole host, so a wrongly built path is compared, not unrouted.
 """
@@ -59,13 +59,6 @@ def test_a_vend_is_asked_for_the_table_its_id_names(table_id: str, on_the_wire: 
             {"version": 3},
             f"/management/v1/table/{HOSTILE_ON_THE_WIRE}/maintenance/disarm",
             id="disarm",
-        ),
-        pytest.param(
-            lambda: credentials.raise_floor(HOSTILE, SETTINGS, dry_run=True),
-            "POST",
-            {},
-            f"/management/v1/table/{HOSTILE_ON_THE_WIRE}/maintenance/floor",
-            id="floor",
         ),
         pytest.param(
             lambda: credentials.end_trash("table", "u?1/../2", SETTINGS),

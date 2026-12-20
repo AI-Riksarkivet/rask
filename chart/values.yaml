@@ -708,8 +708,8 @@ maintenance:
   # expiry deletes manifests and data files, so each pass asks the door for a `maintain`-tier credential scoped to its
   # one table and expiring in 900 s, which gets and deletes and puts nothing of the table, and which `can_vend_maintain`
   # opens to this identity alone: the `maintenance` rung the catalog writes on every warehouse and the bootstrap hook
-  # converges (`lance.fgaMaintainers`). Maintenance commits nothing: the disarm of commit-path cleanup and the
-  # listing-floor raise are the catalog's commits, at its maintainer doors (ADR 0204). Maintenance's own session reads
+  # converges (`lance.fgaMaintainers`). Maintenance commits nothing: the disarm of commit-path cleanup is the catalog's
+  # commit, at its maintainer door (ADR 0204). Maintenance's own session reads
   # the whole estate and signs no table's rewrite. The URL is rendered by this chart, so "catalog reachable" is a
   # property of the deployment.
   #
@@ -786,42 +786,23 @@ maintenance:
   # to the catalog. The remainder is reported (`trash_release.capped`) and taken by a later audit.
   # -- Maximum drops past their deadline one audit's backstop releases; the remainder is reported as capped.
   trashReleaseMaxPerTick: 200 # @schema type: integer; minimum: 1; maximum: 5000
-  # [[LH-094]] — raise a stranded table's Lance LISTING FLOOR so its residue becomes reclaimable.
-  #
-  # `cleanup_old_versions` lists `_transactions/` and `_deletions/` only up to the earliest retained
-  # manifest's commit, before the 7-day rule, so such a file above it is invisible to Lance for good
-  # (`data/` and `_indices/` are listed past it, lance #8944). Any restore, re-upload or lifecycle rehydrate puts every object mtime
-  # above every manifest and creates it estate-wide. A table's own orphan check (`orphanCheck` below)
-  # writes ONE metadata-only commit to a table it found stranded, which moves the floor past the residue
-  # once the table's next pass cleans the manifests beneath it; Lance then does the deleting.
-  #
-  # OFF BY DEFAULT because the commit is a real version on a GOVERNED table, written for a GC side
-  # effect (owner ruling 2026-09-19, docs/adr/0066-four-rulings-on-the-lakehouse-s-unblocked-rows-owner-2026.md). The rejected alternative had this service
-  # delete the named bytes itself, on live tables, against a floor rule it derived rather than one
-  # upstream enforces. A raise moves the floor only once the table's pass cleans beneath it, so
-  # while a raise stands above the floor the pass cleans from the first reclaimable version, not from
-  # `minVersionsToExpire`.
-  # -- Write one metadata-only commit per stranded table, from its own orphan check, to raise its Lance listing floor so residue becomes reclaimable. Off by default.
-  floorRaise: false
-  # The preview, and note the default is the OPPOSITE of trashPurgeDryRun above: nothing gates this
-  # writer but these two flags, and the safe default for an ungated writer is to plan only. Turning
-  # `floorRaise` on therefore logs each check's `floor_raise_result` and commits nothing until this is
-  # set false.
-  # -- Plan and report floor raises without committing. Defaults true; set false to commit once `floorRaise` is on.
-  floorRaiseDryRun: true
   # EACH TABLE'S ORPHAN CHECK (owner, 2026-11-09/10): a task of its own per table on the work queue,
   # taking its table's claim, that lists the table's files, names those no live version references, and
-  # raises the table's listing floor (`floorRaise`) when it found stranded ones. Its next check adapts:
-  # a day after it found residue, the table's retention and a day after a raise, twice its last interval
-  # after a clean check, up to `ceilingDays`; an excluded table (a branch, MemWAL, an unsupported flag,
+  # deletes the stranded ones ([[LH-642]]): a transaction or deletion file above the table's Lance listing floor,
+  # which `cleanup_old_versions` lists `_transactions/` and `_deletions/` only up to, so Lance never deletes it. A
+  # file is deleted once the store's clock puts it `unreferencedGraceSeconds` old, under the table's maintain-tier
+  # vend, and never on a table whose policy keeps its whole history. Its next check adapts: a day after it left
+  # residue, twice its last interval after a clean check or one that deleted all it found, up to `ceilingDays`; an excluded table (a branch, MemWAL, an unsupported flag,
   # files through a base, too many versions or files) waits `ceilingDays`. A table's first pass holds its
   # first check a day out, and the hourly audit holds one for a table that has none. Each check logs one
   # `maintenance_orphan_check` line and counts `maintenance.orphans.checks` by `lance.maintenance.outcome`.
   orphanCheck:
     # -- Run each table's orphan check; off, none is scheduled and one already held ends when it fires.
     enabled: true
-    # -- The longest a clean or an excluded table goes between two orphan checks, in days: a clean table's interval doubles up to it, and an excluded table waits it. A table whose floor was raised waits its retention and a day, whatever this says.
+    # -- The longest a clean or an excluded table goes between two orphan checks, in days: a clean table's interval doubles up to it, and an excluded table waits it.
     ceilingDays: 30 # @schema type: integer; minimum: 1
+    # -- How old, by the store's clock, an unreferenced transaction or deletion file above the listing floor must be before the check deletes it, in seconds. Age is the only thing that tells an abandoned file from one an operation is still writing (lance_docs/lance/guide/read_and_write.md), so the default is Lance's own seven days, and less than an hour is refused: the catalog lets a commit attempt hold an uncommitted file that long.
+    unreferencedGraceSeconds: 604800 # @schema type: integer; minimum: 3600
     # -- One orphan check's bound, in seconds, as `queue.maxPassSeconds` is a pass's: past it the check is counted (`maintenance.passes.overran`, kind orphans), and at twice it its replica exits.
     maxSeconds: 1800 # @schema type: integer; minimum: 60
   # [[LH-061]] — rebuild authorization tuples the control-plane registries still justify.

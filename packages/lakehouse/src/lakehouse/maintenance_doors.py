@@ -23,14 +23,6 @@ class _DoorRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-class FloorRaiseRequest(_DoorRequest):
-    """A raise of a table's listing floor, or its dry run. A field it does not name is refused, since a misnamed
-    ``dry_run`` would otherwise commit the raise its caller only meant to preview."""
-
-    #: Answer as the raise would be answered, the caller's rung and the table's name judged, and commit nothing.
-    dry_run: bool = False
-
-
 class TrashRefusalRequest(_DoorRequest):
     """Why maintenance declined to act on a trash record this tick, as its own report names it."""
 
@@ -59,15 +51,6 @@ class CleanupDisarmed(BaseModel):
     version: int
     #: The ``lance.auto_cleanup.*`` keys it removed; empty when none was set.
     disarmed: list[str] = Field(default_factory=list)
-
-
-class FloorRaised(BaseModel):
-    """What a raise of a table's listing floor committed ([[LH-094]], [[LH-575]]); nothing on a dry run."""
-
-    #: The version the raise committed.
-    version: int | None = None
-    #: The epoch the ``rask.maintenance.floor_raised_at`` stamp it committed names.
-    raised_at: float | None = None
 
 
 class TrashReleaseResponse(BaseModel):
@@ -155,8 +138,6 @@ __all__ = [
     "CloneEndingEntry",
     "CloneEndingFinishResponse",
     "CloneEndingsResponse",
-    "FloorRaiseRequest",
-    "FloorRaised",
     "GhostRevokeRequest",
     "GhostRevokeResponse",
     "GrantCensusResponse",

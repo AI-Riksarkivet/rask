@@ -36,7 +36,7 @@ THE BOUND, STATED SO NOBODY READS THIS AS A BACKUP. Nothing here restores access
 role assignments, per-table owners and the service identities (catalog CONFIG, in no record
 at all) come back from nothing. What comes back is the shape of the estate.
 
-OFF AND DRY-RUN BY DEFAULT, the same two flags the floor raise carries and for the same reason: "does
+OFF AND DRY-RUN BY DEFAULT, the same two flags the drift repair carries and for the same reason: "does
 this estate want the behaviour" and "does this tick act" are different questions, and an operator
 turning it on to SEE what it would write must not thereby write to the authorization store.
 """

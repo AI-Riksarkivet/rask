@@ -603,7 +603,7 @@ type OrphanCheckOutcome = Literal[
     "clean",
     "reclaimable",
     "stranded",
-    "raised",
+    "reclaimed",
     "excluded",
     "unnamed",
     "ungoverned",
@@ -620,23 +620,37 @@ _orphan_checks = _meter.create_counter(
     unit="{check}",
     description="Table orphan checks, by outcome.",
 )
-#: Files a check found above its table's listing floor, which Lance cannot see until the floor is raised.
+#: Files above a table's listing floor, which Lance's cleanup cannot list, past their grace and still standing because the
+#: catalog withheld the table's vend; a file within its grace is no finding, since the next check deletes it once aged.
 _stranded_files = _meter.create_counter(
     "maintenance.orphans.stranded",
     unit="{file}",
-    description="Unreferenced files a table's orphan check found above its listing floor, which Lance's cleanup cannot list.",
+    description="Unreferenced files past their grace above a table's listing floor that its orphan check could not delete.",
+)
+#: Unreferenced transaction and deletion files a check deleted once past their grace.
+_removed_files = _meter.create_counter(
+    "maintenance.orphans.removed",
+    unit="{file}",
+    description="Unreferenced files above a table's listing floor that its orphan check deleted.",
 )
 
 
 def create_orphan_check_series() -> None:
-    """Create every outcome's series of the check counter, and the stranded-file counter, at 0 when the worker starts,
-    for `create_task_series`' reason: a series born at 1 has no 0 before it."""
+    """Create every outcome's series of the check counter, and the two file counters, at 0 when the worker starts, for
+    `create_task_series`' reason: a series born at 1 has no 0 before it."""
     for outcome in get_args(OrphanCheckOutcome.__value__):
         _orphan_checks.add(0, {"lance.maintenance.outcome": outcome})
     _stranded_files.add(0)
+    _removed_files.add(0)
 
 
-def record_orphan_check(*, outcome: OrphanCheckOutcome, stranded: int) -> None:
-    """Record one table's orphan check and the stranded files it found."""
+def record_orphan_check(*, outcome: OrphanCheckOutcome, withheld: int) -> None:
+    """Record one table's orphan check and the aged files it could not delete."""
     _orphan_checks.add(1, {"lance.maintenance.outcome": outcome})
-    _stranded_files.add(stranded)
+    _stranded_files.add(withheld)
+
+
+def record_orphans_removed(files: int) -> None:
+    """Record ``files`` unreferenced files a check deleted, as each delete request lands, so a check that stops after
+    one still counts what that one removed."""
+    _removed_files.add(files)

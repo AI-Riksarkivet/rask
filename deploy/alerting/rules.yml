@@ -1214,31 +1214,33 @@ groups:
             still registered, lies outside the maintained estate or under a control prefix, or its grants could not be
             revoked. Their bytes stay until it clears. Read the `trash_purge_refused` log for each record and its reason.
 
-      # Files a table's orphan check found above its listing floor, which Lance's own cleanup cannot list, and checks
-      # that could not finish. Every outcome's series exists at 0 from a worker's start.
+      # Files above a table's listing floor, which Lance's own cleanup cannot list, past their grace and left because the
+      # catalog withheld the table's vend ([[LH-642]]), and checks that could not finish. Every outcome's series exists at
+      # 0 from a worker's start; a file within its grace counts nowhere, since the next check deletes it once aged.
       - alert: MaintenanceOrphansStranded
         expr: sum(increase(maintenance_orphans_stranded_total[25h])) > 0
         labels:
           severity: warning
           service: maintenance
         annotations:
-          summary: "A table holds unreferenced files above its listing floor"
+          summary: "A table holds unreferenced files past their grace that its orphan check could not delete"
           description: >-
             A table's orphan check found files no version references above the table's listing floor, where Lance's
-            cleanup does not look: their bytes stay until the floor is raised. Read the `maintenance_orphan_check` log
-            for the table and the count.
+            cleanup does not look, past their grace, and could not delete them: the catalog withheld the table's
+            maintain-tier vend. Read the `maintenance_unreferenced_not_deleted` log for the table and the catalog's
+            answer.
 
       - alert: MaintenanceOrphanChecksFailing
-        expr: sum by (lance_maintenance_outcome) (increase(maintenance_orphans_checks_total{lance_maintenance_outcome=~"incomplete|raised"}[25h])) > 0
+        expr: sum by (lance_maintenance_outcome) (increase(maintenance_orphans_checks_total{lance_maintenance_outcome="incomplete"}[25h])) > 0
         labels:
           severity: warning
           service: maintenance
         annotations:
           summary: "Table orphan checks ended {{ $labels.lance_maintenance_outcome }}"
           description: >-
-            Orphan checks ended {{ $labels.lance_maintenance_outcome }} in the last day: incomplete, a read of the table's files or
-            versions failed; raised, the check itself failed. Those tables' unreferenced files are not found until a
-            check completes. Read the `maintenance_orphan_check` log for the table and the error.
+            Orphan checks ended {{ $labels.lance_maintenance_outcome }} in the last day: a read or a delete of the table's
+            files or versions failed. Those tables' unreferenced files are not found until a check completes. Read the
+            `maintenance_orphan_check` log for the table and the error.
 
   # ==================================================================================================
   # THE HTTP PLANE — fourteen apps emitted RED metrics and not one rule read them.

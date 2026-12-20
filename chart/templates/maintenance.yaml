@@ -32,8 +32,6 @@
 - { name: MAINTENANCE_TRASH_PURGE_DRY_RUN, value: {{ hasKey .Values.maintenance "trashPurgeDryRun" | ternary .Values.maintenance.trashPurgeDryRun false | quote }} }
 - { name: MAINTENANCE_TRASH_PURGE_MAX_PER_TICK, value: {{ (hasKey .Values.maintenance "trashPurgeMaxPerTick") | ternary .Values.maintenance.trashPurgeMaxPerTick 25 | quote }} }
 - { name: MAINTENANCE_TRASH_RELEASE_MAX_PER_TICK, value: {{ (hasKey .Values.maintenance "trashReleaseMaxPerTick") | ternary .Values.maintenance.trashReleaseMaxPerTick 200 | quote }} }
-- { name: MAINTENANCE_FLOOR_RAISE_ENABLED, value: {{ hasKey .Values.maintenance "floorRaise" | ternary .Values.maintenance.floorRaise false | quote }} }
-- { name: MAINTENANCE_FLOOR_RAISE_DRY_RUN, value: {{ hasKey .Values.maintenance "floorRaiseDryRun" | ternary .Values.maintenance.floorRaiseDryRun true | quote }} }
 - { name: MAINTENANCE_TUPLE_REBUILD_ENABLED, value: {{ hasKey .Values.maintenance "tupleRebuild" | ternary .Values.maintenance.tupleRebuild false | quote }} }
 - { name: MAINTENANCE_TUPLE_REBUILD_DRY_RUN, value: {{ hasKey .Values.maintenance "tupleRebuildDryRun" | ternary .Values.maintenance.tupleRebuildDryRun true | quote }} }
 - { name: MAINTENANCE_TUPLE_REBUILD_MAX_PER_TICK, value: {{ (hasKey .Values.maintenance "tupleRebuildMaxPerTick") | ternary .Values.maintenance.tupleRebuildMaxPerTick 50 | quote }} }
@@ -65,6 +63,7 @@
 - { name: MAINTENANCE_ORPHAN_CHECK_ENABLED, value: {{ required "maintenance.orphanCheck.enabled is required" $check.enabled | quote }} }
 - { name: MAINTENANCE_ORPHAN_CHECK_CEILING_DAYS, value: {{ required "maintenance.orphanCheck.ceilingDays is required" $check.ceilingDays | quote }} }
 - { name: MAINTENANCE_ORPHAN_CHECK_MAX_SECONDS, value: {{ required "maintenance.orphanCheck.maxSeconds is required" $check.maxSeconds | quote }} }
+- { name: MAINTENANCE_UNREFERENCED_GRACE_SECONDS, value: {{ required "maintenance.orphanCheck.unreferencedGraceSeconds is required" $check.unreferencedGraceSeconds | quote }} }
 {{- /* The development store's fixture configures every bucket's events itself (deploy/fixtures/rustfs); a platform store's operator attests it. */}}
 - { name: MAINTENANCE_STORE_EVENTS_EXPECTED, value: {{ or $root.Values.objectStore.enabled ($root.Values.objectStore.events).provisioned | quote }} }
 - { name: MAINTENANCE_DRAIN_SECONDS, value: {{ $drain | quote }} }
