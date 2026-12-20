@@ -17,7 +17,16 @@ installs each from `deploy/fixtures`, its own Helm release, before rask's (`make
 | **Postgres** | the catalog's own database, always (§ 9: its migration Job, issued its credential by the store, and the catalog's and maintenance's pods with their credential files), and OpenFGA's config file (`<release>-infra-credentials`) while the chart runs OpenFGA: `postgres.externalHost` with `postgres.egress`, or in development the `postgres` fixture (`postgres.enabled`) |
 | **The OTLP gateway** | `observability.export.endpoint` and `observability.identity.audience`: each service exports to the gateway as itself with its ServiceAccount token ([ADR 0215](adr/0215-each-service-exports-its-telemetry-to-the-platforms-gateway-as-itself.md)); the gateway, store, dashboards and alerting are the platform's |
 
-**Three things the platform owes the lakehouse**, since rask runs no gateway, no telemetry store and no object store:
+**Four things the platform owes the lakehouse**, since rask runs no gateway, no telemetry store, no object store and,
+in production, no OpenFGA:
+
+- **An OpenFGA sized for every door's checks at once, with its ListObjects deadline named.** Every governed door asks
+  OpenFGA with `HIGHER_CONSISTENCY`, so its caches answer none of it, and the doors share its datastore connections. On
+  the size leg of the load harness (100 tenants of 20 tables, two catalog replicas, 16 workers), the development OpenFGA
+  on 10 datastore connections held a check of one warehouse 1.8 s in its queue, and the warehouse listing answered p99
+  4,155 ms against its 4,000 ms ceiling ([load/2026-12-20-rev282.md](load/2026-12-20-rev282.md)). Size the platform's
+  OpenFGA so that leg passes against it, and set `auth.fgaListObjectsDeadline` to the `OPENFGA_LIST_OBJECTS_DEADLINE`
+  it runs with ([ADR 0237](adr/0237-the-root-listing-narrows-its-warehouses-by-openfgas-whole-list.md)).
 
 - **A traffic policy on the Gateway that serves the chart's HTTPRoutes.** No lakehouse service limits a caller's
   request rate (the catalog sheds only concurrent writes). The door to limit first is the catalog's decision door,
