@@ -11,7 +11,7 @@ import (
 
 // argoCDVersion is the Argo CD release the lane installs, pinned by exact release; scripts/gitops_from_empty.sh reads it
 // as ARGOCD_VERSION, so the release and the images copied for it (mirrorArgoCDImages) are one pin.
-const argoCDVersion = "v3.5.7"
+const argoCDVersion = "v3.6.7"
 
 // ecrLibrary is ECR Public's copy of Docker Hub's official library, which Argo CD's manifest names its redis from.
 const ecrLibrary = "public.ecr.aws/docker/library/"
