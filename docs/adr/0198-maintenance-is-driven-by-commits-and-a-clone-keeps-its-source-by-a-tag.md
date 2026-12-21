@@ -533,7 +533,7 @@ table's life. The span is an error only when the run fails on the delivery that 
 
 ### What the queue costs, measured 2026-11-13 on the bus lane
 
-Method (`scripts/measure_maintenance_queue.py`, run with the bus lane's tools): three nats-server 2.15.2 in operator mode with every stream at three replicas, declared by the chart's stream
+Method (`scripts/measure_maintenance_queue.py`, in git history at `de7020669`, run with the bus lane's tools): three nats-server 2.15.2 in operator mode with every stream at three replicas, declared by the chart's stream
 Job at the chart's default timings (ack wait 60 s, heartbeat 20 s), on one 20-CPU aarch64 host. A burst of tasks, each
 for a table of its own, is queued first; then 1, 2 or 4 `Worker`s start, each on a connection of its own as
 `maintenance-worker`, all in one process, and run every task as a sleep of the stated length. Three runs per row; the
