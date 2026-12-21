@@ -130,7 +130,7 @@ type releaseBuild struct {
 
 // PublishImage builds each release image for the engine's own platform, holds it to the scan gate (a HIGH or CRITICAL
 // finding a fixed release exists for refuses the release before anything is pushed), and pushes it as
-// `<registry>/<image>:<version>-<arch>`, returning those references by digest. The release workflow runs it once per
+// `<registry>/<image>:<version>-<arch>`, returning those references by digest, one a line. The release workflow runs it once per
 // release platform, each on a runner of that architecture; Publish then joins them. Never cached: a call is a push.
 //
 // +cache="never"
@@ -179,7 +179,8 @@ func (m *Rask) PublishImage(
 		}
 		pushed = append(pushed, scanned)
 	}
-	return strings.Join(pushed, "\n"), nil
+	// Each reference ends its line, so the release workflow joins the runners' answers by concatenating them.
+	return strings.Join(pushed, "\n") + "\n", nil
 }
 
 // scannedImage builds `image` as `build` says and holds it to the scan gate: trivy over the built image, refusing a HIGH
