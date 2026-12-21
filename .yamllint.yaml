@@ -1,0 +1,9 @@
+# One rule: no YAML the estate is installed from sets a key twice (docs/agents/lessons.md, "A duplicate YAML key is
+# silent"). Every other rule is off, since nothing else here is judged by yamllint. Run by `make lint` and
+# `dagger call lint` over chart/, deploy/ and operator/charts/; a template is Helm source, not YAML, and a vendored
+# subchart is upstream's.
+rules:
+  key-duplicates: enable
+ignore: |
+  **/templates/
+  **/chart/charts/

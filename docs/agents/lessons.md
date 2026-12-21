@@ -48,7 +48,7 @@ in `CLAUDE.md`. Add a line when a trap costs a session, and delete one when the 
 - **The easy half of a row usually is not.** three times in one day the unblocked part dissolved on reading the code; read the CONSUMERS before touching it.
 - **An ack_floor has two fields.** consumer_seq counts deliveries, stream_seq names a position; query every NATS node, streams are R1.
 - **A repair cannot confirm its own diagnosis.** granting the thing under test proves it was absent, never that its absence was a bug; read what DECIDES it first.
-- **A duplicate YAML key is silent.** last-wins drops the earlier block; it failed a deploy and had killed secret rotation estate-wide. Checked in the values files by `scripts/yaml_files_set_each_key_once.py` (`make lint`), and in the render by `tests/chart/test_the_chart_renders_no_duplicate_yaml_key.py`.
+- **A duplicate YAML key is silent.** last-wins drops the earlier block; it failed a deploy and had killed secret rotation estate-wide. Checked in the values files by yamllint's `key-duplicates` rule (`.yamllint.yaml`, `make lint` and `dagger call lint`), and in the render by `tests/chart/test_the_chart_renders_no_duplicate_yaml_key.py`.
 - **Independent is not unreadable.** a key 8 pods can fetch identifies none of them; check who can READ, not just who can COMPUTE.
 - **A blocker marker rots in place.** 8 of 11 re-read against code were free; the workable count tallies my stopping points, not the work.
 - **The layers are not the suite.** `tests/unit tests/integration` is 2 of 5 `testpaths` entries, and the `packages/*/tests` and `services/*/tests` globs hold the rest; a shared-package change breaks its CONSUMERS' suites.

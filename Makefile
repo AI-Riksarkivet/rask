@@ -123,7 +123,7 @@ lint: $(SHELLCHECK_BIN)
 	uv run python scripts/the_repository_names_no_institution.py
 	uv run python scripts/the_lakehouse_runs_no_dapr.py
 	uv run python scripts/one_audit_writer.py
-	uv run python scripts/yaml_files_set_each_key_once.py
+	uv run yamllint --strict chart deploy operator/charts
 	uv run python scripts/every_ci_lane_has_a_make_target.py
 	uv run python scripts/every_e2e_suite_runs_in_a_lane.py
 	bun --cwd=frontend run lint

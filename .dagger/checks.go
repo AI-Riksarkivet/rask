@@ -45,7 +45,7 @@ func (m *Rask) Lint(
 		WithExec([]string{"uv", "run", "--no-sync", "python", "scripts/one_audit_writer.py"}).
 		// The YAML the estate is installed from sets each key once, every Dagger function ci.yml calls has a make target
 		// that calls it, and every e2e suite runs in a lane or says why none runs it.
-		WithExec([]string{"uv", "run", "--no-sync", "python", "scripts/yaml_files_set_each_key_once.py"}).
+		WithExec([]string{"uv", "run", "--no-sync", "yamllint", "--strict", "chart", "deploy", "operator/charts"}).
 		WithExec([]string{"uv", "run", "--no-sync", "python", "scripts/every_ci_lane_has_a_make_target.py"}).
 		WithExec([]string{"uv", "run", "--no-sync", "python", "scripts/every_e2e_suite_runs_in_a_lane.py"}).
 		// Every shell script judged by the shellcheck `make lint` exports from the same pin, and every one run as a program
