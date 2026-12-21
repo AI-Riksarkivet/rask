@@ -767,7 +767,7 @@ k3s-purge: k3s-down ## Uninstall + delete PVCs (clean slate)
 # Toolchain is pinned into .localbin by `make bootstrap` (kind/kubectl/fga; helm from PATH), which needs no container
 # runtime. This lane alone needs one, the runtime kind starts its nodes on, which its CI runner provides; on a host without
 # one the lane stops at its first step, `kind create cluster`.
-.PHONY: bootstrap kind-up kind-down e2e-ci e2e-isolation e2e-container-deletes e2e-fga-model
+.PHONY: bootstrap kind-up kind-down e2e-ci e2e-release e2e-isolation e2e-container-deletes e2e-fga-model
 
 LOCALBIN     := $(CURDIR)/.localbin
 KIND         := $(LOCALBIN)/kind
@@ -824,6 +824,13 @@ e2e-live: ## Run the e2e suites against the DEPLOYED k3s release (discovers addr
 
 e2e-ci: bootstrap ## Governed kind stack + every tests/e2e-py module it can serve, then Phase 1's acceptance and its soak == CI e2e-stack
 	CLUSTER=$(KIND_CLUSTER) RELEASE=rask bash scripts/e2e_stack.sh
+
+# Phase 1's acceptance and its soak against a PUBLISHED release ([[XC-241]]): the same kind stack, installed from the
+# release's three charts at VERSION, whose images the node pulls by the digests those charts pin. Nothing is built.
+e2e-release: bootstrap ## Phase 1 on kind against a published release (VERSION=0.6.0 CHARTS=oci://<registry>/charts)
+	@test -n "$(VERSION)" || { echo "  !! e2e-release needs VERSION=<release> and CHARTS=oci://<registry>/charts"; exit 2; }
+	@test -n "$(CHARTS)" || { echo "  !! e2e-release needs VERSION=<release> and CHARTS=oci://<registry>/charts"; exit 2; }
+	CLUSTER=$(KIND_CLUSTER) RELEASE=rask E2E_SESSIONS=phase1 PUBLISHED_VERSION=$(VERSION) PUBLISHED_CHARTS=$(CHARTS) bash scripts/e2e_stack.sh
 
 # The tenant-isolation attack (#74's live half) against an already-deployed estate: the module makes its own two scratch
 # tenants per run and removes them, so it needs only the catalog, Dex and the store's address. `e2e-ci` runs it too.

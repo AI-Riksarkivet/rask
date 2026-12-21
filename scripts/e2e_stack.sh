@@ -22,6 +22,35 @@ CLUSTER="${CLUSTER:-rask}"
 RELEASE="${RELEASE:-rask}"
 CATALOG_IMG="${CATALOG_IMG:-lance-rest-catalog:dev}"
 TAG="${CATALOG_IMG##*:}"
+# A PUBLISHED RELEASE IN PLACE OF THIS TREE'S BUILD ([[XC-241]]): with PUBLISHED_VERSION (`0.6.0`) and PUBLISHED_CHARTS
+# (`oci://<registry>/charts`) the lane installs that release's three charts and builds nothing: each image the render
+# schedules is fetched from the release's registry by the digest its chart pins and side-loaded under the name the
+# render asks for. The node cannot pull them itself here, because the chart refuses a registry's images beside the
+# development stand-ins this lane installs (`rask.isRealDeployment`).
+PUBLISHED_VERSION="${PUBLISHED_VERSION:-}"
+CHART=./chart
+OPERATOR_CRDS_CHART=./operator/charts/rask-operator-crds
+OPERATOR_CHART=./operator/charts/rask-operator
+OPERATOR_IMAGE=(--set-string image.repository=lance-operator --set-string image.tag="$TAG")
+CHART_VERSION=()
+if [ -n "$PUBLISHED_VERSION" ]; then
+  [ -n "${PUBLISHED_CHARTS:-}" ] || { echo "!! PUBLISHED_VERSION needs PUBLISHED_CHARTS: oci://<registry>/charts" >&2; exit 2; }
+  CHART="$PUBLISHED_CHARTS/rask"
+  OPERATOR_CRDS_CHART="$PUBLISHED_CHARTS/rask-operator-crds"
+  OPERATOR_CHART="$PUBLISHED_CHARTS/rask-operator"
+  OPERATOR_IMAGE+=(--set-string image.digest=)
+  CHART_VERSION=(--version "$PUBLISHED_VERSION")
+fi
+# The reference a release published the image `<name>:<tag>` at, read off the values of the chart that pins it.
+published_reference() {
+  local name="${1%%:*}" chart="$CHART" reference='i["repository"] + "/" + sys.argv[1] + "@" + i["digests"][sys.argv[1]]'
+  if [ "$name" = lance-operator ]; then
+    chart="$OPERATOR_CHART"
+    reference='i["repository"] + "@" + i["digest"]'
+  fi
+  "$(dirname "$0")/helm.sh" show values "$chart" "${CHART_VERSION[@]}" \
+    | uv run --no-project --with pyyaml python -c "import sys, yaml; i = yaml.safe_load(sys.stdin)['image']; print($reference)" "$name"
+}
 BIN="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/.localbin"
 export PATH="$BIN:$PATH"
 
@@ -156,7 +185,7 @@ HELM_SET+=(--set-string openbao.identity.tokenTtl=2m)
 # parse, shared with the gate that pins it, and it emits the dockerfile stem beside each image so
 # this loop needs to know neither rule. `--tag` comes from $CATALOG_IMG so one variable decides the
 # tag this script builds and the tag it looks for.
-SIDE_LOADED="$("$(dirname "$0")/helm.sh" template "$RELEASE" ./chart "${HELM_SET[@]}" \
+SIDE_LOADED="$("$(dirname "$0")/helm.sh" template "$RELEASE" "$CHART" "${CHART_VERSION[@]}" "${HELM_SET[@]}" \
   --api-versions external-secrets.io/v1/ExternalSecret --api-versions generators.external-secrets.io/v1alpha1/Password \
   --api-versions generators.external-secrets.io/v1alpha1/VaultDynamicSecret \
   | uv run python "$(dirname "$0")/side_loaded_images.py" --tag "$TAG")"
@@ -173,7 +202,13 @@ IMAGE_DIR="$(mktemp -d)"
 IMAGE_CACHE="${E2E_IMAGE_CACHE:-$HOME/.cache/rask-e2e-images}"
 mkdir -p "$IMAGE_CACHE"
 build_image() {
-  local img="$1" stem="$2" dockerfile=".docker/$2.dockerfile" kept=""
+  local img="$1" stem="$2" dockerfile=".docker/$2.dockerfile" kept="" published=""
+  if [ -n "$PUBLISHED_VERSION" ]; then
+    published="$(published_reference "$img")" && [ -n "$published" ] || return 1
+    echo ">> $img: the release's $published"
+    bash scripts/dagger-image.sh --name "$stem" --tag "$img" --from "$published" --out "$IMAGE_DIR/$stem.tar" || return 1
+    return 0
+  fi
   # A dockerfile that copies nothing from the build context is a function of its own text and the pinned sources it
   # names, so its archive is kept across runs under the hash of that text and of the script that writes the archive
   # (`E2E_IMAGE_CACHE`, which CI restores). Every other image is built from this checkout, every run.
@@ -230,6 +265,7 @@ wait "$BUILD_PID" || { cat "$IMAGE_DIR/build.log"; echo "!! an image build faile
 grep '^>> ' "$IMAGE_DIR/build.log" || true
 # A kept build whose dockerfile has since changed is never asked for again; drop it so the kept set stays this run's.
 for f in "$IMAGE_CACHE"/*.tar; do
+  [ -z "$PUBLISHED_VERSION" ] || break
   if [ -f "$f" ] && ! grep -qxF "$f" "$IMAGE_DIR/kept" 2>/dev/null; then rm -f "$f"; fi
 done
 # EXPLICIT import + digest record: the same-":dev"-tag gotcha (a rebuilt tag does NOT update a running pod under
@@ -308,7 +344,7 @@ JOB_LOGS="$(mktemp)"
   kubectl wait secretstore --all --for=condition=Ready --timeout=120s >/dev/null 2>&1
   kubectl annotate externalsecret --all "external-secrets.io/force-sync=$(date +%s)" --overwrite >/dev/null 2>&1
   echo "   dev store seeded at $(date -u +%T): its SecretStore revalidated and every ExternalSecret re-synced" ) & PF_PIDS+=($!)
-"$(dirname "$0")/helm.sh" upgrade --install "$RELEASE" ./chart --timeout 600s "${HELM_SET[@]}"
+"$(dirname "$0")/helm.sh" upgrade --install "$RELEASE" "$CHART" "${CHART_VERSION[@]}" --timeout 600s "${HELM_SET[@]}"
 
 # Recreate the app pods. Pod DELETE, not `rollout restart`: on a re-run against an existing cluster a rebuilt
 # same-tag image only lands on a freshly-scheduled pod, and delete forces that reschedule to pull the just-loaded
@@ -328,9 +364,9 @@ kubectl rollout status deploy/"$RELEASE"-maintenance-worker --timeout=300s
 # THE TENANTS ARE RESOURCES, NOT CHART VALUES (ADR 0235): the operator's CRD release and its own release, then the
 # tenant files, each waited Ready, so the suites read the estate the operator converged. Its ServiceAccount is the one
 # deploy/values-e2e-suites.yaml grants the estate role `operator`.
-"$(dirname "$0")/helm.sh" upgrade --install rask-operator-crds ./operator/charts/rask-operator-crds --reset-values --wait
-"$(dirname "$0")/helm.sh" upgrade --install rask-operator ./operator/charts/rask-operator --reset-values --wait --timeout 300s \
-  --set-string image.repository=lance-operator --set-string image.tag="$TAG" \
+"$(dirname "$0")/helm.sh" upgrade --install rask-operator-crds "$OPERATOR_CRDS_CHART" "${CHART_VERSION[@]}" --reset-values --wait
+"$(dirname "$0")/helm.sh" upgrade --install rask-operator "$OPERATOR_CHART" "${CHART_VERSION[@]}" --reset-values --wait --timeout 300s \
+  "${OPERATOR_IMAGE[@]}" \
   --set-string catalog.url="http://$RELEASE-catalog.default.svc:2333"
 # Its pods are recreated as the app pods are above: an unchanged release rolls nothing, and a rebuilt same-tag image
 # reaches only a freshly scheduled pod.

@@ -30,7 +30,7 @@
 # nothing and never discards the cache.
 set -euo pipefail
 
-NAME="" TAG="" MODE="" ADDRESS="" OUT=""
+NAME="" TAG="" MODE="" ADDRESS="" OUT="" FROM=""
 EXTRA_ARGS=()
 
 while [[ $# -gt 0 ]]; do
@@ -40,6 +40,7 @@ while [[ $# -gt 0 ]]; do
     --arg)     EXTRA_ARGS+=(--build-arg "$2"); shift 2 ;;
     --push)    MODE="push"; ADDRESS="$2"; shift 2 ;;
     --out)     MODE="out"; OUT="$2"; shift 2 ;;
+    --from)    FROM="$2"; shift 2 ;;
     *) echo "!! unknown flag: $1" >&2; exit 2 ;;
   esac
 done
@@ -78,19 +79,22 @@ BUILD_DATE="${BUILD_DATE:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
 VCS_REF="${VCS_REF:-$(git rev-parse HEAD 2>/dev/null || echo unknown)}"
 VERSION="${VERSION:-${TAG##*:}}"
 
-fn=(image --name="$NAME" --build-date="$BUILD_DATE" --vcs-ref="$VCS_REF" --version="$VERSION")
+fn=(call image --name="$NAME" --build-date="$BUILD_DATE" --vcs-ref="$VCS_REF" --version="$VERSION")
 [[ ${#EXTRA_ARGS[@]} -gt 0 ]] && fn+=("${EXTRA_ARGS[@]}")
+# --from <reference>: an image already published, fetched as it stands in place of a build of this checkout, so a lane
+# can load a release's own image under the name its render asks for.
+if [[ -n "$FROM" ]]; then fn=(core container from --address="$FROM"); fi
 
 if [[ "$MODE" == "push" ]]; then
   echo ">> dagger: $NAME -> $ADDRESS"
-  exec dagger call "${fn[@]}" publish --address="$ADDRESS"
+  exec dagger "${fn[@]}" publish --address="$ADDRESS"
 fi
 
 # --out: the OCI tarball at the caller's path and nothing else ([[XC-152]]). `make k3s-import` loads it into k3s's
 # containerd under the name the chart expects.
 mkdir -p "$(dirname "$OUT")"
 echo ">> dagger: $NAME -> $OUT"
-dagger call "${fn[@]}" export --path="$OUT"
+dagger "${fn[@]}" export --path="$OUT"
 # NAMED WHEN A TAG IS GIVEN. Dagger's export carries no image name, and containerd names an image it imports from an
 # OCI layout by the `io.containerd.image.name` annotation on the index's manifest entry, a full reference; the layout's
 # `manifest.json` is not read at all (containerd v1.7 `images/archive/importer.go`, `import.go::imageName`). So the
