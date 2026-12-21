@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # The pieces the lanes that drive a release on an ephemeral cluster share (scripts/upgrade_from_previous.sh,
 # scripts/backup_restore.sh), sourced by each. Expects WORK, the directory the lane's steps share. A sourcing script that
 # calls `forward` stops its forwards on exit (`stop_forwards`).

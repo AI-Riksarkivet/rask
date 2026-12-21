@@ -14,6 +14,7 @@ import pyarrow as pa
 import pytest
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
+from tests.measured_pools import measured_pool
 
 
 if TYPE_CHECKING:
@@ -21,17 +22,6 @@ if TYPE_CHECKING:
 
 
 _CAP = 1024 * 1024
-#: Every pool a test measures on, held for the process: a buffer allocated from one can outlive the
-#: test (an app or Lance cache keeps it), and freed after its pool it dereferences freed memory, which
-#: measured as a segfault of the test process.
-_POOLS: list[pa.MemoryPool] = []
-
-
-def _a_pool_of_its_own() -> pa.MemoryPool:
-    pool = pa.proxy_memory_pool(pa.default_memory_pool())
-    _POOLS.append(pool)
-    return pool
-
 
 ARROW_STREAM = {"content-type": ARROW_STREAM_MEDIA_TYPE}
 INVALID_INPUT = 13
@@ -126,12 +116,8 @@ def test_a_dictionary_is_refused_before_the_cast_expands_it(capped: TestClient, 
     Refused before the cast, the request allocates next to nothing: measured on a pool of its own."""
     label = pa.DictionaryArray.from_arrays(pa.array([0] * 5000, pa.int8()), pa.array(["x" * 10240]))
     body = _stream(pa.table({"id": pa.array(range(10, 5010), pa.int64()), "s": label}))
-    pool, previous = _a_pool_of_its_own(), pa.default_memory_pool()
-    pa.set_memory_pool(pool)
-    try:
+    with measured_pool() as pool:
         refused = capped.post(f"/v1/table/lance_catalog$db$t/insert{'?branch=' + branch if branch else ''}", content=body, headers=ARROW_STREAM)
-    finally:
-        pa.set_memory_pool(previous)
 
     assert refused.status_code == 400, refused.text[:300]
     assert "as the table's column types" in refused.json()["detail"], refused.json()

@@ -12,10 +12,13 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 HELM="$ROOT/scripts/helm.sh"
 MARK="rask.dev/fixture=not-for-production"
 
+# Each fixture is a directory of deploy/fixtures, named as the directory is.
+fixture_names() { local d; for d in "$ROOT"/deploy/fixtures/*/; do d="${d%/}"; printf '%s\n' "${d##*/}"; done; }
+
 VENDOR_ONLY=false
 if [ "${1:-}" = "--vendor" ]; then
   VENDOR_ONLY=true; shift
-  [ "$#" -gt 0 ] || set -- $(cd "$ROOT/deploy/fixtures" && ls -d -- */ | tr -d /)
+  if [ "$#" -eq 0 ]; then mapfile -t ALL_FIXTURES < <(fixture_names); set -- "${ALL_FIXTURES[@]}"; fi
 fi
 
 # The kubectl calls below pick the same cluster scripts/helm.sh picks: the k3s estate when nothing is named and no
@@ -37,7 +40,7 @@ while [ "$#" -gt 0 ]; do
   NAMES+=("$1"); shift
 done
 set -- "${NAMES[@]}"
-[ "$#" -gt 0 ] || { echo "usage: $0 <fixture>... (one of: $(ls "$ROOT/deploy/fixtures" | grep -v README | tr '\n' ' '))" >&2; exit 2; }
+[ "$#" -gt 0 ] || { echo "usage: $0 <fixture>... (one of: $(fixture_names | tr '\n' ' '))" >&2; exit 2; }
 
 for name in "$@"; do
   dir="$ROOT/deploy/fixtures/$name"
@@ -117,6 +120,7 @@ with ThreadPoolExecutor(8) as pool:
 ')"
   mapfile -t CAPABILITIES <<<"$capabilities"
   "$HELM" template "$RELEASE" "${SOURCE[@]}" --namespace "$NAMESPACE" --include-crds "${CAPABILITIES[@]}" "${VALUES[@]}" "${EXTRA[@]}" >"$RENDER"
+  # shellcheck disable=SC2016 # a Python program, read by python3 and not by the shell
   held="$( { kubectl get --namespace "$NAMESPACE" --ignore-not-found -o json -f "$RENDER" 2>/dev/null || true; } \
     | python3 -c '
 import json, sys

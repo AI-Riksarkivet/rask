@@ -95,11 +95,6 @@ OIDC_AUDIENCE="$(kubectl get deploy "$RELEASE-catalog" -o jsonpath='{.spec.templ
 : "${OIDC_AUDIENCE:=rask-lakehouse}"
 mint() { password_grant "http://$DEX/dex/token" "$DEX_CLIENT" "$DEX_SECRET" "openid email federated:id audience:server:client_id:$OIDC_AUDIENCE" "$1" password; }
 ALICE="$(mint alice@example.com)"
-# A THIRD IDENTITY, because bob is not the non-admin this estate needs. The seed assigns bob to acme's
-# admins role, which holds `admin` on `project:acme` — so bob holds `can_administer` and the 403 legs had
-# nothing to assert. `publisher@rask.internal` is in the deployed Dex configmap and is in no role; measured
-# 2026-09-06: can_administer(project:acme) is False for publisher and True for bob.
-PUBLISHER="$(mint publisher@rask.internal)"
 [ -n "$ALICE" ] || fail "Dex issued no token for alice — is auth enabled and dex reachable at $DEX?"
 printf '   alice=%s…\n' "${ALICE:0:18}"
 

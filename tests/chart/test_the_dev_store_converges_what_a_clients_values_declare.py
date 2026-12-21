@@ -112,7 +112,9 @@ def _converge(store: Store, home: Path, *values: str) -> subprocess.CompletedPro
         "STORE_KUBERNETES_AUTH": "kubernetes",
         "STORE_SERVICE_ADDR": f"http://127.0.0.1:{dead}",
     }
-    return subprocess.run(["sh", str(documents / "clients.sh")], capture_output=True, text=True, env=env, check=False)  # noqa: S603, S607
+    # The seed runs the script under its image's busybox sh, which takes pipefail; the dash of an Ubuntu 26.04 box
+    # (0.5.12) refuses it, measured 2026-12-21, so the script runs under bash in POSIX mode wherever the suite runs.
+    return subprocess.run(["bash", "--posix", str(documents / "clients.sh")], capture_output=True, text=True, env=env, check=False)  # noqa: S603, S607
 
 
 def _converged(store: Store, home: Path, *values: str) -> None:

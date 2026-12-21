@@ -119,9 +119,10 @@ max-nested-blocks = 3
 # Tests legitimately hardcode fixture credentials (S105/S106/S107), drive live endpoints without a
 # client timeout (S113), and use tmp paths (S108) — that is what a fixture IS. rask already exempted
 # S101/ANN2xx here; the lance-ns suites needed the rest of the same family. TID251 is exempt in the
-# tests and scripts trees because both sit outside the platform seams the banned-api rules guard.
+# scripts tree, which sits outside the platform seams the banned-api rules guard; the tests are judged by bans of their
+# own (tests/ruff.toml, which every test root's ruff.toml extends) in place of the production ones.
 # ASYNC is exempt in the tests: a test polls and sleeps against a deadline, and reads a tmp file, inside its own loop.
-"**/tests/**" = ["ASYNC", "FAST003", "PLR0917", "PLR0915", "PLR1702", "BLE001", "TID251", "T20", "S101", "S105", "S106", "S107", "S108", "S113", "ANN201", "ANN202", "ANN401", "S608", "S607", "S603", "RUF001"]
+"**/tests/**" = ["ASYNC", "FAST003", "PLR0917", "PLR0915", "PLR1702", "BLE001", "T20", "S101", "S105", "S106", "S107", "S108", "S113", "ANN201", "ANN202", "ANN401", "S608", "S607", "S603", "RUF001"]
 # The media pipeline shells out to ffmpeg/ffprobe with LIST-form argv (never shell=True), which is
 # the safe form S603 cannot distinguish from an unsafe one. Scoped to the two trees that decode
 # media rather than silenced globally.
@@ -176,7 +177,7 @@ max-nested-blocks = 3
 # nothing while implying the subtree needed suppressing. Deleted 2026-08-22 rather than narrowed.
 # `obs.py` measured identically and went the same way 2026-09-10.
 "scripts/gen_openapi.py" = ["A002", "ANN401", "ANN201", "ANN202", "ANN002", "RUF001", "RUF002", "RUF003", "RUF005", "RUF012", "RUF043", "RUF100", "C901", "PERF401", "SIM108", "S110", "S112", "S310", "S324", "S608", "E501"]
-"tests/**" = ["PLR0917", "PLR0915", "PLR1702", "TID251", "A002", "ANN401", "ANN201", "ANN202", "ANN002", "RUF001", "RUF002", "RUF003", "RUF005", "RUF012", "RUF043", "RUF100", "C901", "PERF401", "SIM108", "S110", "S112", "S310", "S324", "S608", "E501", "S101", "S105", "S106", "S107", "S108", "S113", "S603", "S607"]
+"tests/**" = ["PLR0917", "PLR0915", "PLR1702", "A002", "ANN401", "ANN201", "ANN202", "ANN002", "RUF001", "RUF002", "RUF003", "RUF005", "RUF012", "RUF043", "RUF100", "C901", "PERF401", "SIM108", "S110", "S112", "S310", "S324", "S608", "E501", "S101", "S105", "S106", "S107", "S108", "S113", "S603", "S607"]
 "scripts/**" = ["TID251", "T20", "ASYNC240"]  # a script's output is what it prints, and it reads its own files where it stands
 "conftest.py" = ["PLR0917", "PLR0915", "PLR1702"]  # the root suite's fixtures: test code, exempt as the tests trees are
 ".docker/*.py" = ["T20"]  # the image build's gates report on stdout
@@ -202,6 +203,10 @@ max-nested-blocks = 3
 "dataclasses.dataclass".msg = "Structured values are pydantic BaseModel (CLAUDE.md, writing-python)."
 "starlette.middleware.base.BaseHTTPMiddleware".msg = "A layer every request passes is pure ASGI: an http middleware wraps every answer, Arrow streams included (fastapi production-patterns.md, Middleware). `@app.middleware(\"http\")` builds one too, which this ban cannot see."
 "typing.NamedTuple".msg = "Structured values are pydantic BaseModel (CLAUDE.md, writing-python): frozen with ConfigDict(frozen=True)."
+# The two test bans of tests/ruff.toml, here too, for the test code no test root's config judges (the root conftest.py).
+"types.SimpleNamespace".msg = "A double carries the real signature: build the real object with test values, or a fake whose methods have the real ones (writing-python references/testing.md, Doubles)."
+"pyarrow.proxy_memory_pool".msg = "Measure on tests.measured_pools.measured_pool(), which holds every pool for the process: a pool freed before a buffer it made segfaults the run."
+"pyarrow.lib.proxy_memory_pool".msg = "Measure on tests.measured_pools.measured_pool(), which holds every pool for the process: a pool freed before a buffer it made segfaults the run."
 "typing.TypedDict".msg = "Structured values are pydantic BaseModel (CLAUDE.md, writing-python): a dict shape is a model the caller builds."
 "dataclasses.make_dataclass".msg = "Structured values are pydantic BaseModel (CLAUDE.md, writing-python)."
 "typing.TypeVar".msg = "Generics use PEP 695 type parameters, `def f[T](...)` and `class C[T]` (writing-python, references/type-safety.md § Generics)."
@@ -349,8 +354,8 @@ markers = [
     "cas: object-store conditional-write (CAS) e2e",
     "chaos: criterion 5's dependency-outage drills (XC-095): each takes one dependency of the release down, so they are deselected unless the run passes --chaos",
     "compaction: compaction/GC sweep e2e",
-    "edge: each public /api prefix reaches its service through the cluster Gateway and is refused there anonymously (needs RASK_E2E_EDGE_URL)",
-    "load: the lakehouse under a mixed load of stock clients through the edge, with the catalog scaled for the run (XC-244); deselected unless the run passes --load",
+    "edge: each public /api prefix reaches its service through the cluster Gateway and is refused there anonymously (needs RASK_E2E_EDGE_URL); runs in no CI lane: the e2e stack renders no route (stack_values.sh), so `make e2e-edge` runs it against a deployed estate",
+    "load: the lakehouse under a mixed load of stock clients through the edge, with the catalog scaled for the run (XC-244); deselected unless the run passes --load; runs in no CI lane: it scales the live catalog and takes the estate's capacity for its legs, so `make e2e-load` runs it against a deployed estate",
     "nats_auth: operator-mode NATS admits each bus client only to its own subjects, each service takes its deliveries on its own connection, and maintenance's worker shares the chart's work queue (run by `dagger call nats-auth`, which provides the broker, nsc and the nats CLI)",
     "observability: observability (OTLP/Greptime) e2e",
     "phase1: Phase 1's acceptance (XC-090): one drive of the bring-your-own scenario (`byo_scenario`), its own claims, and one module per criterion read off that drive; criterion 1, provenance, is XC-091, criterion 2, the catalog, is XC-092, criterion 4, events, is XC-094, and criterion 5, resilience, is XC-095, whose drills also carry `chaos`; criterion 3, no engine, is the import contracts `make lint-imports` runs, on a release the e2e-stack lane installs with no engine",

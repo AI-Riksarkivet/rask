@@ -106,6 +106,7 @@ bucket_names() {
 # object_count <bucket>: how many objects <bucket> holds, directory markers included.
 object_count() {
   local count
+  # shellcheck disable=SC2016 # a JMESPath literal, read by aws and not by the shell
   count="$(aws s3api list-objects-v2 --bucket "$1" --query 'length(Contents || `[]`)' --output text)"
   printf '%s\n' "$count"
 }

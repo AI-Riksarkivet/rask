@@ -237,11 +237,13 @@ run_check() {
     sleep 10
   done
   if [ "$rc" -eq 0 ]; then echo "PASS $fn"; else echo "FAIL $fn (after ${CHECK_WINDOW}s)"; FAILED+=("$fn"); fi
+  # shellcheck disable=SC2001 # indents every line, where an expansion would reach only those after the first
   sed 's/^/     /' <<<"$out"
 }
 
 # ── Phase 1: from empty to reconciled ───────────────────────────────────────────────────────────────────────────────
 echo "==> fixtures"
+# shellcheck disable=SC2119 # this install passes the Dex fixture no values of its own
 install_stack_fixtures
 
 echo "==> the chart, served from inside the cluster as a Helm repository"

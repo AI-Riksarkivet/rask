@@ -14,9 +14,9 @@ set -euo pipefail
 
 if [[ -t 1 ]] && command -v tput >/dev/null 2>&1 && [[ "$(tput colors 2>/dev/null || echo 0)" -ge 8 ]]; then
   BOLD=$(tput bold); DIM=$(tput dim); RESET=$(tput sgr0)
-  BLUE=$(tput setaf 4); GREEN=$(tput setaf 2); YELLOW=$(tput setaf 3); RED=$(tput setaf 1)
+  BLUE=$(tput setaf 4); GREEN=$(tput setaf 2); YELLOW=$(tput setaf 3)
 else
-  BOLD=""; DIM=""; RESET=""; BLUE=""; GREEN=""; YELLOW=""; RED=""
+  BOLD=""; DIM=""; RESET=""; BLUE=""; GREEN=""; YELLOW=""
 fi
 
 # Author sets this at the top of the stages section.
@@ -277,7 +277,9 @@ if ! have claude; then
   open_url "https://docs.claude.com/en/docs/claude-code/setup"
   pause "Install Claude Code from that page, then press Enter"
 fi
-for tool in uv bun prek dagger gh claude; do have "$tool" && step "$tool: $(command -v "$tool")" || { warn "$tool still missing"; SKIPPED+=("install $tool"); }; done
+for tool in uv bun prek dagger gh claude; do
+  if have "$tool"; then step "$tool: $(command -v "$tool")"; else warn "$tool still missing"; SKIPPED+=("install $tool"); fi
+done
 note "Add ~/.local/bin and ~/.bun/bin to PATH in your shell profile if they are not there."
 pause
 
@@ -299,15 +301,18 @@ fi
 cd "$REPO_DIR"
 
 stage "Restore the handover kit"
-KIT="${KIT:-$(ls -d "$HOME"/rask-handover-* 2>/dev/null | tail -n1)}"
+if [[ -z "${KIT:-}" ]]; then
+  KIT=""
+  for kit in "$HOME"/rask-handover-*; do if [[ -d "$kit" ]]; then KIT="$kit"; fi; done
+fi
 ask KIT "Path to the unpacked handover kit [$KIT]"
 [[ -d "$KIT" ]] || { warn "no kit at $KIT"; SKIPPED+=("restore the handover kit"); pause; }
 if [[ -d "$KIT" ]]; then
-  [[ -f .env ]] && step ".env exists; keeping it" || { cp "$KIT/dot-env" .env; step "restored .env (holds credentials: keep it out of git)"; }
+  if [[ -f .env ]]; then step ".env exists; keeping it"; else cp "$KIT/dot-env" .env; step "restored .env (holds credentials: keep it out of git)"; fi
   mkdir -p .claude && cp "$KIT/settings.local.json" .claude/settings.local.json && step "restored .claude/settings.local.json"
   # Claude Code keys a project's memory by its absolute path, every `/` a `-`.
   MEM="$HOME/.claude/projects/$(printf '%s' "$REPO_DIR" | tr '/' '-')/memory"
-  mkdir -p "$MEM" && cp -n "$KIT"/memory/* "$MEM"/ && step "restored $(ls "$MEM" | wc -l) memory files into $MEM"
+  mkdir -p "$MEM" && cp -n "$KIT"/memory/* "$MEM"/ && step "restored $(find "$MEM" -mindepth 1 -maxdepth 1 | wc -l) memory files into $MEM"
   git fetch -q "$KIT/rask-local.bundle" 'refs/heads/*:refs/heads/local/*' && step "restored $(git branch --list 'local/*' | wc -l) local branches under local/"
   note "Only the newest stash travels in a bundle; the older ones are listed in $KIT/stashes.txt."
 fi

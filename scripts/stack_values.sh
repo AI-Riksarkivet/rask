@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # The governed stack the live lanes install (scripts/e2e_stack.sh on kind, scripts/install_from_empty.sh on an empty
 # cluster), sourced by both so they install one shape: auth ON, the #3-A/#3-B/#4 flags ON, maintenance ON, the
 # telemetry chain OFF.

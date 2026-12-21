@@ -1,0 +1,2 @@
+# The tests' bans, as every test root takes them (tests/ruff.toml).
+extend = "../../../tests/ruff.toml"

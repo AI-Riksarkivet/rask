@@ -23,7 +23,7 @@ in `CLAUDE.md`. Add a line when a trap costs a session, and delete one when the 
 - **Coherent rows ship as one change, one deploy** (`docs/agents/issue-tracker.md`). measured: 33 of 61 docs commits were register bookkeeping; tests/unit is 82% of suite cost; one image serves the three lakehouse deployments.
 - **A gate is not a gate until it has failed.** mutation-check every new gate; twice in one day one could not fail.
 - **Cite spec.yaml, not the prose.** `lance_docs/ns_catalog/namespace/supported-catalogs/lance-rest.md` gives REST paths the OpenAPI beside it contradicts (`.../index/create`, `.../count`, `.../merge-insert`).
-- **A pipe eats the exit code.** a shell reports its LAST command's status; a pipe's filter or a trailing cleanup silently replaces it.
+- **A pipe eats the exit code.** a shell reports its LAST command's status; a pipe's filter or a trailing cleanup silently replaces it. Checked by `scripts/shellcheck.sh` in `make lint` and `dagger call lint`: every script run as a program sets `pipefail`.
 - **My own residue looks like a defect.** establish provenance before filing a live finding; four false diagnoses in one day.
 - **Green tests cannot tell you it's allowed.** check the pod's permissions/policy before designing around an operation; an aborted pass reports zero too.
 - **The secrets rule is an outcome, not a mechanism.** judge posture, not `secretKeyRef` counts; one bootstrap secret, everything else a reference.
@@ -34,21 +34,21 @@ in `CLAUDE.md`. Add a line when a trap costs a session, and delete one when the 
 - **An empty override is not neutral.** a blank value beats the base, an empty map fails to remove from it; each merge layer decides what nothing means.
 - **A mutation check cannot prove the wiring.** a test can prove a mechanism while the production global is owned by someone else.
 - **Re-read the blockers you wrote.** verdicts I write get audited by nobody: blockers, measurements, and a "proved live" that was a warm local cache.
-- **A double must carry the whole signature.** a narrow stand-in cannot see the change it exists to catch; 3x in one day.
+- **A double must carry the whole signature.** a narrow stand-in cannot see the change it exists to catch; 3x in one day. Checked by ruff: `types.SimpleNamespace` is a `TID251` ban in every test tree (`tests/ruff.toml`).
 - **Prove it where it runs, not only in a test.** if the cluster cannot show the fix, it is half-finished.
 - **Credentials arrive through the lifespan.** exec'd python in a rask pod has no S3 secret; drive the HTTP door instead.
 - **A prefix delete has no directories.** `rm --recursive a/b` also removes `a/b-other`; anchor with the trailing delimiter.
 - **A gate on the innermost call proves nothing.** gate every hop; a defaulted parameter makes an un-wired chain look clean.
 - **Fix the reading rule before the reading.** pre-register the threshold AND the precondition; a control baseline is what makes the second checkable.
 - **A backtick is live in more places than you think.** prose is live syntax: a backtick RUNS in a Makefile recipe, ENDS a Go raw string, and a # inside a `\` continuation truncates the command.
-- **A converge that exits 0 is not your deploy.** services run their own image stems; read back the pod's image, and an absent counter is a reset, not a fix.
+- **A converge that exits 0 is not your deploy.** services run their own image stems; read back the pod's image, and an absent counter is a reset, not a fix. Checked by `make k3s-images-check`, which `make k3s-up` ends with: each live pod's first-party image against the pins.
 - **A setting with two readers cannot be repointed.** grep every consumer first; two of three breakages had no local reproduction.
 - **A failed commit does not stop the chain.** a reformatting hook fails the commit and the chain ships stale HEAD; a failed Dagger build with `;` still lets helm deploy an unpushed tag (rev 284). Gate deploy on build exit.
 - **Write the conclusion from the rows you captured.** twice in one day a corroborating detail was never sampled; decide the field list when designing the experiment.
 - **The easy half of a row usually is not.** three times in one day the unblocked part dissolved on reading the code; read the CONSUMERS before touching it.
 - **An ack_floor has two fields.** consumer_seq counts deliveries, stream_seq names a position; query every NATS node, streams are R1.
 - **A repair cannot confirm its own diagnosis.** granting the thing under test proves it was absent, never that its absence was a bug; read what DECIDES it first.
-- **A duplicate YAML key is silent.** last-wins drops the earlier block; it failed a deploy and had killed secret rotation estate-wide.
+- **A duplicate YAML key is silent.** last-wins drops the earlier block; it failed a deploy and had killed secret rotation estate-wide. Checked in the values files by `scripts/yaml_files_set_each_key_once.py` (`make lint`), and in the render by `tests/chart/test_the_chart_renders_no_duplicate_yaml_key.py`.
 - **Independent is not unreadable.** a key 8 pods can fetch identifies none of them; check who can READ, not just who can COMPUTE.
 - **A blocker marker rots in place.** 8 of 11 re-read against code were free; the workable count tallies my stopping points, not the work.
 - **The layers are not the suite.** `tests/unit tests/integration` is 2 of 5 `testpaths` entries, and the `packages/*/tests` and `services/*/tests` globs hold the rest; a shared-package change breaks its CONSUMERS' suites.
@@ -56,14 +56,14 @@ in `CLAUDE.md`. Add a line when a trap costs a session, and delete one when the 
 - **The estate already has the tool.** twice in one day I rebuilt an instrument rask ships; its comment named the trap I then hit.
 - **Absence in a narrow search is not absence.** five wrong claims in a day from greps of the wrong place, form, region, query shape, or my own output; a one-overlay render is the same mistake.
 - **The environment is part of the measurement.** host-vs-container, default-vs-deployed, serial-vs-parallel, empty-vs-populated store; a check that reads a live system is data-dependent.
-- **An unrun lane rots silently.** 3 lanes outside CI absorbed 3 estate-wide changes in silence; a gate with no caller gates nothing.
+- **An unrun lane rots silently.** 3 lanes outside CI absorbed 3 estate-wide changes in silence; a gate with no caller gates nothing. Checked by `scripts/every_e2e_suite_runs_in_a_lane.py` (`make lint`): every e2e marker is selected by a lane, or says `runs in no CI lane:` and why.
 - **A read-only prompt does not make an agent read-only.** subagents amended my commits and tried a live `kubectl delete`; a prompt is not a capability boundary.
 - **Workflow args are not persisted.** a resume needs byte-identical args; put unit text in files, pass paths; rebuild a continuation from journal.jsonl.
 - **A skeptic judges against the row's bar.** "refute if no caller impact" refuted 9 true findings; define real as closes-when, house rule, or caller.
 - **An empty review is not a clean review.** 2 of 7 agents returned [] after only setup; require per-case `cases` + `not_run` and read them.
 - **A restored mutant can keep running.** same-size mutant + same-second restore = stale .pyc still executes; PYTHONDONTWRITEBYTECODE=1 and purge __pycache__.
 - **ru_maxrss survives exec.** a child of a big parent reports 0 MB; use VmHWM in a shell-started process, with a control.
-- **A measured pool must outlive its buffers.** a proxy_memory_pool freed after a test segfaults the process when a cached buffer is freed; hold pools for the process.
+- **A measured pool must outlive its buffers.** a proxy_memory_pool freed after a test segfaults the process when a cached buffer is freed; hold pools for the process. Checked by ruff: `pyarrow.proxy_memory_pool` is a `TID251` ban in the tests outside `tests/measured_pools.py`, which holds them.
 - **A watch window must outlast the worst case.** LH-183 watcher expired 18 min before the recycle; capture `logs --previous` + pod JSON first when an event may have passed.
 - **A resume reruns everything after the first miss.** workflow resume is prefix-cached; one early interrupted item reran 14 skeptics; hand-author a continuation for only the missing items.
 - **Zero lines is not zero value.** chart renders and import-time values guard real behaviour with 0 run-phase lines; wave 1 deleted 12 such guards; red-check them before deleting.
@@ -100,7 +100,7 @@ in `CLAUDE.md`. Add a line when a trap costs a session, and delete one when the 
   defines an option, so `-m phase1 --keep-drive PATH` with no test path took PATH for the run's own and never loaded
   `tests/e2e-py/conftest.py` ("unrecognized arguments"); a flag with no value is unaffected. `scripts/e2e_live.sh`
   roots a pathless run at `tests/e2e-py` (XC-090, 2026-10-17).
-- **A CI gate no local gate mirrors goes red unnoticed.** Rows land straight on `main`, so `dagger call charts` (ms-charts) failed on every push from LH-063 to XC-092: its render args lacked the `auth.oidc.connectors` LH-063's guard began to require. A change that adds a render guard runs `dagger call charts` locally before it lands (XC-095, 2026-10-17).
+- **A CI gate no local gate mirrors goes red unnoticed.** Rows land straight on `main`, so `dagger call charts` (ms-charts) failed on every push from LH-063 to XC-092: its render args lacked the `auth.oidc.connectors` LH-063's guard began to require. A change that adds a render guard runs `dagger call charts` locally before it lands (XC-095, 2026-10-17). Checked by `scripts/every_ci_lane_has_a_make_target.py` (`make lint`): every `dagger call` in `ci.yml` is a make target (`make charts`, `make ci-lint`, …).
 - **A pinned pre-release store can refuse a valid request.** RustFS 1.0.0-alpha.60, the governed Dagger lanes' store,
   answered pyarrow 25's multipart `UploadPart` with `XAmzContentSHA256Mismatch`, so the catalog's boot write of a
   protection record failed, and `governance-chain` was red on every

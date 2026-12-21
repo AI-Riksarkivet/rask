@@ -166,7 +166,9 @@ upgrade() {
 
   now="$(held "$CATALOG_COMPONENT" "$old_rs")"
   same_hold "the previous release's catalog pods" "$held_before" "$now" || return 1
-  if [ -n "$(kubectl get rs -l "$MAINTENANCE_COMPONENT" -o jsonpath='{range .items[*]}{.spec.template.spec.containers[*].image}{"\n"}{end}' | grep -x "$NEW_IMAGE")" ]; then
+  local rs_images
+  rs_images="$(kubectl get rs -l "$MAINTENANCE_COMPONENT" -o jsonpath='{range .items[*]}{.spec.template.spec.containers[*].image}{"\n"}{end}')"
+  if grep -qx -- "$NEW_IMAGE" <<<"$rs_images"; then
     echo "!! the paused maintenance worker made a new ReplicaSet" >&2; kubectl get rs -l "$MAINTENANCE_COMPONENT" -o wide >&2; return 1
   fi
   local old_pod new_pod new_held

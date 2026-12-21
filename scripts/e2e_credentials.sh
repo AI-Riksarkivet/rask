@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # The credentials a live run hands its suites ([[XC-202]]), sourced by scripts/e2e_live.sh and scripts/e2e_stack.sh so
 # both write them one way. EVERY CREDENTIAL IS A FILE, NEVER AN EXPORT: each is written to its own file in a directory only
 # this user reads, the suites read it there (`tests/e2e-py/credentials.py`), and the run exports nothing but the directory,

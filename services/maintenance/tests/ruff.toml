@@ -1,0 +1,4 @@
+# The tests' bans, as every test root takes them (tests/ruff.toml), with the `src` of this service's own config
+# (its pyproject.toml), which its tests were sorted against.
+extend = "../../../tests/ruff.toml"
+src = ["..", "../src"]

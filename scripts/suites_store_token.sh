@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # The live suites' own store identity ([[XC-081]]), sourced by both runners (scripts/e2e_live.sh, scripts/e2e_stack.sh).
 #
 # suites_store_token <release>: prints a two-hour TokenRequest for `rask-e2e-suites` (deploy/values-e2e-suites.yaml) at

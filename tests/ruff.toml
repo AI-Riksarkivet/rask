@@ -1,0 +1,14 @@
+# The tests' own code-shape bans (TID251). A config of its own because ruff applies one banned-api table to a file: this
+# one replaces the root's production bans, which guard platform seams a test drives on purpose, and inherits the root's
+# per-file ignores, which exempt the tests from the rest. Each test root's ruff.toml extends this file, so every test is
+# judged by the same two bans. Measured on ruff 0.17.6: a child that sets the banned-api table replaces the parent's,
+# and one that sets no per-file ignores keeps the parent's.
+extend = "../pyproject.toml"
+# The repository root, as the root config resolves it: a relative `src` resolves where it is written, so without it
+# first-party imports would be found from this directory.
+src = ["..", "../src"]
+
+[lint.flake8-tidy-imports.banned-api]
+"types.SimpleNamespace".msg = "A double carries the real signature: build the real object with test values, or a fake whose methods have the real ones (writing-python references/testing.md, Doubles)."
+"pyarrow.proxy_memory_pool".msg = "Measure on tests.measured_pools.measured_pool(), which holds every pool for the process: a pool freed before a buffer it made segfaults the run."
+"pyarrow.lib.proxy_memory_pool".msg = "Measure on tests.measured_pools.measured_pool(), which holds every pool for the process: a pool freed before a buffer it made segfaults the run."

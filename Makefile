@@ -85,6 +85,18 @@ $(OPENBAO_BIN): deploy/fixtures/openbao/chart/values.yaml
 .PHONY: openbao
 openbao: $(OPENBAO_BIN) ## Export the openbao fixture's pinned server binary to .localbin, for the chart suite's store tests
 
+# The shellcheck `make lint` judges every shell script with (scripts/shellcheck.sh): the static binary out of the image
+# `.dagger/checks.go` pins and `dagger call lint` runs, so a developer box and CI judge the scripts with one binary.
+SHELLCHECK_BIN := $(CURDIR)/.localbin/shellcheck
+SHELLCHECK_IMAGE = $(shell sed -n 's/^const shellcheckImage[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' .dagger/checks.go)
+$(SHELLCHECK_BIN): .dagger/checks.go
+	@test -n "$(SHELLCHECK_IMAGE)" || { echo "!! no shellcheckImage pin read from .dagger/checks.go"; exit 1; }
+	@mkdir -p $(dir $@)
+	$(DAGGER) core container from --address=$(SHELLCHECK_IMAGE) file --path=/bin/shellcheck export --path=$@
+	@chmod +x $@ && touch $@
+.PHONY: shellcheck
+shellcheck: $(SHELLCHECK_BIN) ## Export the pinned shellcheck binary to .localbin, for make lint
+
 # The Postgres server the offline suite's databases live on (root `conftest.py::postgres`, `tests/postgres_server.py`):
 # the server of the image the development fixture pins (`deploy/fixtures/postgres/chart/values.yaml`, the one pin), laid
 # out by `.dagger/postgres.go` as one directory that runs from anywhere as an ordinary user, with the shared libraries
@@ -103,13 +115,17 @@ postgres: $(POSTGRES_STAMP) ## Export the development fixture's pinned Postgres 
 test: $(OPENFGA_BIN) $(POSTGRES_STAMP) $(OPENBAO_BIN)
 	uv run pytest -m "not e2e" $(PYTEST_PARALLEL)
 
-lint:
+lint: $(SHELLCHECK_BIN)
 	uv run ruff check .
+	SHELLCHECK=$(SHELLCHECK_BIN) bash scripts/shellcheck.sh
 	uv run python scripts/lakehouse_names_no_client.py
 	uv run python scripts/code_names_no_reference_product.py
 	uv run python scripts/the_repository_names_no_institution.py
 	uv run python scripts/the_lakehouse_runs_no_dapr.py
 	uv run python scripts/one_audit_writer.py
+	uv run python scripts/yaml_files_set_each_key_once.py
+	uv run python scripts/every_ci_lane_has_a_make_target.py
+	uv run python scripts/every_e2e_suite_runs_in_a_lane.py
 	bun --cwd=frontend run lint
 
 # The import-layer contracts in `.importlinter` (the lakehouse's, which name no client module), then each member's
@@ -303,6 +319,38 @@ fga-test: ## The OpenFGA model's validity + its own suite + the three-copy drift
 	diff -u $(LOCALBIN)/model.b.json $(LOCALBIN)/model.a.json || { echo "model.json drifted from model.fga"; exit 1; }
 
 ci: check test
+
+# ---- the CI lanes, each run as CI runs it ------------------------------------
+# Every `dagger call` .github/workflows/ci.yml runs is a recipe here (scripts/every_ci_lane_has_a_make_target.py, in
+# `make lint`), so a lane CI holds a push to can be run before the push. A lane whose name a local gate already holds
+# (`make lint` runs the tools on this host) is `ci-<function>`. BASE names what `ci-comment-gate` judges the change
+# against, as CI judges a push against its previous tip.
+BASE ?= origin/main
+.PHONY: k3s-images-check ci-test ci-lint ci-typecheck ci-openapi ci-alert-rules-drill ci-comment-gate charts chart-tests frontend install-from-empty gitops-from-empty
+ci-test: ## The offline suite as CI runs it (dagger call test)
+	$(DAGGER) call test
+ci-lint: ## The lint gates as CI runs them (dagger call lint)
+	$(DAGGER) call lint
+ci-typecheck: ## ty as CI runs it (dagger call typecheck)
+	$(DAGGER) call typecheck
+ci-openapi: ## The published OpenAPI documents' drift check as CI runs it (dagger call openapi)
+	$(DAGGER) call openapi
+ci-alert-rules-drill: ## Every alert rule replayed against a GreptimeDB of the lane's own (dagger call alert-rules-drill)
+	$(DAGGER) call alert-rules-drill
+ci-comment-gate: ## The comment rule on the lines this tree adds since BASE, as CI judges a push (dagger call comment-gate)
+	@mkdir -p .localbin
+	git diff --unified=0 --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ "$$(git merge-base HEAD $(BASE))" > .localbin/changes.diff
+	$(DAGGER) call comment-gate --changes=.localbin/changes.diff
+charts: ## The chart gate: lint, render checks, chart docs and promtool (dagger call charts)
+	$(DAGGER) call charts
+chart-tests: ## The chart's render tests (dagger call chart-tests)
+	$(DAGGER) call chart-tests
+frontend: ## The console's gates and build (dagger call frontend)
+	$(DAGGER) call frontend
+install-from-empty: ## The fixtures, then the chart, onto an empty k3s until every workload is Ready (dagger call install-from-empty)
+	$(DAGGER) call install-from-empty
+gitops-from-empty: ## The estate reconciled from git onto an empty cluster (dagger call gitops-from-empty)
+	$(DAGGER) call gitops-from-empty
 
 # ---- supply chain (.dagger/scan.go) ----------------------------------------
 # Same contract as every other gate here: `make audit` == `dagger call audit`, one definition, no
@@ -657,6 +705,7 @@ k3s-up: k3s-fixtures k3s-deps k3s-stem-check k3s-values-check ## Install fixture
 	@$(K3S_PINS_CHECK)
 	$(HELM) upgrade --install rask ./chart --wait --wait-for-jobs --timeout 20m --take-ownership $(K3S_VALUES)
 	$(KUBECTL) rollout status deploy/rask-catalog --timeout=300s
+	@$(MAKE) --no-print-directory k3s-images-check
 	@echo "API → http://<node-ip>/api/catalog/v1/… and /api/catalog/management/v1/commit-events   (host-less routes on Traefik's Gateway; over VS Code/ssh -L forward port 80 → http://localhost:<port>/)"
 
 # The operator's two releases (ADR 0235), each its own, from git's values only (--reset-values): its resource definitions
@@ -687,6 +736,12 @@ helm-rollback: ## Roll the release back to REV=<revision> through the helm seam 
 k3s-values: k3s-values-check ## Print the values `make k3s-up` supplies, as `helm get values rask -o json` reads them (a server dry run: writes nothing)
 	@$(K3S_PINS_CHECK)
 	@$(HELM) upgrade --install rask ./chart --dry-run=server -o json $(K3S_VALUES) | jq -S .config
+
+# A converge that exits 0 is not the deploy it was asked for (docs/agents/lessons.md): k3s-up ends by reading back each
+# live pod's first-party images against the pins it applied. With no pins file applied (side-loaded, none in the tree)
+# there is nothing pinned to compare.
+k3s-images-check: ## Read back every live pod of the release: each first-party image is the one deploy/values-live-pins.yaml pins
+	@$(if $(K3S_PINS_ARG),$(KUBECTL) get pods -l app.kubernetes.io/instance=rask -o json | uv run python scripts/k3s_pods_run_the_pinned_images.py $(K3S_PINS),echo "no pins file applied: no image to read back")
 
 k3s-stem-check: ## Refuse an upgrade while any image stem runs more than one tag ([[LH-169]])
 	@# A PREREQUISITE OF k3s-up, not a courtesy target. The chart carries ONE tag per image stem and ten

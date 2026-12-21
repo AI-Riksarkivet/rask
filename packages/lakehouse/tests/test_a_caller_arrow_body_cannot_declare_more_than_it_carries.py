@@ -19,20 +19,11 @@ import pyarrow as pa
 import pytest
 
 from lakehouse.arrow_ipc import ArrowBodyError, ArrowBodyTooLargeError, ArrowFraming, decode_arrow_body
+from tests.measured_pools import measured_pool
 
 
 #: A cap far above every body below unless a test says otherwise.
 _LIMIT = 64 * 1024 * 1024
-#: Every pool a test measures on, held for the process: a buffer allocated from one can outlive the
-#: test (an app or Lance cache keeps it), and freed after its pool it dereferences freed memory, which
-#: measured as a segfault of the test process.
-_POOLS: list[pa.MemoryPool] = []
-
-
-def _a_pool_of_its_own() -> pa.MemoryPool:
-    pool = pa.proxy_memory_pool(pa.default_memory_pool())
-    _POOLS.append(pool)
-    return pool
 
 
 def _stream(table: pa.Table, compression: str | None = None) -> bytes:
@@ -170,13 +161,8 @@ def test_a_body_refused_for_its_size_is_refused_before_anything_inflates(framing
     """The bound is a MEMORY bound only if it runs before the read: refused after inflating, the refusal
     would cost what the body inflates to. Measured on a pool of its own, so no earlier allocation hides it."""
     body = _FRAMED[framing](pa.table({"s": ["x" * (16 * 1024 * 1024)] * 3}), "lz4")
-    pool, previous = _a_pool_of_its_own(), pa.default_memory_pool()
-    pa.set_memory_pool(pool)
-    try:
-        with pytest.raises(ArrowBodyTooLargeError):
-            decode_arrow_body(body, max_bytes=1024 * 1024, framing=framing)
-    finally:
-        pa.set_memory_pool(previous)
+    with measured_pool() as pool, pytest.raises(ArrowBodyTooLargeError):
+        decode_arrow_body(body, max_bytes=1024 * 1024, framing=framing)
 
     assert pool.max_memory() < 1024 * 1024, f"the refusal allocated {pool.max_memory():,} bytes of a 48 MiB inflation first"
 

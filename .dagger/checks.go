@@ -8,8 +8,9 @@ import (
 
 // Lint runs ruff check + format --check over the WHOLE tree — the same estate `make lint` walks — and the gates that the
 // lakehouse's files name no client (scripts/lakehouse_names_no_client.py, [[XC-191]]) and that no code names a reference
-// product (scripts/code_names_no_reference_product.py), and that only lakehouse.governed.audit writes the compliance trail
-// (scripts/one_audit_writer.py).
+// product (scripts/code_names_no_reference_product.py), that only lakehouse.governed.audit writes the compliance trail
+// (scripts/one_audit_writer.py), the three repository gates named where they run, and shellcheck with pipefail over
+// every shell script (scripts/shellcheck.sh). `make lint` runs each of them.
 //
 // It named `services tests` until 2026-08-22, which left 39,244 tracked lines outside the merge-path
 // gate: packages/ (24,580 — all seven first-party libraries, including the authorization kernel),
@@ -42,8 +43,21 @@ func (m *Rask) Lint(
 		// The compliance trail has one writer: no code but lakehouse.governed.audit names the `lance.audit` logger (the
 		// import and attribute half is ruff's TID251 ban).
 		WithExec([]string{"uv", "run", "--no-sync", "python", "scripts/one_audit_writer.py"}).
+		// The YAML the estate is installed from sets each key once, every Dagger function ci.yml calls has a make target
+		// that calls it, and every e2e suite runs in a lane or says why none runs it.
+		WithExec([]string{"uv", "run", "--no-sync", "python", "scripts/yaml_files_set_each_key_once.py"}).
+		WithExec([]string{"uv", "run", "--no-sync", "python", "scripts/every_ci_lane_has_a_make_target.py"}).
+		WithExec([]string{"uv", "run", "--no-sync", "python", "scripts/every_e2e_suite_runs_in_a_lane.py"}).
+		// Every shell script judged by the shellcheck `make lint` exports from the same pin, and every one run as a program
+		// setting pipefail (scripts/shellcheck.sh).
+		WithFile("/usr/local/bin/shellcheck", dag.Container().From(shellcheckImage).File("/bin/shellcheck")).
+		WithExec([]string{"bash", "scripts/shellcheck.sh"}).
 		Stdout(ctx)
 }
+
+// shellcheckImage is the shellcheck both lint gates run: `make lint` exports its binary to .localbin (`make shellcheck`,
+// which reads this line), and Lint copies the same binary into its container. The image is a static binary on scratch.
+const shellcheckImage = "koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d"
 
 // CommentGate judges the comment rule (docs/adr/0044-comments-carry-rationale-and-provenance-never-a-changelog.md) on
 // exactly the lines a change adds. The rule is forward-only, so a whole-tree run would be red on prose nobody may

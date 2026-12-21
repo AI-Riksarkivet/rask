@@ -66,8 +66,9 @@ consequences it does not spell out.
   the lane cannot serve fails the lane. A module that needs what the lane does not stand up gets a
   per-suite marker registered in the root `pyproject.toml` with a `make e2e-<suite>` target (listed in
   `E2E_SUITES`), the lane's exclusion with its reason, and either the lane that runs it (`ci.yml`, a
-  `.dagger/*.go` lane) or the reason it runs only against a deployed estate. A `make e2e-<suite>` target
-  alone is not CI. `tests/unit/test_e2e_collection_gate.py` checks only that
+  `.dagger/*.go` lane) or, in its marker's description, `runs in no CI lane:` and why
+  (`scripts/every_e2e_suite_runs_in_a_lane.py`, in `make lint`, collects each lane as it runs and refuses a marker no
+  lane selects without one). A `make e2e-<suite>` target alone is not CI. `tests/unit/test_e2e_collection_gate.py` checks only that
   `tests/e2e-py` collects without an error and what a live drive selects from it.
   A change that deletes a suite deletes its marker, its target, its `E2E_SUITES` entry and every
   script line that names it: pytest exits 4 on a path that does not exist and 5 on a marker no test
@@ -112,7 +113,10 @@ consequences it does not spell out.
 - **Async is strict.** No `asyncio_mode` is set, so pytest-asyncio runs in strict mode. The `anyio`
   plugin is loaded too; most async tests use `@pytest.mark.asyncio`, so write new ones that way.
 - **Code-shape rules live in ruff and import-linter.** A banned name is a `TID251` entry in the root
-  `[tool.ruff.lint.flake8-tidy-imports.banned-api]`. A sanctioned use takes a line-level
+  `[tool.ruff.lint.flake8-tidy-imports.banned-api]`, and a ban for test code in `tests/ruff.toml`, which every test
+  root's `ruff.toml` extends and which replaces the production bans there (`types.SimpleNamespace`, and
+  `pyarrow.proxy_memory_pool` outside `tests/measured_pools.py`); the root table carries those two as well, for the root
+  `conftest.py`, which no test root's config judges. A sanctioned use takes a line-level
   `# noqa: TID251`, and only a module that IS the seam takes a per-file ignore. A layer rule is a
   contract in `.importlinter` (the lakehouse's, in which no client is a root package: each is forbidden as an external
   name) or, for a member, in its own

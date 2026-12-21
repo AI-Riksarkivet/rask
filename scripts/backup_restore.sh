@@ -159,6 +159,7 @@ destroy() {
   # restore must find is a store that holds no object.
   buckets="$(scripts/estate_backup.sh buckets)"
   for bucket in $buckets; do
+    # shellcheck disable=SC2016 # a JMESPath literal, read by aws and not by the shell
     held="$(scripts/estate_backup.sh store list-objects-v2 --bucket "$bucket" --query 'length(Contents || `[]`)' --output text)"
     objects=$((objects + held))
   done

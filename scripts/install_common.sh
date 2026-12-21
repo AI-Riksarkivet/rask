@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # The pieces scripts/install_from_empty.sh and scripts/gitops_from_empty.sh share, sourced by both so an install by
 # Helm and an install by Argo CD stand on the same fixtures and report a failure the same way. Run from the repo
 # root, against the cluster KUBECONFIG names.
@@ -31,6 +32,7 @@ start_job_recorder() {
         } > "$dir/$p.tmp" 2>&1 && mv "$dir/$p.tmp" "$dir/$p"
       done
     done ) &
+  # shellcheck disable=SC2034 # read by the sourcing script, whose exit trap stops the recorder
   RECORDER=$!
 }
 

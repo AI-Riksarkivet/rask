@@ -55,6 +55,7 @@ done
 OUT="${1:-deploy/values-live-pins.yaml}"
 
 # THE ONE WRITER OF THE FILE'S SHAPE: `image.tags` and `image.digests`, one quoted entry per stem.
+# shellcheck disable=SC2016 # a Python program, read by python and not by the shell
 emit_pins='
 import json, sys
 
@@ -111,6 +112,7 @@ trap 'rm -f "$OUT.tmp"' EXIT
 # THE RASK RELEASE'S WORKLOADS ONLY: a fixture's workload that shares this namespace (the NATS bus, [[XC-129]]) belongs
 # to its own release, and so does its image tag.
 KINDS="deploy,statefulset"
+# shellcheck disable=SC2016 # a Python program, read by python and not by the shell
 "$KUBECTL" "${NS[@]}" get "$KINDS" -o json | $PY_BIN -c '
 import json, sys
 

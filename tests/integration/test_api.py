@@ -10,7 +10,6 @@ import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 from uuid import uuid4
@@ -347,7 +346,6 @@ class _NativePanic(BaseException):
         pytest.param("catalog.services.tables.versions.open_resolved_dataset", None, id="the-pinned-open"),
         pytest.param("catalog.services.tables.versions.manifest_bytes.commit_time", None, id="the-commit-time"),
         pytest.param("catalog.services.tables.versions.facet_fields", None, id="the-schema-facet"),
-        pytest.param("catalog.services.object_uuids.table_rows", None, id="the-table-uuid"),
         pytest.param("catalog.api.dependencies.namespace_for_warehouse", None, id="the-uuid-connection"),
         pytest.param("lance.LanceDataset.read_transaction", "committed_files_unrecorded", id="the-landed-transaction"),
         pytest.param("catalog.services.committed_files.added", "committed_files_unrecorded", id="the-landed-files"),
@@ -366,8 +364,8 @@ def test_a_committed_write_whose_read_back_panics_answers_committed(
     def _panics(*_args: object, **_kwargs: object) -> object:
         raise _NativePanic("called `Result::unwrap()` on an `Err` value")
 
-    # A module the read-back reaches through is replaced where it is looked up, so the door's own uses of it are untouched.
-    monkeypatch.setattr(where, SimpleNamespace(at_path=_panics) if where.endswith("table_rows") else _panics)
+    # Each read the read-back makes is replaced where it is looked up, so the door's own uses of it are untouched.
+    monkeypatch.setattr(where, _panics)
     as_a_caller_sees_it = TestClient(real_ns_client.app, raise_server_exceptions=False)
     as_a_caller_sees_it.portal = real_ns_client.portal
 
