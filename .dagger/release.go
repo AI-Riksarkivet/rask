@@ -84,9 +84,10 @@ const (
 	cosignImage = "ghcr.io/sigstore/cosign/cosign:v3.1.4@sha256:0f06154836d2de34f887a5c273506d52ca43edaa1d9e53e6510fa78a48f69c2d"
 	// releaseIssuer is the OIDC issuer of the identity a release signs as: GitHub Actions'.
 	releaseIssuer = "https://token.actions.githubusercontent.com"
-	// releaseScanSeverity is the scan gate a release image passes: no HIGH or CRITICAL finding a fixed release exists for,
-	// the gate the nightly image scan holds both images to.
-	releaseScanSeverity = "HIGH,CRITICAL"
+	// releaseScanSeverity is the scan gate a release image passes, the nightly image scan's: no finding a fixed release
+	// exists for that is HIGH, CRITICAL or UNKNOWN. Trivy rates a Debian LTS advisory (DLA) UNKNOWN, so without it an image
+	// passes with four fixable ones (measured 2026-12-21 on the operator's Debian 12 base).
+	releaseScanSeverity = "UNKNOWN,HIGH,CRITICAL"
 	// secretOwner owns each secret a release mounts for cosign and crane: both images run as distroless's nonroot user
 	// (65532, read off the pinned digests 2026-11-12), to whom a secret mounted as root's, Dagger's default, is unreadable.
 	secretOwner = "65532:65532"

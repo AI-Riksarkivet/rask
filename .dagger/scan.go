@@ -321,9 +321,9 @@ func (m *Rask) ScanImage(
 	src *dagger.Directory,
 	// Dockerfile stem under .docker/.
 	name string,
-	// Severities that FAIL the gate.
+	// Severities that FAIL the gate: UNKNOWN is how trivy rates a Debian LTS advisory (releaseScanSeverity).
 	// +optional
-	// +default="HIGH,CRITICAL"
+	// +default="UNKNOWN,HIGH,CRITICAL"
 	severity string,
 	// Skip CVEs with no fix available upstream.
 	// +optional
