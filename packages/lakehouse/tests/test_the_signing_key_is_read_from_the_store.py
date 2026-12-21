@@ -15,6 +15,7 @@ suites build the holder with the real two (`services/maintenance/tests/test_the_
 
 import asyncio
 import time
+from typing import cast
 
 import httpx
 import pytest
@@ -26,7 +27,7 @@ from lakehouse.governed.secrets import SecretStore
 from lakehouse.governed.signing_key import SigningKeyHolder, SigningKeyUnavailableError, attach_signing, make_signing_holder, signing_ready_check
 from lakehouse.process.lifecycle import mark_started
 from lakehouse.process.probes import make_probes_router
-from lakehouse.process.supervision import Supervisor
+from lakehouse.process.supervision import EndProcess, Supervisor
 from tests.secret_store_double import SecretStoreDouble
 
 
@@ -94,6 +95,13 @@ def _held_kid(holder: SigningKeyHolder[_Key]) -> str | None:
         return holder.key().kid
     except SigningKeyUnavailableError:
         return None
+
+
+async def _reaches(holder: SigningKeyHolder[_Key], kid: str | None, state: str) -> None:
+    deadline = time.monotonic() + 5.0
+    while _held_kid(holder) != kid:
+        assert time.monotonic() < deadline, f"the signer never reached {state}: it holds {_held_kid(holder)!r}, wanted {kid!r}"
+        await asyncio.sleep(0.01)
 
 
 @pytest.mark.parametrize(
@@ -167,27 +175,53 @@ async def test_a_signer_heals_in_place_follows_a_re_minted_store_and_drops_an_un
     store.serve(httpx.Response(500), _found("keys", "PUB-a"))
     holder = _holder(store.session, refresh_seconds=0.05, retry_seconds=0.01)
 
-    async def reaches(kid: str | None, state: str) -> None:
-        deadline = time.monotonic() + 5.0
-        while _held_kid(holder) != kid:
-            assert time.monotonic() < deadline, f"the signer never reached {state}: it holds {_held_kid(holder)!r}, wanted {kid!r}"
-            await asyncio.sleep(0.01)
-
     async with Supervisor() as loops:
         await holder.start(loops)
         try:
             assert _held_kid(holder) is None, "the signer held a key the store would not give it"
 
             store.serve(_found("seed", "SEED-a"), _found("keys", "PUB-a"))
-            await reaches("a", "the key the store later answered")
+            await _reaches(holder, "a", "the key the store later answered")
 
             store.serve(_found("seed", "SEED-b"), _found("keys", "PUB-b"))
-            await reaches("b", "the key a re-minted store published")
+            await _reaches(holder, "b", "the key a re-minted store published")
 
             store.serve(_found("seed", "SEED-b"), _found("keys", "PUB-c"))
-            await reaches(None, "no key once its identity stopped listing it")
+            await _reaches(holder, None, "no key once its identity stopped listing it")
         finally:
             await holder.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_signer_whose_refresh_pass_faults_resolves_its_key_on_the_next_pass(store: _Store, caplog: pytest.LogCaptureFixture) -> None:
+    """A pass that raises what no store answer accounts for is logged and the loop goes on, because the next pass is the
+    only way a signer heals: a loop that ended on one fault would leave the signer unready until a restart. The fault is
+    raised by the transport under the real session, so it passes the session's and the holder's own handling of the
+    store's answers and reaches the loop; the supervisor records an ended loop instead of ending the test's process."""
+    store.serve(httpx.Response(500), _found("keys", "PUB-a"))
+    holder = _holder(store.session, refresh_seconds=0.05, retry_seconds=0.01)
+    ended: list[str] = []
+    seed_reads = 0
+
+    def seed_answer(_request: httpx.Request) -> httpx.Response:
+        nonlocal seed_reads
+        seed_reads += 1
+        if seed_reads == 1:
+            raise RuntimeError("a fault no answer of the store accounts for")
+        return _found("seed", "SEED-a")
+
+    async with Supervisor(end=cast(EndProcess, lambda event, **_: ended.append(event))) as loops:
+        await holder.start(loops)
+        try:
+            assert _held_kid(holder) is None, "the signer held a key the store would not give it"
+            store.seed.mock(side_effect=seed_answer)
+
+            await _reaches(holder, "a", "the key the pass after a failed one read")
+        finally:
+            await holder.stop()
+
+    failed = [record for record in caplog.records if record.getMessage() == "signing_key_pass_failed"]
+    assert (len(failed), ended) == (1, [])
 
 
 @pytest.mark.parametrize(
