@@ -89,8 +89,8 @@ So: a long-lived lakehouse with provenance, and a version-expiry lifecycle that 
 
 ## Backup strategy
 - **Lakehouse (S3)** — the highest-value asset. In prod: an external object store with versioning +
-  cross-region replication + lifecycle rules. In-cluster: `backups.volumeSnapshot` (off by default) snapshots the RustFS
-  fixture's data PVC (`VolumeSnapshot` on a CSI StorageClass). Lance datasets are immutable-versioned on disk, so an object-store snapshot is consistent.
+  cross-region replication + lifecycle rules. The chart renders no backup of the
+  store: a volume snapshot, like the store, is the platform's. Lance datasets are immutable-versioned on disk, so an object-store snapshot is consistent.
 - **The Postgres** (the catalog's database and OpenFGA's) — the platform's: its dumps, WAL archiving and PITR. rask
   ships no database backup, and the development `postgres` fixture has none. Every record the catalog keeps is a row there
   (ADR 0230), so the databases and the object store are restored together. What rask gives is the restore point both
@@ -103,9 +103,7 @@ So: a long-lived lakehouse with provenance, and a version-expiry lifecycle that 
 
 **Known open gaps in the in-cluster path** (accept the loss window or externalize — see
 [docs/adr/0033-p4-p7-backups-structural-spofs-the-prod-answer-is.md "P4/P7"](adr/0033-p4-p7-backups-structural-spofs-the-prod-answer-is.md) and [RUNBOOK-restore.md](runbooks/RUNBOOK-restore.md)):
-- **RPO/RTO are undocumented**, and nothing verifies the lakehouse `VolumeSnapshot` actually succeeds (the
-  empty `snapshotClassName` is a per-cluster value) — confirm both on your cluster before trusting the
-  snapshot leg.
+- **RPO/RTO are undocumented.**
 
 ## Prod profile
 `deploy/values-prod.yaml` is a starting overlay — it flips the safe-by-default-off prod switches (the

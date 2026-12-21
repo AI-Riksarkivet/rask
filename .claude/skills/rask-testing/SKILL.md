@@ -84,11 +84,11 @@ consequences it does not spell out.
   estate to the same readings. The acceptance is the marker, not a file list: `make e2e-phase1` and the e2e-stack
   lane run `-m phase1`, so a module joins both by carrying it; the scenario's own module
   (`test_a_bring_your_own_pipeline_runs_end_to_end.py`) carries it beside `byo_pipeline`.
-- **The soak reads a kept drive a day later.** A run passed `--keep-drive PATH` keeps the scenario's tenant when every
+- **The soak reads a kept drive five minutes later.** A run passed `--keep-drive PATH` keeps the scenario's tenant when every
   test it ran passed, and records the drive at PATH (`tests/e2e-py/kept_drive.py`); a run passed `--soak PATH`
   resumes it, runs `test_the_estate_stays_correct_while_it_runs.py` (marker `soak`, deselected without `--soak`)
-  once `LANCE_E2E_SOAK_SECONDS` (a day) have passed, and removes the tenant when it passes. The e2e-stack lane soaks
-  at once (`LANCE_E2E_SOAK_SECONDS=0`) so keeping and resuming run on every push; the deployed estate soaks the day
+  once `LANCE_E2E_SOAK_SECONDS` (300 by default) have passed, and removes the tenant when it passes. The e2e-stack lane soaks
+  at once (`LANCE_E2E_SOAK_SECONDS=0`) so keeping and resuming run on every push; the deployed estate soaks its five minutes
   through `bash scripts/e2e_live.sh -m soak --require-live --soak PATH` or `make e2e-soak`.
 - **A chaos drill runs only when the run asks for it.** A test marked `chaos` takes a dependency of the release
   down, so `tests/e2e-py/conftest.py` deselects it unless the run passes `--chaos`: a plain live drive, `-m phase1`

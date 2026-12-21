@@ -44,8 +44,9 @@ INTENTS: Final = frozenset(
 STALE_AFTER: Final = timedelta(hours=6)
 #: How long past its soak window a kept drive's tenant waits for its soak before a sweep ends it.
 SOAK_GRACE: Final = timedelta(days=3)
-#: How long the estate runs from the moment a drive was kept before the soak reads it: a day unless the run says otherwise.
-SOAK_SECONDS: Final = float(os.environ.get("LANCE_E2E_SOAK_SECONDS", str(24 * 60 * 60)))
+#: How long the estate runs from the moment a drive was kept before the soak reads it: five minutes unless the run says
+#: otherwise (owner, 2026-12-21: a soak waits minutes, never a day).
+SOAK_SECONDS: Final = float(os.environ.get("LANCE_E2E_SOAK_SECONDS", str(5 * 60)))
 
 _STAMP: Final = "%Y%m%d%H%M"
 _NAME: Final = re.compile(r"(?P<intent>[a-z0-9]+(?:-[a-z0-9]+)*)-(?P<stamp>\d{12})-[0-9a-f]{8}")

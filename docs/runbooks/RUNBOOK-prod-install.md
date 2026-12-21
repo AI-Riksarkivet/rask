@@ -26,7 +26,6 @@ result.
 | Gateway API Gateway | A conformant implementation serving Core matches and `URLRewrite`; a Gateway rask's routes attach to (`route.parentRefs`), allowing 64 MB request bodies (Gateway policy, ADR 0165) | `kubectl get gateway -A` lists the Gateway you will name | `route.yaml`: `route.parentRefs must name the Gateway …` |
 | A NetworkPolicy-enforcing CNI | `deploy/values-prod.yaml` sets `networkPolicy.enabled: true` (default-deny); a CNI that ignores NetworkPolicy leaves the estate open with no error | The negative probe in step 7 | Nothing refuses: the policies render and are silently not enforced |
 | The cluster's ServiceAccount issuer | Its `iss` is what `auth.serviceAccountIssuer` names (default `https://kubernetes.default.svc.cluster.local`); OpenFGA, the S3 STS, the bus signer and the OTLP gateway verify pod tokens against it | `kubectl get --raw /.well-known/openid-configuration` and compare `issuer` | Every FGA, store, bus and telemetry login is refused at runtime |
-| A CSI VolumeSnapshotClass | Only with `backups.volumeSnapshot.enabled`, which snapshots the development store's claim; with the platform's S3 there is nothing to snapshot (`chart/templates/backup-snapshot.yaml`), so set it `false` (step 4) | `kubectl get volumesnapshotclass` | The CronJob runs and finds no claim |
 
 ## 1 · Platform services
 
@@ -135,7 +134,6 @@ two replicas and PDBs, the catalog's memory tier and write cap, and `observabili
 | `forwardedAllowIps` | The Gateway data plane's pod CIDR (`*` is refused) |
 | `auth.serviceAccountIssuer` | The cluster's issuer from step 0, when not the default |
 | `console.oidc.clientId` | The console's public client at the IdP |
-| `backups.volumeSnapshot.enabled` | `false` with the platform's S3: values-prod sets `true`, and the CronJob it renders snapshots the development store's claim, which a production estate has none of (`chart/templates/backup-snapshot.yaml`) |
 | `externalSecrets.role` | ESO's role name, if the store's operator names it other than `lance-infra` |
 
 ## 5 · Render and gate offline

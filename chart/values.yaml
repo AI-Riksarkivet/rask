@@ -233,7 +233,7 @@ security:
   tmpSizeLimit: 2Gi
   # POD IDENTITY is not a value. Every first-party workload runs as its own ServiceAccount
   # (templates/security-sa.yaml), tokenless on the SA object. A first-party pod holds a Kubernetes API
-  # token only when its SA carries a grant it uses: the RBAC-bound Collector and snapshot pods.
+  # token only when its SA carries a grant it uses.
   # `default` is the identity every unnamed pod in the namespace shares, and a subchart or platform chart
   # may bind `secrets: get` to it. Pinned by
   # tests/chart/test_a_first_party_pod_cannot_read_a_secret_through_the_kube_api.py.
@@ -268,8 +268,8 @@ networkPolicy:
   # Postgres take rules of their own, scoped to the pods that dial them (`lance.platformEgress`).
   # -- List of extra egress rules, verbatim NetworkPolicy entries, for every pod but the console, to an endpoint no egress value of its own names. Each rule names its `to` peers; the render refuses one that admits every destination.
   extraEgress: []
-  # The pods that call the Kubernetes API (the token verifiers, the dev store's login reviews,
-  # the snapshot CronJob) reach it through these rules and no other pod does. The API server is
+  # The pods that call the Kubernetes API (the token verifiers, the dev store's login reviews)
+  # reach it through these rules and no other pod does. The API server is
   # Service-less from a policy's view: the CNI judges the endpoint after the `kubernetes` Service's translation, so
   # state the endpoints `kubectl get endpointslice -n default -l kubernetes.io/service-name=kubernetes` lists, at
   # their port (6443 on k3s and kubeadm, 443 on most managed clusters), e.g.
@@ -905,21 +905,6 @@ maintenance:
   # -- Announce each reclamation on the catalog control topic (catalog.control.v1), as a row the catalog's relay publishes. Off by default.
   controlEmit: false
 
-# === Backups: a CSI snapshot of the lakehouse PVC, OFF by default. A platform backs up its own Postgres and S3. =====
-backups:
-  # CSI VolumeSnapshot of the lakehouse PVC. Needs a CSI snapshotter + a VolumeSnapshotClass.
-  volumeSnapshot:
-    # -- Schedule a CronJob that creates a CSI VolumeSnapshot of the lakehouse PVC; needs a CSI snapshotter and a VolumeSnapshotClass. Off by default.
-    enabled: false
-    # -- Cron schedule of the volume snapshot (default daily 03:00).
-    schedule: "0 3 * * *" # daily 03:00
-    # -- VolumeSnapshotClass the snapshot names; empty uses the cluster default.
-    snapshotClassName: "" # the cluster's VolumeSnapshotClass; "" = the cluster default
-    # creates the VolumeSnapshot CR via `sh -c`, so this image needs a shell AND kubectl.
-    # (was bitnami/kubectl:1.31 — Bitnami retired the public catalog; that tag now 404s.)
-    # -- Image the snapshot job runs; it needs both a shell and kubectl.
-    kubectlImage: alpine/k8s:1.31.3
-
 # === HA: PodDisruptionBudget + (optional) HPA for the stateless request-serving services. Off by default
 # (single-node dev); the prod overlay turns the PDB on. Stateful stores (Postgres, the object store) get HA from
 # their operators or the platform, NOT from here. ------------------------------------------------
@@ -994,7 +979,7 @@ objectStore:
   # -- Access key id of the store's root account (`rustfsadmin` is RustFS's built-in default id); its secret is `object-store-secret-key` in `<release>-object-store-root`, which only the store and the provisioning hook mount. No workload presents it.
   accessKey: rustfsadmin
   # EVERY LAKEHOUSE WORKLOAD'S STORE IDENTITY IS ITS SERVICEACCOUNT, and none holds a store key ([[XC-083]], [[XC-084]],
-  # ADR 0170): the catalog, maintenance and each backup CronJob. Each pod projects a token for
+  # ADR 0170): the catalog and maintenance. Each pod projects a token for
   # `identity.audience`; the store trusts the cluster's ServiceAccount issuer for that audience and grants a token the
   # canned policy its `sub` names (`system:serviceaccount:<ns>:<release>-sa-<component>`), and STS
   # `AssumeRoleWithWebIdentity` exchanges it for the workload's sessions, and the catalog's for every vend too. Any other
@@ -1005,7 +990,7 @@ objectStore:
   identity:
     # -- The audience every lakehouse workload's store token is projected for, which the object store trusts as its identity provider's client (the rustfs fixture's `identityProvider.clientId`; `sts.amazonaws.com` for AWS). Required.
     audience: rask-object-store
-    # -- How long a workload's session lasts (`*_S3_SESSION_SECONDS`, 900 to 43200 s): a service renews its own at half its life, and a backup run asks for one.
+    # -- How long a workload's session lasts (`*_S3_SESSION_SECONDS`, 900 to 43200 s): a service renews its own at half its life.
     sessionSeconds: 3600
     # The role each workload's token is exchanged for (`*_S3_ASSUME_ROLE_ARN`), keyed by its ServiceAccount's component.
     # AWS assumes it; a store that grants the policy the token's subject names (RustFS) ignores it, and boto3 requires one.

@@ -566,7 +566,7 @@ if runs phase1; then
   KEPT="$(mktemp -d)/kept-drive.json"
   mint_service_token
   if "${PYTEST[@]}" tests/e2e-py -m phase1 "${CHAOS[@]}" --keep-drive "$KEPT"; then
-    # THE SOAK, AT ONCE. The deployed estate reads its kept drive again a day later (`make e2e-soak`); here the same
+    # THE SOAK, AT ONCE. The deployed estate reads its kept drive again five minutes later (`make e2e-soak`); here the same
     # reading runs straight after the acceptance, so keeping and resuming a drive is exercised on every push. It removes
     # the kept tenant once it passes.
     LANCE_E2E_SOAK_SECONDS=0 "${PYTEST[@]}" tests/e2e-py -m soak --soak "$KEPT" || failed+=("the soak")

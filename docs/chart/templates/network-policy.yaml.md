@@ -45,8 +45,8 @@ THE STORE ADMITS EXACTLY THE PODS THAT DIAL IT, by component label: every pod ho
 cannot drift; the provisioning hook (`object-store-provisioning`), which creates every platform bucket and every canned
 policy and so must reach the store before anything else can; and the store fixture's own `bucket-events` Job, which
 configures each bucket's change events with the root. A pod absent from the list is dropped in silence under
-default-deny (a backup CronJob stays green while nothing is copied), and a pod present that never dials the store is a
-path for nothing but an intruder: the volume-snapshot CronJob calls only the API server, so it is not here.
+default-deny, and a pod present that never dials the store is a
+path for nothing but an intruder.
 `test_a_development_store_admits_exactly_the_pods_that_dial_it.py` compares the two sets on the render. The rule
 cannot narrow the admin API, which RustFS serves on the S3 port: that plane is held by IAM, since no rask identity
 carries `admin:*` and only the hook and the fixture's Job hold the root (ADR 0168).
@@ -56,8 +56,8 @@ carries `admin:*` and only the hook and the fixture's Job hold the root (ADR 016
 One policy per platform row, selecting the row's components and admitting them to the peers its value states. The
 rows' callers, each under the condition its template renders: the API server's are the token verifier (the catalog
 under `auth.enabled`, reading the service-account issuer's discovery and key set), the issuer mirror, the dev
-store's pod (the openbao fixture's; its Kubernetes auth backend reviews ESO's logins), the volume-snapshot CronJob
-(`kubectl`); OpenFGA's are the tuple writers
+store's pod (the openbao fixture's; its Kubernetes auth backend reviews ESO's logins);
+OpenFGA's are the tuple writers
 (`lance.fgaWriters`) and the model hook, the list its in-namespace ingress admits; the secret
 store's are the pods that log in to it (`lance.secretReaderComponents`, as the dev store's ingress lock); the
 telemetry gateway's are the exporting services (`lance.otlpExporters`); the S3's are the pods holding a store session (`lance.objectStoreClients`), whose

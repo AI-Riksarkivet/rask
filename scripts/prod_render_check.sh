@@ -204,8 +204,8 @@ grep -q "kind: Password" "$OUT" && fail "prod must not generate credentials (the
 
 # 12. Every Job/CronJob POD TEMPLATE carries a component label (the P4 landmine, docs/adr/0124-chart-unification-one-control-plane-each-one-object-store.md, audit 2026-07-24: the
 # an unlabeled bucket-provisioning hook matches no object-store ingress client, and every prod install wedges before
-# a bucket exists). Pod-template label indents only — 8 spaces (Job) / 12 (CronJob) — so the heredoc'd
-# VolumeSnapshot labels inside a command string can't satisfy the check.
+# a bucket exists). Pod-template label indents only — 8 spaces (Job) / 12 (CronJob) — so a label
+# written inside a command string can't satisfy the check.
 # post-delete hooks are exempt: the landmine class is INSTALL-time wedging (an unlabeled hook pod
 # that no netpol ingress rule admits), and a post-delete hook cannot wedge an install. Today's only
 # such job is the vendored nfd 0.17.3 prune (node-API-only, needs no ingress admission), whose

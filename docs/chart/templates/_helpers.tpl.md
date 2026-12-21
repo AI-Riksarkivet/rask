@@ -824,8 +824,8 @@ one list, so the accounts the chart renders and the accounts an external store r
 ## `{{- define "lance.objectStoreIdentities" -}}`
 
 THE WORKLOADS THAT REACH THE STORE, each by its own ServiceAccount token ([[XC-083]], [[XC-084]], ADR 0170): the
-catalog always, maintenance with `maintenance.enabled`, and each backup CronJob while it is on. Read off
-`lance.saComponents`, so whether a backup runs is decided in one place, and limited to the components with a store
+catalog always, and maintenance with `maintenance.enabled`. Read off
+`lance.saComponents`, limited to the components with a store
 policy. One list names both what `object-store-identities.yaml` renders a policy for and what the provisioning hook
 creates at the store, so a workload cannot reach the store under a policy git does not declare. No workload on it holds
 a key pair.

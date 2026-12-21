@@ -12,7 +12,7 @@ any record that is not as it was backed up.
 **What is proved, and what is not.** The lane proves the logical form: `pg_dump` of each database and a copy of every
 bucket, both taken at one point inside the read-only window, restored into a freshly provisioned server and an empty
 store. It does not prove a point-in-time restore of the Postgres server (§ Restore from a point-in-time restore of the
-server), nor a store snapshot (the chart's `backups.volumeSnapshot`, a bucket's versioning or replication): both are
+server), nor a store snapshot (a volume snapshot, a bucket's versioning or replication, each the platform's): both are
 written here from what they restore, and neither has been drilled.
 
 ## What holds the estate's state

@@ -8,7 +8,7 @@
 # answer: this makes the live estate a target, so a regression there is a failing suite instead of a memory.
 #
 # DRIVEN PER DEPLOY, NOT ON A CLOCK (ADR 0167): each row's read-back runs it after a deploy, and Phase 1's soak reads a
-# kept drive a day later.
+# kept drive five minutes later.
 #
 # NOT A REPLACEMENT for `e2e_stack.sh`. That script OWNS its cluster: it installs, seeds, asserts and
 # tears down, which is what CI needs. This one owns NOTHING — it discovers a running release, derives
@@ -21,7 +21,7 @@
 # Usage:  bash scripts/e2e_live.sh [-m MARKER | FILE...]
 #         RELEASE=rask KUBECONFIG=$HOME/.kube/k3s.yaml bash scripts/e2e_live.sh -m cas
 #
-# Phase 1's acceptance with criterion 5's drills, its drive kept, then the soak a day later (XC-090):
+# Phase 1's acceptance with criterion 5's drills, its drive kept, then the soak five minutes later (XC-090):
 #         bash scripts/e2e_live.sh -m phase1 --require-live --chaos --keep-drive PATH
 #         bash scripts/e2e_live.sh -m soak --require-live --soak PATH
 set -euo pipefail

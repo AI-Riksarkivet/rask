@@ -299,8 +299,8 @@ maintenance, OpenBao and Dex, among others, ran as `default` with a mounted toke
   sync as an install, they are a `Sync` and a `PostSync` hook ([[XC-164]], `lance.reconciledJob`). Helm's `ternary`
   evaluates both arms, so neither may fail on the other's input.
 - **Every workload's store identity is a projected token, named by one value** ([[XC-083]], [[XC-084]], ADR 0170,
-  ADR 0197): `objectStore.identity.audience` (`lance.objectStoreAudience`, `required`) is both the token the catalog,
-  maintenance and each backup CronJob mount through `lance.identityTokens` and the client id the dev store's
+  ADR 0197): `objectStore.identity.audience` (`lance.objectStoreAudience`, `required`) is both the token the catalog
+  and maintenance mount through `lance.identityTokens` and the client id the dev store's
   provider trusts (`deploy/fixtures/rustfs` `identityProvider.clientId`). Each signs with sessions it exchanges that
   token for (`lance.objectStoreSessionEnv`: `<PREFIX>_S3_WEB_IDENTITY_TOKEN_FILE`, `_STS_ENDPOINT`, `_ASSUME_ROLE_ARN`
   from `objectStore.identity.roleArns.<component>`, `_SESSION_SECONDS`), and holds no key pair. The policies render in

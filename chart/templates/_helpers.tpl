@@ -298,7 +298,6 @@ spec:
 {{- if and $v.auth.issuerMirror.enabled (or $v.openfga.enabled $v.objectStore.enabled) }}{{- $api = append $api "issuer-mirror" }}{{- end -}}
 {{- if $v.openbao.enabled }}{{- $api = append $api "openbao" }}{{- end -}}
 {{- if not (include "rask.isRealDeployment" .) }}{{- $api = append $api "bus-signer" }}{{- end -}}
-{{- if $v.backups.volumeSnapshot.enabled }}{{- $api = append $api "object-store-backup" }}{{- end -}}
 {{- if $api -}}
 {{- $rows = append $rows (dict "name" "apiserver" "value" "networkPolicy.apiServerEgress" "rules" $v.networkPolicy.apiServerEgress "reaches" "the Kubernetes API server's endpoints, at the port a policy sees after the kubernetes Service's translation" "components" $api) -}}
 {{- end -}}
@@ -902,7 +901,7 @@ buckets only for keys its prefixes match (the `s3:prefix` condition, measured on
 
 {{- define "lance.serviceAccounts" -}}
 {{- $root := . -}}{{- $fullname := include "lance.fullname" . -}}
-{{- $names := list (printf "%s-snapshot" $fullname) (printf "%s-openfga" .Release.Name) -}}
+{{- $names := list (printf "%s-openfga" .Release.Name) -}}
 {{- range (include "lance.saComponents" . | fromJsonArray) }}{{- $names = append $names (include "lance.saName" (list $root .)) }}{{- end -}}
 {{- if .Values.console.enabled }}{{- $names = append $names (include "lance.saName" (list $root "console")) }}{{- end -}}
 {{- toJson $names -}}

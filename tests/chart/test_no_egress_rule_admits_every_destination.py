@@ -38,7 +38,7 @@ from tests.chart.chart_yaml import FAST_LOADER
 _OVERLAYS: dict[str, tuple[str, ...]] = {
     "default": (
         *chart_render.DEFAULT_ARGS, *chart_render.OBSERVABILITY_ARGS,
-        "--set", "networkPolicy.enabled=true", "--set", "backups.volumeSnapshot.enabled=true",
+        "--set", "networkPolicy.enabled=true",
     ),
     "prod": chart_render.PROD_ARGS,
 }  # fmt: skip

@@ -6,7 +6,7 @@
 reading `values-prod.yaml` alone answers a different question than "is this container bounded".
 
 WHAT THE SAME RENDER DOES SHOW is 9 of 54 containers unbounded, and not one of them is a subchart:
-they are the chart's own bootstrap Jobs, its two backup CronJobs and the two `wait-age` busybox inits.
+they are the chart's own bootstrap Jobs and the two `wait-age` busybox inits.
 That matters more than the tier-sizing the row asked for, because a ResourceQuota on the namespace —
 the ordinary prod control, and the reason anyone audits this — REJECTS a pod whose containers declare
 no requests. The fleet would come up and the release would never converge, because the bootstrap Jobs
@@ -16,8 +16,8 @@ THE JOB TEMPLATES ALREADY DO THIS, each with an
 inline block sized to its own work. This gate is what makes the next one inherit the rule instead of
 relearning it.
 
-BOTH OVERLAYS ARE RENDERED because neither alone sees every Job: the prod overlay renders the two
-backup CronJobs and the default overlay renders the OpenBao seed. A container is covered if either
+BOTH OVERLAYS ARE RENDERED because neither alone sees every Job: the default overlay renders the OpenBao seed, which
+the prod overlay does not. A container is covered if either
 render produces it.
 """
 

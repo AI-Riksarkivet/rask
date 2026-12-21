@@ -101,12 +101,6 @@ resources:
     requests: { cpu: 200m, memory: 512Mi }
     limits: { cpu: "2", memory: 1152Mi } # sized by catalog.maxConcurrentWrites above (cap×256MiB + 640Mi)
 
-# --- Backups (P4): the volume snapshot covers the development store's PVC, and the store here is the platform's S3, whose
-# durability is its operator's, so there is no volume to snapshot. ----
-backups:
-  volumeSnapshot:
-    enabled: false
-
 # --- Secrets: the platform's Vault or OpenBao ([[XC-149]]); the chart renders no secret store. The deployer names
 # it as `openbao.externalAddr` (https; the render refuses http) with `openbao.egress`, the NetworkPolicy rule reaching
 # its addresses for the pods that log in to it, and the render refuses either empty. No credential is a chart

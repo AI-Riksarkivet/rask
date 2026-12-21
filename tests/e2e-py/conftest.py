@@ -46,7 +46,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 
     A drill takes down a dependency of the release it runs against, so a drive of the deployed release runs one only when
     its caller says so (XC-095), and runs it last, so no other test reads an estate a drill has just had down. The soak
-    reads a drive an earlier run kept (`kept_drive`), a day on. Deselected rather than skipped: a skip would fail
+    reads a drive an earlier run kept (`kept_drive`), minutes on. Deselected rather than skipped: a skip would fail
     `--require-live` on a drive that was never meant to run them.
     """
     for item in items:

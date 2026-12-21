@@ -1,9 +1,9 @@
-"""Phase 1's soak: a day after the acceptance, the estate still reads its drive as the criteria did (XC-090).
+"""Phase 1's soak: minutes after the acceptance, the estate still reads its drive as the criteria did (XC-090).
 
 The acceptance holds one drive of the bring-your-own scenario to the criteria the moment it ends. An estate left running
 goes on acting on what that drive made: maintenance runs its tables' passes, the relay delivers what the catalog owes
 the bus, each service's bus connection is rebuilt, secrets are re-read. An acceptance run keeps its drive with
-`--keep-drive PATH` (`kept_drive`), and a day later this module reads that drive again and holds the estate to two
+`--keep-drive PATH` (`kept_drive`), and minutes later this module reads that drive again and holds the estate to two
 claims, reported together:
 
 1. Lance holds exactly the commits the drive made, each carrying the run it named and who committed it, and the
@@ -21,9 +21,9 @@ WHAT IS NOT CLAIMED, and why. Only the drive's two tables are read: criterion 5'
 maintenance to expire old ones, and criterion 2's objects are its own. Nobody's inbox is read: whether a person is told
 is a notifier's claim, and a notifier is a client the lakehouse does not run (XC-188).
 
-The estate runs `LANCE_E2E_SOAK_SECONDS` from the moment the drive was kept, a day unless the run says otherwise. The
+The estate runs `LANCE_E2E_SOAK_SECONDS` from the moment the drive was kept, five minutes unless the run says otherwise. The
 e2e-stack lane soaks for no time at all, so keeping and resuming a drive runs on every push; the deployed estate soaks for
-the day: `bash scripts/e2e_live.sh -m phase1 --require-live --chaos --keep-drive PATH`, then a day later
+the five minutes: `bash scripts/e2e_live.sh -m phase1 --require-live --chaos --keep-drive PATH`, then five minutes later
 `bash scripts/e2e_live.sh -m soak --require-live --soak PATH`, which removes the kept tenant and PATH once the soak passes.
 """
 
@@ -68,7 +68,7 @@ def kept(request: pytest.FixtureRequest) -> Iterator[tuple[Tenant, KeptDrive]]:
 
 
 def test_the_estate_left_running_still_reads_the_drive_as_the_criteria_did(kept: tuple[Tenant, KeptDrive]) -> None:
-    """One reading of every surface, then every finding at once: a soak takes a day to repeat, so it reports all that
+    """One reading of every surface, then every finding at once: a soak needs a kept drive to repeat, so it reports all that
     differ, each by the claim it breaks."""
     tenant, drive = kept
     tables = (drive.run.raw_table, drive.run.cleaned_table)

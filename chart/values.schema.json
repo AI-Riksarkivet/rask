@@ -143,34 +143,6 @@
             "type": "integer",
             "minimum": 1
         },
-        "backups": {
-            "type": "object",
-            "properties": {
-                "volumeSnapshot": {
-                    "type": "object",
-                    "properties": {
-                        "enabled": {
-                            "description": "Schedule a CronJob that creates a CSI VolumeSnapshot of the lakehouse PVC; needs a CSI snapshotter and a VolumeSnapshotClass. Off by default.",
-                            "type": "boolean"
-                        },
-                        "kubectlImage": {
-                            "description": "Image the snapshot job runs; it needs both a shell and kubectl.",
-                            "type": "string"
-                        },
-                        "schedule": {
-                            "description": "Cron schedule of the volume snapshot (default daily 03:00).",
-                            "type": "string"
-                        },
-                        "snapshotClassName": {
-                            "description": "VolumeSnapshotClass the snapshot names; empty uses the cluster default.",
-                            "type": "string"
-                        }
-                    },
-                    "additionalProperties": false
-                }
-            },
-            "additionalProperties": false
-        },
         "catalog": {
             "type": "object",
             "properties": {
@@ -1004,7 +976,7 @@
                             "additionalProperties": false
                         },
                         "sessionSeconds": {
-                            "description": "How long a workload's session lasts (`*_S3_SESSION_SECONDS`, 900 to 43200 s): a service renews its own at half its life, and a backup run asks for one.",
+                            "description": "How long a workload's session lasts (`*_S3_SESSION_SECONDS`, 900 to 43200 s): a service renews its own at half its life.",
                             "type": "integer"
                         }
                     },
