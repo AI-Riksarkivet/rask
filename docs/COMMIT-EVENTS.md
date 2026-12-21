@@ -622,7 +622,7 @@ and a top-level member of a control event (`spec/facets/rask/RaskSignatureRunFac
 | member | what it says |
 | --- | --- |
 | `alg` | `Ed25519` |
-| `canon` | `2`: the signed bytes are RFC 8785's; `1`: a CPython-only profile (below) |
+| `canon` | `2`: the signed bytes are RFC 8785's. A verifier refuses any other number |
 | `identity` | the signer, whose published keys verify it |
 | `kid` | the key: the first 16 hex characters of the SHA-256 of the raw 32-byte public key |
 | `onBehalfOf` | the person a delegator signs for, present only on a delegation |
@@ -652,13 +652,3 @@ The lakehouse checks its own JCS against RFC 8785's vectors and against an event
 (`canonicalize`) and signed (`packages/lakehouse/tests/events/test_a_producer_signature_binds_the_author_it_stamps.py`).
 JCS libraries exist for every common language: `canonicalize` for JavaScript, `github.com/cyberphone/json-canonicalization`
 for Go and for Java, `serde_jcs` for Rust, `rfc8785` for Python.
-
-**Events signed under `canon` 1.** Events signed before the release that moved to canon 2 carry `canon` 1, a profile of
-CPython's `json.dumps` that names its facet schema at version 1.0.0; no other language rebuilds it. They stay
-on the streams until their `max_age` passes (`nats.streamMaxAgeSeconds`, a week by default) and in the catalog's
-events owed until the relay sends them or the estate admin settles a refused one, and the lakehouse's own verifiers
-accept both forms until both of these hold: one `nats.streamMaxAgeSeconds` has passed since the release whose signers
-write canon 2 was deployed, and `rask.events_owed` holds no row signed under canon 1, owed or refused. The release
-after that verifies canon 2 alone. The catalog's commit feed verifies each event before it serves it, in the mode
-`RASK_SIGNATURE_DOORS` names, so where it enforces, an event signed under canon 1 that a client cannot rebuild has
-already been verified by the feed it came from.

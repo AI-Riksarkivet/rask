@@ -599,55 +599,26 @@ def _nkey(prefix: bytes, raw: bytes) -> str:
     return base64.b32encode(body + _crc16_xmodem(body).to_bytes(2, "little")).decode().rstrip("=")
 
 
-def canon_1(value: object) -> bytes:
-    """The LH-064 contract's canonical bytes, written from the contract and not imported from `lakehouse.events.signing`."""
-    import json
-    import math
-
-    def normal(v: object) -> object:
-        if v is None or isinstance(v, str) or type(v) is bool:
-            return v
-        if type(v) is int:
-            if abs(v) > 2**53 - 1:
-                raise ValueError("an int beyond 2^53-1 has no canonical form")
-            return v
-        if type(v) is float:
-            if not math.isfinite(v):
-                raise ValueError("a non-finite float has no canonical form")
-            return int(v) if v.is_integer() and abs(v) < 2**53 else v
-        if isinstance(v, dict):
-            return {str(k): normal(x) for k, x in v.items()}
-        if isinstance(v, list):
-            return [normal(x) for x in v]
-        raise ValueError(f"no canonical form for {type(v).__name__}")
-
-    return json.dumps(normal(value), sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
-
-
-#: The `_schemaURL` of the signature facet under each canonicalization: the schema at a version names one `canon`.
-_SIGNATURE_FACET_SCHEMAS = {
-    1: "urn:rask:facets:1.0.0:RaskSignatureRunFacet.json",
-    2: "urn:rask:facets:2.0.0:RaskSignatureRunFacet.json",
-}
+#: The `_schemaURL` of the signature facet: the schema at this version names `canon` 2.
+_SIGNATURE_FACET_SCHEMA = "urn:rask:facets:2.0.0:RaskSignatureRunFacet.json"
 
 
 class EventSigner:
     """An Ed25519 signing identity in the LH-064 wire format, for tests of the doors that verify it ([[LH-064]]).
 
-    Built from the contract alone (NKEY-encoded keys, the canonical form `canon` names, a 16-hex kid, the `rask_signature`
-    facet with only its `signature` member left out of the signed bytes), never from `lakehouse.events.signing`, so a door
-    test checks conformance to the wire format instead of agreeing with the code it tests. Canon 2 is RFC 8785 through
-    `rfc8785`, and canon 1 the CPython profile above, which an event still stored was signed under. A control event
+    Built from the contract alone (NKEY-encoded keys, the canonical form `canon` 2 names, RFC 8785 through `rfc8785`, a
+    16-hex kid, the `rask_signature` facet with only its `signature` member left out of the signed bytes), never from
+    `lakehouse.events.signing`, so a door test checks conformance to the wire format instead of agreeing with the code it
+    tests. A control event
     ([[XC-078]]) has no facet bag: `sign_control` puts the same facet at the top level of the flat envelope.
     """
 
-    def __init__(self, identity: str, *, canon: int = 2) -> None:
+    def __init__(self, identity: str) -> None:
         import hashlib
 
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
         self.identity = identity
-        self.canon = canon
         self._key = Ed25519PrivateKey.generate()
         raw_public = self._key.public_key().public_bytes_raw()
         self.seed = _nkey(bytes([(18 << 3) | ((20 << 3) >> 5), ((20 << 3) & 31) << 3]), self._key.private_bytes_raw())
@@ -675,9 +646,9 @@ class EventSigner:
 
         facet: dict[str, object] = {
             "_producer": "urn:rask:lakehouse",
-            "_schemaURL": _SIGNATURE_FACET_SCHEMAS[self.canon],
+            "_schemaURL": _SIGNATURE_FACET_SCHEMA,
             "alg": "Ed25519",
-            "canon": self.canon,
+            "canon": 2,
             "kid": self.kid,
             "identity": identity or self.identity,
         }
@@ -686,15 +657,13 @@ class EventSigner:
         holder["rask_signature"] = facet
         import rfc8785
 
-        canonical = canon_1(signed) if self.canon == 1 else rfc8785.dumps(signed)
-        facet["signature"] = base64.urlsafe_b64encode(self._key.sign(canonical)).decode().rstrip("=")
+        facet["signature"] = base64.urlsafe_b64encode(self._key.sign(rfc8785.dumps(signed))).decode().rstrip("=")
         return signed
 
 
 @pytest.fixture
 def event_signer() -> type[EventSigner]:
-    """The signing-identity factory: `event_signer("service-catalog")` mints a fresh Ed25519 identity, signing under canon 2
-    unless `canon=1` asks for the form an event still stored was signed under."""
+    """The signing-identity factory: `event_signer("service-catalog")` mints a fresh Ed25519 identity, signing under canon 2."""
     return EventSigner
 
 

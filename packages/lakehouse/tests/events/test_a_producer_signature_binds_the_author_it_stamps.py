@@ -45,7 +45,6 @@ from lakehouse.events.signing import (
     VerifiedSignature,
     attach_control_signature,
     attach_signature,
-    canon_1,
     canon_2,
     control_signature_of,
     parse_published_keys,
@@ -236,8 +235,7 @@ def test_a_signature_is_the_wire_format_the_contract_writes_and_verifies_against
         pytest.param("second-spelling-of-the-signature", "encoding", [], id="a-second-spelling-of-the-same-signature-bytes"),
         pytest.param("nested-600-deep", "uncanonical", ["published"], id="an-event-nested-far-beyond-the-bound"),
         pytest.param("tamper-alg", "alg", [], id="the-algorithm-rewritten"),
-        pytest.param("tamper-canon", "canon", [], id="the-canonicalization-rewritten"),
-        pytest.param("stored-under-canon-1", "verified", ["published"], id="an-event-still-stored-that-was-signed-under-canon-1"),
+        pytest.param("tamper-canon", "canon", [], id="the-canonicalization-rewritten-to-one-no-verifier-accepts"),
         pytest.param("tamper-schema-url", "signature", ["published"], id="the-schema-url-rewritten"),
         pytest.param("tamper-author", "signature", ["published"], id="the-person-retargeted-in-the-author-and-the-delegation"),
         pytest.param("a-fault-in-the-crypto-library", "error", ["published"], id="an-exception-nothing-anticipated"),
@@ -265,11 +263,6 @@ def test_the_verifier_accepts_what_a_published_key_signed_and_refuses_the_rest_r
         bomb = {**self_signed, "run": {**self_signed["run"], "facets": {**self_signed["run"]["facets"], "rask_lance": {"deep": _nested(600)}}}}
         return bomb, _Source(published)
 
-    def stored_under_canon_1() -> tuple[dict[str, Any], _Source]:
-        # The streams and the events owed hold events signed before canon 2, so a verifier rebuilds their bytes as canon 1.
-        stored = event_signer(STAGE, canon=1)
-        return stored.sign(_event(STAGE)), _Source({STAGE: [stored.public]})
-
     def a_fault_in_the_crypto_library() -> tuple[dict[str, Any], _Source]:
         def fail(_raw: bytes) -> None:
             raise RuntimeError("the library failed in a way nothing anticipated")
@@ -288,8 +281,7 @@ def test_the_verifier_accepts_what_a_published_key_signed_and_refuses_the_rest_r
         "second-spelling-of-the-signature": lambda: (_with_signature_members(self_signed, signature=second_spelling), _Source(published)),
         "nested-600-deep": nested_600_deep,
         "tamper-alg": lambda: (_with_signature_members(self_signed, alg="Ed25519ph"), _Source(published)),
-        "tamper-canon": lambda: (_with_signature_members(self_signed, canon=3), _Source(published)),
-        "stored-under-canon-1": stored_under_canon_1,
+        "tamper-canon": lambda: (_with_signature_members(self_signed, canon=1), _Source(published)),
         "tamper-schema-url": lambda: (_with_signature_members(self_signed, _schemaURL="https://example.invalid/other.json"), _Source(published)),
         "tamper-author": lambda: (
             _with_signature_members(_with_author(delegated, "someone-else"), onBehalfOf="someone-else"),
@@ -351,39 +343,20 @@ def test_a_seed_that_is_not_an_nkey_user_seed_is_refused_without_echoing_it(even
     assert seed not in shown and (bad if isinstance(bad, str) else seed) not in shown, "an error message carries the seed it refused"
 
 
-def test_canon_1_writes_the_binary64_profile_of_canonical_json() -> None:
-    value = {
-        "z": [True, None, "é<&>\u2028"],
-        "a": {"integral": 5.0, "negative_zero": -0.0, "largest_safe": 2**53 - 1, "float_2_60": 2.0**60, "1e16": 1e16, "1e22": 1e22, "fraction": 0.1},
-        "b": 12,
-    }
-    assert (
-        canon_1(value)
-        == (
-            '{"a":{"1e16":1e+16,"1e22":1e+22,"float_2_60":1.152921504606847e+18,"fraction":0.1,"integral":5,"largest_safe":9007199254740991,"negative_zero":0},'
-            '"b":12,"z":[true,null,"é<&>\u2028"]}'
-        ).encode()
-    )
-    assert canon_1(_nested(MAX_NESTING)) == b"[" * MAX_NESTING + b"]" * MAX_NESTING, "the deepest permitted nesting is refused"
-
-
 @pytest.mark.parametrize(
-    ("canon", "value", "why"),
+    ("value", "why"),
     [
-        pytest.param(canon_1, {1: "x"}, "key", id="canon-1-a-key-that-is-not-a-string"),
-        pytest.param(canon_1, "\ud800", "surrogate", id="canon-1-a-lone-surrogate"),
-        pytest.param(canon_1, (1, 2), "tuple", id="canon-1-a-type-json-has-no-name-for"),
-        pytest.param(canon_2, {1: "x"}, "keys must be strings", id="canon-2-a-key-that-is-not-a-string"),
-        pytest.param(canon_2, "\ud800", "non-UTF-8", id="canon-2-a-lone-surrogate"),
-        pytest.param(canon_2, {"\ud800": 1}, "member name holds a lone surrogate", id="canon-2-a-lone-surrogate-in-a-member-name"),
-        pytest.param(canon_2, 2**53, "safe integer domain", id="canon-2-an-integer-a-binary64-hop-rounds"),
-        pytest.param(canon_2, float("nan"), "not representable", id="canon-2-a-non-finite-number"),
-        pytest.param(canon_2, _nested(MAX_NESTING + 1), "nesting deeper", id="canon-2-nesting-beyond-the-bound"),
+        pytest.param({1: "x"}, "keys must be strings", id="a-key-that-is-not-a-string"),
+        pytest.param("\ud800", "non-UTF-8", id="a-lone-surrogate"),
+        pytest.param({"\ud800": 1}, "member name holds a lone surrogate", id="a-lone-surrogate-in-a-member-name"),
+        pytest.param(2**53, "safe integer domain", id="an-integer-a-binary64-hop-rounds"),
+        pytest.param(float("nan"), "not representable", id="a-non-finite-number"),
+        pytest.param(_nested(MAX_NESTING + 1), "nesting deeper", id="nesting-beyond-the-bound"),
     ],
 )
-def test_a_canonicalization_refuses_what_has_no_canonical_form(canon: Callable[[object], bytes], value: object, why: str) -> None:
+def test_canon_2_refuses_what_has_no_canonical_form(value: object, why: str) -> None:
     with pytest.raises(CanonError, match=why):
-        canon(value)
+        canon_2(value)
 
 
 def test_canon_2_writes_rfc_8785s_own_vectors() -> None:
@@ -437,8 +410,8 @@ def test_canon_2_writes_rfc_8785s_own_vectors() -> None:
 
 #: A lineage event `canonicalize` 2.1.0 (the JavaScript implementation by an author of RFC 8785) canonicalized under Bun
 #: 1.4.2, and Bun's `node:crypto` signed with RFC 8032 section 7.1 test 1's key as identity `service-pipeline-a`
-#: (measured 2026-12-13): a signer that shares no code with this package. Its `example_measures` facet holds what canon 1
-#: writes otherwise: numbers a binary64 prints in ECMAScript's notation (`0.000001`, `1e-7`) and member names outside
+#: (measured 2026-12-13): a signer that shares no code with this package. Its `example_measures` facet holds what a
+#: sorted `json.dumps` writes otherwise: numbers a binary64 prints in ECMAScript's notation (`0.000001`, `1e-7`) and member names outside
 #: the Basic Multilingual Plane, which UTF-16 code units order apart from code points.
 _JS_CANONICAL = (
     '{"eventTime":"2026-12-13T09:00:00.000000+00:00","eventType":"COMPLETE","inputs":[],"job":{"name":"measure","namespace":"pipelines"},"outputs'
@@ -471,7 +444,6 @@ def test_an_event_canonicalized_and_signed_in_another_language_verifies() -> Non
     unsigned = {**signed, "run": {**signed["run"], "facets": {**signed["run"]["facets"], "rask_signature": dict(signed["run"]["facets"]["rask_signature"])}}}
     del unsigned["run"]["facets"]["rask_signature"]["signature"]
     assert canon_2(unsigned) == _JS_CANONICAL.encode()
-    assert canon_1(unsigned) != _JS_CANONICAL.encode(), "the vector no longer tells canon 2 from canon 1"
 
     rfc = SigningKey.from_seed("SUAJ2YNRTXX72WTAXKCEV5ES5QWMIRCJYVUXWMTJDFYDXLADDSXH6YALCA")
     verified = verify_signature(signed, source=_Source({STAGE: [rfc.public_nkey]}), signers=SIGNERS, delegators=DELEGATORS)

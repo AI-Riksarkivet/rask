@@ -26,11 +26,9 @@ with exactly `rask_signature.signature` removed. It is signed as the JSON the bu
 is the text a consumer verifies; a model that ignores the member (`extra="ignore"`) parses the same event with or without it.
 
 THE CANONICAL FORM IS RFC 8785, the JSON Canonicalization Scheme (`canon` 2, :func:`canon_2`), so a verifier in any
-language rebuilds the signed bytes with a JCS library of its own. A signer writes only canon 2. A verifier also accepts
-canon 1 (:func:`canon_1`, a profile of CPython's `json.dumps` no other language reproduces), because events signed
-under it are still held: on the lineage and control streams for their `max_age` (`nats.streamMaxAgeSeconds`, a week by
-default) and in the catalog's events owed, where a refused row is kept until the estate admin settles it. `canon` is
-inside the signed bytes, so a hop that rewrites it breaks the signature rather than choosing the form.
+language rebuilds the signed bytes with a JCS library of its own. It is the one form a signer writes and a verifier
+accepts. `canon` is inside the signed bytes, so a hop that rewrites it breaks the signature rather than choosing the
+form.
 
 ONLY THE VALUE IS LEFT OUT, and that is the part worth stating. A signature cannot cover itself, but every
 other member is a claim a hop could rewrite if it sat outside the bytes: `kid` and `canon` choose the key and the
@@ -53,8 +51,6 @@ import base64
 import binascii
 import copy
 import hashlib
-import json
-import math
 import re
 import string
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
@@ -89,8 +85,6 @@ _SIGNING_CANON: Final = 2
 #: Containers nested deeper than this have no canonical form. A lineage event is a handful of levels deep, and an
 #: unbounded walk over a crafted one is a `RecursionError` where a refusal belongs.
 MAX_NESTING = 64
-
-_MAX_SAFE_INTEGER = 2**53 - 1
 
 #: NKEY user seed: the seed marker `18 << 3` joined with the user type `20 << 3` spreads over two prefix bytes
 #: (`SU`), then the 32-byte Ed25519 seed, then a CRC-16/XMODEM in little-endian order. Public key: the user
@@ -157,58 +151,13 @@ class KeySourceUnavailableError(RuntimeError):
     """
 
 
-def canon_1(value: object) -> bytes:
-    """The canon-1 bytes of a JSON-shaped value: what an event signed under `canon` 1 is checked against. No signer writes it.
-
-    CANON-1 IS THE BINARY64 (I-JSON) PROFILE OF THIS CPYTHON CALL, and no other implementation is supported.
-    A hop that decodes JSON numbers into binary64 and prints them again may turn `5.0` into `5`, so a number is
-    written the way every binary64 reader reads it back: an integral float below 2^53 becomes an int, an int
-    beyond 2^53-1 is refused (a binary64 hop rounds it, so the two sides would sign different bytes), and a
-    non-finite number has no JSON text at all. A `bool` is never read as an int, since `True` would otherwise
-    sign as `1`. Keys sort by code point, which is what `sort_keys` does.
-
-    Raises:
-        CanonError: a number, key, string or type with no canonical form, or nesting beyond `MAX_NESTING`.
-    """
-    normal = _normalized(value, 0)
-    try:
-        return json.dumps(normal, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
-    except UnicodeEncodeError as exc:
-        raise CanonError("a string holds a lone surrogate, which has no UTF-8 form") from exc
-
-
-def _normalized(value: object, depth: int) -> object:
-    if value is None or isinstance(value, str) or type(value) is bool:
-        return value
-    if type(value) is int:
-        if abs(value) > _MAX_SAFE_INTEGER:
-            raise CanonError("an integer beyond 2^53-1 has no canonical form")
-        return value
-    if type(value) is float:
-        if not math.isfinite(value):
-            raise CanonError("a non-finite number has no canonical form")
-        return int(value) if value.is_integer() and abs(value) < 2**53 else value
-    if not isinstance(value, dict | list):
-        raise CanonError(f"{type(value).__name__} has no canonical form")
-    if depth >= MAX_NESTING:
-        raise CanonError(f"nesting deeper than {MAX_NESTING} has no canonical form")
-    if isinstance(value, list):
-        return [_normalized(item, depth + 1) for item in value]
-    out: dict[str, object] = {}
-    for key, item in value.items():
-        if not isinstance(key, str):
-            raise CanonError("an object key must be a string")
-        out[key] = _normalized(item, depth + 1)
-    return out
-
-
 def canon_2(value: object) -> bytes:
     """The canon-2 bytes of a JSON-shaped value: its RFC 8785 (JCS) serialization, what a signature is computed over.
 
     JCS sorts an object's members by the UTF-16 code units of their names and writes a number as ECMAScript writes a
     binary64, so a verifier in any language rebuilds these bytes with a JCS implementation of its own and no knowledge
-    of this one. Its I-JSON limits are canon 1's: an integer beyond 2^53-1 and a non-finite number have no form, and
-    neither has a string holding a lone surrogate. Nesting is bounded as in canon 1, before the serializer recurses.
+    of this one. Under its I-JSON limits an integer beyond 2^53-1 and a non-finite number have no form, and neither has
+    a string holding a lone surrogate. Nesting is bounded before the serializer recurses.
 
     Raises:
         CanonError: a number, key, string or type with no canonical form, or nesting beyond `MAX_NESTING`.
@@ -233,13 +182,7 @@ def _within_nesting(value: object, depth: int) -> None:
 
 
 #: Each canonicalization a verifier accepts, by the number a facet's `canon` names.
-#:
-#: CANON 1 HAS AN END. It is accepted only while events signed under it can still be read, and it is removed (with
-#: `canon_1`, its entry here, the root conftest's canon-1 writer and their tests) once both hold: one
-#: `nats.streamMaxAgeSeconds` (a week by default) has passed since the release whose signers write canon 2 was deployed,
-#: and `rask.events_owed` holds no row signed under canon 1, owed or refused, the refused ones settled by the estate
-#: admin. #911 stays open until that removal.
-_CANONS: Final[frozendict[int, Callable[[object], bytes]]] = frozendict({1: canon_1, 2: canon_2})
+_CANONS: Final[frozendict[int, Callable[[object], bytes]]] = frozendict({2: canon_2})
 
 
 def _encode_nkey(prefix: bytes, raw: bytes) -> str:
@@ -773,7 +716,6 @@ __all__ = [
     "attach_control_signature",
     "attach_signature",
     "author_of",
-    "canon_1",
     "canon_2",
     "control_signature_of",
     "parse_published_keys",
