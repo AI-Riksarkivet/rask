@@ -75,3 +75,5 @@ docs/architecture/*.visual-check.*
 deploy/fixtures/*/chart/charts/
 
 .kube/
+# hypothesis's local example database: a local run's inputs, never CI's (its ci profile keeps none)
+.hypothesis/

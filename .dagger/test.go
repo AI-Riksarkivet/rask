@@ -101,8 +101,10 @@ func (m *Rask) ChartTests(
 // then waited out. A number, not `auto`, so a run inside this container is the same on every host.
 // Under `-n` the thread method ends only the worker whose test hung: that test is reported failed
 // with every thread's stack, and the run goes on.
+// `--hypothesis-profile=ci`: this container sets neither CI nor GITHUB_ACTIONS, by which hypothesis loads its ci profile
+// itself, so it is named here: the same derandomized inputs on every push, no example database, no deadline.
 func pytestArgv() []string {
-	return []string{"uv", "run", "--no-sync", "pytest", "-q", "-n", "4", "--timeout=300", "--timeout-method=thread"}
+	return []string{"uv", "run", "--no-sync", "pytest", "-q", "-n", "4", "--timeout=300", "--timeout-method=thread", "--hypothesis-profile=ci"}
 }
 
 // pytestLane is the container the pytest lanes run in: the synced workspace, the pinned helm with
