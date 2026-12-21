@@ -240,6 +240,12 @@ func (m *Rask) Publish(
 	if err != nil {
 		return "", err
 	}
+	// cosign sends the token file's bytes as its Authorization header, which no line end may ride in.
+	token, err := identityToken.Plaintext(ctx)
+	if err != nil {
+		return "", fmt.Errorf("reading the identity token: %w", err)
+	}
+	identityToken = dag.SetSecret("release-identity-token", strings.TrimSpace(token))
 	signer := releaseSigner{
 		cosign: cosign(credential).WithMountedSecret(identityTokenPath, identityToken, dagger.ContainerWithMountedSecretOpts{Owner: secretOwner}),
 		sign:   []string{"--identity-token", identityTokenPath},
