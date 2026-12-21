@@ -14,19 +14,12 @@ from lance_namespace import InvalidInputError
 from catalog.core.identifiers import MAX_NAME_LENGTH, require_names
 
 
-def _is_a_name(text: str) -> bool:
-    return (
-        0 < len(text) <= MAX_NAME_LENGTH
-        and unicodedata.is_normalized("NFC", text)
-        and text == text.strip()
-        and not any(char in "$+/" or unicodedata.category(char) == "Cc" for char in text)
-    )
-
-
 #: Drawn half from the characters ADR 0173 §4 keeps in a name that a narrower rule would refuse (a space between
 #: characters, the IAM wildcards, `%`), so a rule that refused one is found in every run.
 name_characters = st.one_of(st.sampled_from(" *?%a"), st.characters(codec="utf-8", exclude_categories=["Cc", "Cs"], exclude_characters="$+/"))
-names = st.text(name_characters, min_size=1, max_size=MAX_NAME_LENGTH).map(lambda text: unicodedata.normalize("NFC", text).strip()).filter(_is_a_name)
+#: A name by construction, so the rule is not spelled a second time here: NFC makes no held or control character out of
+#: another and at most triples a text's length (measured over every code point, Python 3.15).
+names = st.text(name_characters, min_size=1, max_size=MAX_NAME_LENGTH // 3).map(lambda text: unicodedata.normalize("NFC", text).strip()).filter(bool)
 held = st.sampled_from(["$", "+", "/", "\x00", "\x1f", "\x7f", "\x85"])
 
 

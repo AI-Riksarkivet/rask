@@ -1,8 +1,9 @@
 """Every e2e suite runs in a CI lane or says why none runs it: fail on a marker no lane selects and no reason excuses.
 
-A suite whose marker every lane leaves out passes on every push and runs nowhere (docs/agents/lessons.md, "A marker
-every lane leaves out runs nowhere"). The lanes are the pytest calls over `tests/e2e-py` in `scripts/e2e_stack.sh` (the
-e2e-stack lane `ci.yml` runs through `make e2e-ci`) and in `.dagger/*.go`. Each is collected as it runs, through pytest
+A suite whose marker every lane leaves out passes on every push and runs nowhere (docs/agents/lessons.md, "An unrun lane
+rots silently"). The lanes are the pytest calls over `tests/e2e-py` that `.github/workflows/ci.yml` reaches: those in
+`scripts/e2e_stack.sh` while a step runs `make e2e-ci`, and those in the body of a `.dagger/*.go` function a step calls.
+Each is collected as it runs, through pytest
 itself with its own `-m` expression and flags, so the conftest's deselection of `chaos`, `soak` and `load` without
 their flag applies as it does in the lane; this module is the plugin that records each selected test's markers. A
 registered marker no lane selects passes only when its description in `pyproject.toml` says `runs in no CI lane:` and
@@ -24,6 +25,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
+import yaml
+from every_ci_lane_has_a_make_target import WORKFLOW, ci_functions
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -44,6 +47,10 @@ EXPANDED_ARRAY = re.compile(r"^\$\{([A-Z_]+)\[@\]\}$")
 #: A pytest argv in a Dagger lane: `"-m", "<expression>"`, and on the same line any opt-in flag.
 DAGGER_SELECTION = re.compile(r'"-m",\s*"([^"]+)"')
 DAGGER_FLAG = re.compile(r'"(--chaos|--load)"')
+#: Where a function of the Dagger module begins; an exported one is called by its name in kebab case.
+DAGGER_FUNCTION = re.compile(r"^func (?:\([^)]*\) )?(\w+)\(")
+#: How a CI step runs the stack script.
+STACK_TARGET = re.compile(r"\bmake\s+e2e-ci\b")
 #: Where a shell command's arguments end.
 END_OF_ARGS = frozenset({"||", "&&", ";", "then", "\\", "|"})
 
@@ -75,12 +82,21 @@ def stack_lanes(script: str, scratch: Path) -> list[list[str]]:
     return lanes
 
 
-def dagger_lanes(sources: Sequence[str]) -> list[list[str]]:
-    """The `-m` expression of each pytest call in the Dagger module, with the opt-in flags its line passes."""
+def runs_the_stack(workflow: str) -> bool:
+    """Whether a step of the workflow runs the stack script."""
+    return any(STACK_TARGET.search(step.get("run", "")) for job in yaml.safe_load(workflow)["jobs"].values() for step in job.get("steps", []))
+
+
+def dagger_lanes(sources: Sequence[str], called: set[str]) -> list[list[str]]:
+    """The `-m` expression of each pytest call in the body of a Dagger function CI calls, with the opt-in flags its line
+    passes."""
     lanes: list[list[str]] = []
     for source in sources:
+        function = ""
         for line in source.splitlines():
-            if '"python", "-m"' in line:
+            if begun := DAGGER_FUNCTION.match(line):
+                function = re.sub(r"(?<!^)(?=[A-Z])", "-", begun[1]).lower()
+            if function not in called or '"python", "-m"' in line:
                 continue
             lanes += [["-m", found[1], *DAGGER_FLAG.findall(line)] for found in DAGGER_SELECTION.finditer(line)]
     return lanes
@@ -118,11 +134,13 @@ def findings(root: Path) -> list[str]:
     """What the lanes, the markers and `E2E_SUITES` leave unrun or unexplained, one line each."""
     markers = registered_markers((root / "pyproject.toml").read_text(encoding="utf-8"))
     sources = [path.read_text(encoding="utf-8") for path in sorted((root / DAGGER_DIR).glob("*.go"))]
+    workflow = (root / WORKFLOW).read_text(encoding="utf-8")
     with tempfile.TemporaryDirectory() as held:
         scratch = Path(held)
-        lanes = [*stack_lanes((root / STACK_SCRIPT).read_text(encoding="utf-8"), scratch), *dagger_lanes(sources)]
+        stack = stack_lanes((root / STACK_SCRIPT).read_text(encoding="utf-8"), scratch) if runs_the_stack(workflow) else []
+        lanes = [*stack, *dagger_lanes(sources, ci_functions(workflow))]
         if not lanes:
-            return [f"no pytest call over {SUITE_DIR} found in {STACK_SCRIPT} or {DAGGER_DIR}/*.go"]
+            return [f"{WORKFLOW} reaches no pytest call over {SUITE_DIR} in {STACK_SCRIPT} or {DAGGER_DIR}/*.go"]
         collections = [["--chaos", "--load", "--soak", str(scratch / "every")], *lanes]
         with ThreadPoolExecutor() as pool:
             everything, *per_lane = pool.map(lambda argv, n: selected_markers(root, argv, scratch / f"markers-{n}.json"), collections, range(len(collections)))

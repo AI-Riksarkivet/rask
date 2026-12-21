@@ -43,10 +43,13 @@ def read_varint(buffer: bytes, at: int) -> tuple[int, int]:
     """
     value, shift = 0, 0
     while True:
-        if at >= len(buffer) or shift > _MAX_VARINT_SHIFT:
+        if at >= len(buffer):
             raise ManifestWireError("a Lance protobuf message ends inside a varint")
         byte = buffer[at]
         value |= (byte & 0x7F) << shift
+        # The tenth byte has room for seven bits where a uint64 has one left, so the value is judged and not only the length.
+        if shift > _MAX_VARINT_SHIFT or value >> 64:
+            raise ManifestWireError("a varint of a Lance protobuf message runs past 64 bits")
         at += 1
         if not byte & 0x80:
             return value, at

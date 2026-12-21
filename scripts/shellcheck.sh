@@ -19,11 +19,13 @@ mapfile -t scripts < <(find scripts deploy -name '*.sh' -type f | sort)
 # Every file that can source a script: the scripts themselves, the Makefile, the Dagger module and the workflows.
 mapfile -t sourcers < <(find scripts deploy .dagger .github -type f \( -name '*.sh' -o -name '*.go' -o -name '*.yml' -o -name '*.yaml' \) | sort)
 sourcers+=(Makefile)
+# A comment naming a script sources nothing, so whole-line comments go and a match starts before any `#`.
+code=$(grep -hvE '^[[:space:]]*(#|//)' "${sourcers[@]}")
 sourced=0
 missing=()
 for script in "${scripts[@]}"; do
   name=$(basename "$script")
-  if grep -qE "(^|[;&|({[:space:]])(\\.|source)[[:space:]]+[^#]*[/\"]${name//./\\.}([\"[:space:]]|$)" "${sourcers[@]}"; then
+  if grep -qE "^([^#]*[;&|({[:space:]])?(\\.|source)[[:space:]]+[^#]*[/\"]${name//./\\.}([\"[:space:]]|$)" <<<"$code"; then
     sourced=$((sourced + 1))
     continue
   fi

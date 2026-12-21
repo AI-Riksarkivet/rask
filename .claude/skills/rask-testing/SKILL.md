@@ -261,7 +261,12 @@ from the root conftest.
   is taken over: a project's or warehouse's delete (`catalog.services.delete_runs`: `LEASE`, `free_for_another`), a
   request's owed steps (`catalog.services.request_lease.LEASE`, settled by the `catalog-owed-steps` timer,
   `catalog.api.owed_steps`), a cascade's fence (`catalog.services.cascade_fences`) and the drift repair's claim
-  (`catalog.services.namespace_judgements`). None has a model (2026-12-20); the first is a row the owner starts.
+  (`catalog.services.namespace_judgements`). The warehouse delete's is modelled:
+  `services/catalog/tests/test_a_warehouse_delete_runs_alone_however_its_attempts_interleave.py`, a
+  `RuleBasedStateMachine` over the real door that parks each delete at its renew. The others have none. A machine is
+  proven by breaking the protocol, never by passing: patch each guard away and see it red, and count that the runs reach
+  the sequence (a patch that never applies and a sequence never reached both read as green). It runs without
+  hypothesis's shrink phase, which replays whole estates past the lane's 300 s per-test ceiling.
 - **Flakes** (`testing-python` § Flakes): look first at the `time.sleep` calls left in the offline suites, 38 in 29
   files (measured 2026-12-20: `grep -rn "time.sleep" --include=*.py services/*/tests packages/*/tests tests/integration
   tests/unit`), most in `services/catalog/tests/test_a_stock_client_commits_every_operation_through_version_create.py`
