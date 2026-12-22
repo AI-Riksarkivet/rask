@@ -26,7 +26,7 @@ from catalog.api import idempotency as idem
 from catalog.api.announcing import Announcer, AnnouncerDep
 from catalog.api.authz import decisions, door_gates, hierarchy, object_grants, visible_pages
 from catalog.api.authz.context import AuthzContext, AuthzContextDep
-from catalog.api.declared import Author, admit_change, author_of, declares, refuse_what_git_declares
+from catalog.api.declared import DECLARES_PROJECTS, Author, admit_change, admit_read, author_of, refuse_what_git_declares
 from catalog.api.dependencies import ControlEmitterDep, DatabaseDep
 from catalog.api.pagination import ListingTokensDep, ListLimit
 from catalog.api.security import CurrentToken, actor_of, record_actor_of
@@ -74,9 +74,6 @@ _ID_RE = CONTROL_ID_RE
 
 #: How long one project's admins may take to look up, in a single attempt, since retries alone could outlast the request.
 _ADMINS_TIMEOUT_SECONDS = 2.0
-
-#: The permission of the identity that applies the projects git declares, asked on the estate's root object (ADR 0235).
-_DECLARES: Final = "can_declare_projects"
 
 
 async def _admins_for(client: OpenFgaClient | None, settings: FgaSettings, project: str) -> list[str] | None:
@@ -157,15 +154,13 @@ async def create_project(
         raise InvalidInputError(f"invalid project id {project_id!r}: must match {_ID_RE.pattern}")
     claim = None if body.managed_by is None else Claim.ADOPT if body.adopt else Claim.DECLARE
     admin = object_grants.project_admin_for(context.token, body.admin) if claim is None else None
-    verb = "can_create_project" if claim is None else _DECLARES
+    verb = "can_create_project" if claim is None else DECLARES_PROJECTS
     await door_gates.require_relation(context, relation=verb, obj=context.settings.fga_root_object)
     # After the permission check, so a refused caller does not learn which issuers the deployment names.
     if body.admin is not None and admin is not None:
         fga_ids.require_a_named_issuer(fga_ids.user_object(admin), context.settings.named_idp_ids)
     # Before the create files its announcements, so that a refused create announces nothing.
-    async with database.reading() as session:
-        stands = await project_registry.get_project(session, project_id)
-    if stands is not None:
+    if (stands := await hierarchy.standing_project(database, project_id)) is not None:
         if claim is None:
             refuse_what_git_declares(stands.managed_by, obj=fga_ids.project_object(project_id), token=context.token)
         judge_claim(stands.managed_by, claim, obj=fga_ids.project_object(project_id))
@@ -382,16 +377,12 @@ async def get_project(*, project_id: str, context: AuthzContextDep, database: Da
         raise InvalidInputError(f"invalid project id {project_id!r}: must match {_ID_RE.pattern}")
     root = context.settings.fga_root_object
     doors = [("can_list_all_projects", root), ("member", fga_ids.project_object(project_id))]
-    refused: PermissionDeniedError | None = None
+    standing = partial(hierarchy.standing_project, database, project_id)
     try:
-        await door_gates.require_any_relation(context, doors=doors)
+        await admit_read(context, verb=DECLARES_PROJECTS, at_its_door=partial(door_gates.require_any_relation, context, doors=doors), standing=standing)
     except PermissionDeniedError as exc:
-        refused = exc
-    async with database.reading() as session:
-        record = await project_registry.get_project(session, project_id)
-    if refused is not None and not (record is not None and record.managed_by == GIT and await declares(context, verb=_DECLARES)):
-        raise ProjectNotFoundError(f"project not found: {project_id}") from refused
-    if record is None:
+        raise ProjectNotFoundError(f"project not found: {project_id}") from exc
+    if (record := await standing()) is None:
         raise ProjectNotFoundError(f"project not found: {project_id}")
     (tenant,) = await _tenants(database, [record])
     return tenant.response(await _admins_for(context.client, context.settings, project_id))
@@ -411,9 +402,7 @@ async def administered_project(project_id: str, context: AuthzContextDep, databa
     """
     if not _ID_RE.match(project_id):
         raise InvalidInputError(f"invalid project id {project_id!r}: must match {_ID_RE.pattern}")
-    async with database.reading() as session:
-        record = await project_registry.get_project(session, project_id)
-    if record is None:
+    if (record := await hierarchy.standing_project(database, project_id)) is None:
         raise ProjectNotFoundError(f"project not found: {project_id}")
     obj = fga_ids.project_object(project_id)
 
@@ -423,7 +412,7 @@ async def administered_project(project_id: str, context: AuthzContextDep, databa
         except PermissionDeniedError as exc:
             raise ProjectNotFoundError(f"project not found: {project_id}") from exc
 
-    await admit_change(context, manager=record.managed_by, obj=obj, verb=_DECLARES, at_its_door=administers)
+    await admit_change(context, manager=record.managed_by, obj=obj, verb=DECLARES_PROJECTS, at_its_door=administers)
     return record
 
 
@@ -460,7 +449,7 @@ async def project_to_delete(project_id: str, context: AuthzContextDep, database:
         except PermissionDeniedError as exc:
             raise ProjectNotFoundError(f"project not found: {project_id}") from exc
 
-    await admit_change(context, manager=record.managed_by, obj=obj, verb=_DECLARES, at_its_door=may_delete)
+    await admit_change(context, manager=record.managed_by, obj=obj, verb=DECLARES_PROJECTS, at_its_door=may_delete)
     return record
 
 

@@ -11,6 +11,7 @@ Every function runs in its caller's transaction.
 
 import re
 import uuid
+from collections import defaultdict
 from collections.abc import Collection, Sequence
 from typing import Final
 
@@ -369,12 +370,12 @@ async def labels_of(session: AsyncSession, project: str, object_uuids: Collectio
         .where(col(LabelRow.project) == project, col(LabelRow.object_uuid).in_(object_uuids))
         .order_by(col(LabelDefinitionRow.name))
     )
-    carried: dict[uuid.UUID, Carried] = {}
+    values: defaultdict[uuid.UUID, dict[str, str | None]] = defaultdict(dict)
+    attachments: defaultdict[uuid.UUID, dict[str, LabelAttachment]] = defaultdict(dict)
     for label, name in found.all():
-        on_it = carried.setdefault(label.object_uuid, Carried())
-        on_it.values[name] = label.value
-        on_it.attachments[name] = LabelAttachment.model_validate(label, from_attributes=True)
-    return carried
+        values[label.object_uuid][name] = label.value
+        attachments[label.object_uuid][name] = LabelAttachment.model_validate(label, from_attributes=True)
+    return {object_uuid: Carried(values=named, attachments=attachments[object_uuid]) for object_uuid, named in values.items()}
 
 
 def _scope(kind: str) -> LabelScope:

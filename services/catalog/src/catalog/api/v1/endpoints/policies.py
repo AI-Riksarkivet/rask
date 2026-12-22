@@ -9,21 +9,17 @@ set and delete admit the declaring identity alone, and the describe admits it be
 import logging
 from collections.abc import Callable
 from datetime import timedelta
-from typing import Annotated, Final
+from functools import partial
+from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends
 from fastapi.concurrency import run_in_threadpool
-from lance_namespace import (
-    ConcurrentModificationError,
-    InvalidInputError,
-    LanceNamespace,
-    PermissionDeniedError,
-)
+from lance_namespace import ConcurrentModificationError, InvalidInputError, LanceNamespace
 
 from catalog.api.authz import door_gates, hierarchy, objects
 from catalog.api.authz.context import AuthzContextDep
-from catalog.api.declared import admit_change, declares
+from catalog.api.declared import DECLARES_PROJECTS, admit_change, admit_read
 from catalog.api.dependencies import ControlEmitterDep, DatabaseDep, NamespaceDep, ResolvedTableDep, Resolver, ResolverDep, SettingsDep
 from catalog.api.security import Caller, CurrentToken, actor_of
 from catalog.core.identifiers import parse_identifier
@@ -33,7 +29,6 @@ from catalog.services import maintenance_policies as kept_policies
 from catalog.services import projects as project_registry
 from catalog.services import table_claims, warehouses
 from catalog.services.owed_control import CatalogControl
-from catalog.services.registries import GIT
 from lakehouse.database import Database
 from lakehouse.events.control_events import CatalogControlEvent
 from lakehouse.governed import fga_ids
@@ -44,9 +39,6 @@ from lakehouse.records.project_records import ProjectRecord
 
 
 log = logging.getLogger(__name__)
-
-#: What makes a caller the declaring identity for a project, asked on the estate root (ADR 0235).
-_DECLARES: Final = "can_declare_projects"
 
 table_router = APIRouter(prefix="/management/v1/table", tags=["policy"])
 namespace_router = APIRouter(prefix="/management/v1/namespace", tags=["policy"])
@@ -78,32 +70,38 @@ def _record(
     return PolicyRecord.model_validate({**merged, "kind": kind, "id": canonical_id, "uuid": uuid, "location": location, "buckets": buckets or []})
 
 
+def _kept_under(on: ProjectRecord | objects.GovernedObject) -> tuple[PolicyKind, str, str]:
+    """The kind of an object's policy, the key it is kept under, and the object's name."""
+    if isinstance(on, ProjectRecord):
+        return "project", on.id, on.id
+    return on.kind, on.uuid, fga_ids.canonical_object_id(on.segments)
+
+
 async def _set(
     database: Database,
     control: CatalogControl,
     *,
-    kind: PolicyKind,
-    key: str,
+    on: ProjectRecord | objects.GovernedObject,
     compose: Callable[[PolicyRecord | None], PolicyRecord],
     actor: str | None,
     announced: CatalogControlEvent,
-    judged: ProjectRecord | None = None,
 ) -> PolicyRecord:
     """Write the policy `compose` makes of the one kept, and announce and log a change of it.
 
     The announcement is owed in the policy's own transaction. That transaction holds the object's row, so no policy is
-    written for an object that has ended. `judged` is the project the caller was admitted on, for a project's policy.
+    written for an object that has ended. `on` is the object as the caller was admitted on it.
 
     Raises:
         ProjectNotFoundError: The project ended while its policy was set.
         ConcurrentModificationError: The table or namespace ended while its policy was set, the project passed between git
             and its doors, or the policy kept changing under the set (409, code 14).
     """
+    kind, key, name = _kept_under(on)
     async with database.writing() as session:
-        if judged is not None:
-            await project_registry.require_held(session, judged.id, judged=judged)
+        if isinstance(on, ProjectRecord):
+            await project_registry.require_held(session, on.id, judged=on)
         elif not await hold_standing(session, UUID(key)):
-            raise ConcurrentModificationError(f"{kind} {announced.object_name} ended while its policy was set; nothing was set")
+            raise ConcurrentModificationError(f"{kind} {name} ended while its policy was set; nothing was set")
         record, changed = await kept_policies.keep_policy(session, kind, key=key, compose=compose, actor=actor)
         if not changed:
             return record
@@ -127,39 +125,31 @@ async def _describe(database: Database, *, kind: PolicyKind, key: str, canonical
     return _response(record.model_copy(update={"id": canonical}))
 
 
-async def _delete(
-    database: Database,
-    control: CatalogControl,
-    token: Caller | None,
-    *,
-    kind: PolicyKind,
-    key: str,
-    canonical: str,
-    judged: ProjectRecord | None = None,
-) -> PolicyDeleteResponse:
-    """Remove one policy, if any, with its announcement in the same transaction.
+async def _delete(database: Database, control: CatalogControl, token: Caller | None, *, on: ProjectRecord | objects.GovernedObject) -> PolicyDeleteResponse:
+    """Remove the policy on an object, if any, with its announcement in the same transaction.
 
-    `judged` is the project the caller was admitted on, for a project's policy.
+    `on` is the object as the caller was admitted on it.
     """
+    kind, key, name = _kept_under(on)
     deleted = await control.named(
         CatalogControlEvent(
             action="policy_deleted",
             object_type="policy",
             object_id=f"{kind}:{key}",
-            object_name=canonical if kind in ("table", "namespace") else None,
+            object_name=None if kind == "project" else name,
             actor=actor_of(token),
             extra={"kind": kind},
         )
     )
     async with database.writing() as session:
-        if judged is not None:
-            await project_registry.require_held(session, judged.id, judged=judged)
+        if isinstance(on, ProjectRecord):
+            await project_registry.require_held(session, on.id, judged=on)
         removed = await kept_policies.forget_policy(session, kind, key)
         owed = await control.owe(session, deleted) if removed else None
     if removed:
-        log.info("maintenance_policy_deleted", extra={"kind": kind, "id": canonical})
+        log.info("maintenance_policy_deleted", extra={"kind": kind, "id": name})
     await control.send(owed)
-    return PolicyDeleteResponse(status="deleted", kind=kind, id=canonical)
+    return PolicyDeleteResponse(status="deleted", kind=kind, id=name)
 
 
 @table_router.post("/{id}/policy/set", response_model_exclude_none=True)
@@ -192,8 +182,7 @@ async def set_table_policy(
     record = await _set(
         database,
         control,
-        kind="table",
-        key=table_uuid,
+        on=objects.GovernedObject(kind="table", segments=table.segments, uuid=table_uuid),
         compose=lambda stored: _record("table", canonical, body, existing=stored, uuid=table_uuid, location=str(table.location)),
         actor=actor_of(token),
         announced=announced,
@@ -244,7 +233,7 @@ async def delete_table_policy(
     control: ControlEmitterDep,
 ) -> PolicyDeleteResponse:
     """Remove the table's maintenance policy; a table with none answers the same. Asks `can_drop` on the table."""
-    return await _delete(database, control, token, kind="table", key=table.require_uuid(), canonical=fga_ids.canonical_object_id(table.segments))
+    return await _delete(database, control, token, on=objects.GovernedObject(kind="table", segments=table.segments, uuid=table.require_uuid()))
 
 
 @namespace_router.post("/{id}/policy/set", response_model_exclude_none=True)
@@ -273,8 +262,7 @@ async def set_namespace_policy(
     record = await _set(
         database,
         control,
-        kind="namespace",
-        key=namespace.uuid,
+        on=namespace,
         compose=lambda stored: _record("namespace", canonical, body, existing=stored, uuid=namespace.uuid),
         actor=actor_of(token),
         announced=announced,
@@ -296,7 +284,7 @@ async def delete_namespace_policy(
     """Remove the namespace's maintenance policy; one with none answers the same. Asks `can_delete` on the namespace."""
     namespace = await _namespace(id, resolver, ns)
     await hierarchy.require_namespace_as_identified(ns, namespace)
-    return await _delete(database, control, token, kind="namespace", key=namespace.uuid, canonical=fga_ids.canonical_object_id(namespace.segments))
+    return await _delete(database, control, token, on=namespace)
 
 
 async def _namespace(id: str, resolver: Resolver, ns: LanceNamespace) -> objects.GovernedObject:
@@ -325,14 +313,13 @@ async def _project_whose_policy_changes(id: str, context: AuthzContextDep, datab
         ProjectNotFoundError: The caller was admitted, and the project does not exist.
     """
     project = _validated_project(id)
-    async with database.reading() as session:
-        record = await project_registry.get_project(session, project)
+    record = await hierarchy.standing_project(database, project)
     obj = fga_ids.project_object(project)
 
     async def administers() -> None:
         await door_gates.require_relation(context, relation="can_administer", obj=obj)
 
-    await admit_change(context, manager=None if record is None else record.managed_by, obj=obj, verb=_DECLARES, at_its_door=administers)
+    await admit_change(context, manager=None if record is None else record.managed_by, obj=obj, verb=DECLARES_PROJECTS, at_its_door=administers)
     if record is None:
         raise ProjectNotFoundError(f"project not found: {project}")
     return record
@@ -374,12 +361,10 @@ async def set_project_policy(
     policy = await _set(
         database,
         control,
-        kind="project",
-        key=project,
+        on=record,
         compose=lambda stored: _record("project", project, body, existing=stored, uuid=None, buckets=buckets),
         actor=actor_of(context.token),
         announced=announced,
-        judged=record,
     )
     return _response(policy)
 
@@ -392,16 +377,10 @@ async def describe_project_policy(*, id: str, context: AuthzContextDep, database
     that applies git's declaration reads the policy of a project git declares.
     """
     project = _validated_project(id)
-    refused: PermissionDeniedError | None = None
-    try:
-        await door_gates.require_relation(context, relation="can_administer", obj=fga_ids.project_object(project))
-    except PermissionDeniedError as exc:
-        refused = exc
-    async with database.reading() as session:
-        registered = await project_registry.get_project(session, project)
-    if refused is not None and not (registered is not None and registered.managed_by == GIT and await declares(context, verb=_DECLARES)):
-        raise refused
-    if registered is None:
+    standing = partial(hierarchy.standing_project, database, project)
+    administers = partial(door_gates.require_relation, context, relation="can_administer", obj=fga_ids.project_object(project))
+    await admit_read(context, verb=DECLARES_PROJECTS, at_its_door=administers, standing=standing)
+    if await standing() is None:
         raise ProjectNotFoundError(f"project not found: {project}")
     return await _describe(database, kind="project", key=project, canonical=project, uuid=None)
 
@@ -421,7 +400,7 @@ async def delete_project_policy(
     estate may remove it, and its admins are refused 403 (code 15). A project that does not exist answers 404 to a caller
     who was admitted.
     """
-    return await _delete(database, control, context.token, kind="project", key=record.id, canonical=record.id, judged=record)
+    return await _delete(database, control, context.token, on=record)
 
 
 def _named_now(database: Database, records: list[PolicyRecord]) -> list[PolicyRecord]:

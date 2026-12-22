@@ -48,7 +48,7 @@ Two contracts stack here, and confusing them is how bugs happen:
   either backend call (`catalog.services.table_claims.mark`), which lands only on the row at the revision the door's
   resolution read with nothing else owed, so of N concurrent renames of one source exactly one marks and the rest answer
   409 code 14 before touching the backend; the mark records the destination, the location and where the table inherits
-  from (`tables.rename.RenameDetail`). No transaction is held across a store call: the rename makes its two
+  from (`tables.rename.RenameDetail`). A rename holds no transaction across a store call: it makes its two
   `__manifest` calls, then clears its step in a second statement (`table_claims.settle`, the row held under the
   destination's name from then on), and a failed retire or destination register puts the source back and withdraws
   the step (`table_claims.put_back`; `leave_to_the_catalog` where a call may have landed). **While the step is owed
@@ -1270,7 +1270,7 @@ governing their data. The project-scoped surface is the console's project page, 
   cron: nats-server 2.15.2 refuses a five-field one) adds the storage walk (discovery: `unregistered_datasets`,
   `absent_datasets` and the walk's own `incomplete` notes), then the trash purge that report certifies. The purge's gate
   (`purge.report_is_clean`) is the drift report alone (owner, 2026-11-10: "Drift report only"): no gating finding, no
-  category unavailable, no source incomplete, and storage walked (the hourly audit's report is refused). What is inside a live table, its unreferenced files, is no part of it:
+  category unavailable but those that judge only grants (`UNREAD_BY_THE_PURGE`), no source incomplete, and storage walked (the hourly audit's report is refused). What is inside a live table, its unreferenced files, is no part of it:
   it changes nothing about which bytes the purge deletes. The audit also holds an orphan check, a jittered time within
   a day out, for every live table holding neither a check's schedule nor a queued check. Each runs once per firing, on one replica
   whatever the replica count: its schedule fires on a subject of its own, and the queue holds one task per subject. The
@@ -1538,7 +1538,8 @@ governing their data. The project-scoped surface is the console's project page, 
   **Maintenance holds no OpenFGA credential** (ADR 0197): its drift reconciler reads the grant census and asks for its
   repairs at `/management/v1/grants` (`GET /census`, `POST /ghosts/revoke`, `POST /tenancy/rebuild`, `POST /links/rebuild`;
   `api/v1/endpoints/grant_reconcile.py`, judgement `services/grant_reconcile.py` and, for a lost link,
-  `api/authz/link_repair.py`, whose docstring argues each door that could race it), each asking `can_reconcile_grants`,
+  `api/authz/link_repair.py`; `docs/OPERATORS.md`, "Why a link repair cannot race another request", argues each request
+  that could, so change it with their write order), each asking `can_reconcile_grants`,
   which only the `reconciler` estate role opens. The census leaves out the deployment's own objects, and the catalog
   judges each candidate again on its own reads. A lost link is asked for from `unlinked_objects` and from
   `ungoverned_tables` (a table with no tuple at all; its own grants stay lost), and an object linked to another container
@@ -1550,7 +1551,8 @@ governing their data. The project-scoped surface is the console's project page, 
   `reconcile_source_unavailable` (source `fga:tuples`), its `reconcile_report` lists the eight categories built on the
   census as unavailable (`ghost_projects`, `ghost_warehouses`, `unreferenced_projects`, `untenanted_warehouses`,
   `ghost_tables`, `ghost_namespaces`, `ungoverned_tables`, `unlinked_objects`; their `maintenance_drift_items` series
-  absent, not 0), and the expired-trash purge waits, since it runs only on a report with no category unavailable. No alert
+  absent, not 0), and the expired-trash purge waits, since five of the eight are not in `purge.UNREAD_BY_THE_PURGE`
+  (`ghost_namespaces`, `unlinked_objects`, `untenanted_warehouses`, which judge only grants). No alert
   names it. `READ_MAX_PAGES` bounds one object's or one subject's read alone. Maintenance waits for the census and for a
   ghost's revoke up to the same deadline (`catalog_request_deadline_s`) and a small margin past it
   (`_PAST_THE_CATALOGS_DEADLINE_S`), so the catalog's own deadline answer arrives first; every other door ten seconds.

@@ -9,14 +9,13 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, nullcontext
-from functools import lru_cache
+from functools import lru_cache, partial
 from typing import Annotated, Final, Literal
 
 from fastapi import APIRouter, Depends, Query, Request
 from lance_namespace import (
     InvalidInputError,
     NamespaceNotFoundError,
-    PermissionDeniedError,
     ServiceUnavailableError,
     TableNotFoundError,
     UnauthenticatedError,
@@ -26,11 +25,11 @@ from pydantic import BaseModel, ConfigDict, SkipValidation
 
 from catalog.api import announcing, declared_grants
 from catalog.api.announcing import Announcer, AnnouncerDep
-from catalog.api.authz import decisions, door_gates, grant_authority, userset_members
+from catalog.api.authz import decisions, door_gates, grant_authority, hierarchy, userset_members
 from catalog.api.authz.context import AuthzContext, AuthzContextDep
 from catalog.api.authz.objects import listed_object
 from catalog.api.authz.rungs import DECLARED_GRANTS_SUFFIX, MOST_TABLES_IN_A_BATCH, UUID_KEYED
-from catalog.api.declared import admit_change, declares
+from catalog.api.declared import DECLARES_WAREHOUSES, admit_change, admit_read
 from catalog.api.dependencies import DatabaseDep, FgaClientDep, Resolver, ResolverDep, SettingsDep, TrashedUuidQuery
 from catalog.api.pagination import ListLimit
 from catalog.api.security import actor_of
@@ -60,20 +59,15 @@ from catalog.schemas import (
     SelfViewItem,
 )
 from catalog.services import scoped_grants, subject_tuples, trash_doors
-from catalog.services.registries import GIT
 from catalog.services.row_holds import GrantedTuple, standing_while_granted
 from lakehouse.database import Database
 from lakehouse.governed import fga_ids, fga_model, fga_reads, fga_writes
 from lakehouse.governed.audit import AuditAction, AuditOutcome, audit
 from lakehouse.governed.door_caller import caller_subject
 from lakehouse.governed.settings import FgaSettings
-from lakehouse.records import warehouse_records
 
 
 log = logging.getLogger(__name__)
-
-#: What makes a caller the declaring identity for a warehouse, asked on the estate root (ADR 0235).
-_DECLARES_WAREHOUSES: Final = "can_declare_warehouses"
 
 #: Whether the route's gate admitted the caller as the declaring identity, whose change is recorded as git's.
 DeclaringDep = Annotated[bool, Depends(grant_authority.admitted_as_declaring)]
@@ -1486,13 +1480,6 @@ async def get_namespace_managed_access(*, id: str, client: FgaClientDep, setting
     return await _read_managed_access(client, settings, resolver, fga_type="namespace", id=id)
 
 
-async def _manager_of(database: Database, warehouse_id: str) -> str | None:
-    """The `managed_by` of the warehouse, or `None` where its own doors manage it or it has no row."""
-    async with database.reading() as session:
-        record = await warehouse_records.get_warehouse(session, warehouse_id)
-    return None if record is None else record.managed_by
-
-
 @warehouse_router.post("/{id}/managed-access/describe")
 async def get_warehouse_managed_access(
     *,
@@ -1507,11 +1494,8 @@ async def get_warehouse_managed_access(
     False where authorization is off. Refused with 503 when the authorization service does not answer.
     """
     warehouse_id = fga_ids.canonical_object_id(parse_identifier(id))
-    try:
-        await door_gates.require_relation(context, relation="can_get_metadata", obj=fga_ids.warehouse_object(warehouse_id))
-    except PermissionDeniedError:
-        if await _manager_of(database, warehouse_id) != GIT or not await declares(context, verb=_DECLARES_WAREHOUSES):
-            raise
+    may_read = partial(door_gates.require_relation, context, relation="can_get_metadata", obj=fga_ids.warehouse_object(warehouse_id))
+    await admit_read(context, verb=DECLARES_WAREHOUSES, at_its_door=may_read, standing=partial(hierarchy.standing_warehouse, database, warehouse_id))
     return await _read_managed_access(context.client, context.settings, resolver, fga_type="warehouse", id=id)
 
 
@@ -1579,5 +1563,6 @@ async def set_warehouse_managed_access(
     async def may_set() -> None:
         await door_gates.require_relation(context, relation="can_set_managed_access", obj=obj)
 
-    await admit_change(context, manager=await _manager_of(database, warehouse_id), obj=obj, verb=_DECLARES_WAREHOUSES, at_its_door=may_set)
+    record = await hierarchy.standing_warehouse(database, warehouse_id)
+    await admit_change(context, manager=None if record is None else record.managed_by, obj=obj, verb=DECLARES_WAREHOUSES, at_its_door=may_set)
     return await _set_managed_access(context, announcer=announcer, resolver=resolver, fga_type="warehouse", id=id, enabled=body.enabled)

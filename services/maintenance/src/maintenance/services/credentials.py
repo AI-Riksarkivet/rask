@@ -5,7 +5,8 @@ dataset: maintenance's own session reaches the whole estate, so signing with it 
 """
 
 import logging
-from functools import cache
+from collections.abc import Callable
+from functools import cache, partial
 from time import monotonic
 from typing import TYPE_CHECKING, Any, Final, Literal
 from urllib.parse import quote
@@ -459,56 +460,48 @@ def revoke_ghosts(settings: MaintenanceCatalogDoor, objects: list[str], *, limit
     """Have the catalog revoke every grant on each of `objects` that names nothing in its registries.
 
     It judges each again, and ends at most `limit` objects in all, counting those beneath a namespace.
-
-    Raises:
-        VendingNotDirect: No catalog door is configured.
-        MaintenanceDenied: This identity may not reconcile grants (403).
-        UnsendableRequest: `objects` is empty or longer than one request takes; nothing is sent.
-        VendUndecided: The door could not be asked or decided nothing.
     """
-    answer = "a ghost's revoke"
-    try:
-        body = GhostRevokeRequest(objects=objects, limit=limit)
-    except ValidationError as exc:
-        raise _not_a_request(exc, answer=answer, asked_for=_ESTATE_GRANTS) from exc
-    door = _grants_door(settings, act="/ghosts/revoke", answer=answer, body=body, wait_s=_past_the_catalogs_deadline(settings))
-    return _parsed(_answered(settings, door), GhostRevokeResponse, asked_for=door.asked_for)
+    request = partial(GhostRevokeRequest, objects=objects, limit=limit)
+    wait_s = _past_the_catalogs_deadline(settings)
+    return _changed_grants(settings, request, GhostRevokeResponse, act="/ghosts/revoke", answer="a ghost's revoke", wait_s=wait_s)
 
 
 def rebuild_tenancy(settings: MaintenanceCatalogDoor, warehouses: list[str]) -> TenancyRebuildResponse:
-    """Have the catalog write the missing grant that places each of `warehouses` in the project its record names.
-
-    Raises:
-        VendingNotDirect: No catalog door is configured.
-        MaintenanceDenied: This identity may not reconcile grants (403).
-        UnsendableRequest: `warehouses` is empty or longer than one request takes; nothing is sent.
-        VendUndecided: The door could not be asked or decided nothing.
-    """
-    answer = "a tenancy rebuild"
-    try:
-        body = TenancyRebuildRequest(warehouses=warehouses)
-    except ValidationError as exc:
-        raise _not_a_request(exc, answer=answer, asked_for=_ESTATE_GRANTS) from exc
-    door = _grants_door(settings, act="/tenancy/rebuild", answer=answer, body=body)
-    return _parsed(_answered(settings, door), TenancyRebuildResponse, asked_for=door.asked_for)
+    """Have the catalog write the missing grant that places each of `warehouses` in the project its record names."""
+    request = partial(TenancyRebuildRequest, warehouses=warehouses)
+    return _changed_grants(settings, request, TenancyRebuildResponse, act="/tenancy/rebuild", answer="a tenancy rebuild", wait_s=_TIMEOUT_SECONDS)
 
 
 def rebuild_links(settings: MaintenanceCatalogDoor, objects: list[str]) -> LinkRebuildResponse:
-    """Have the catalog write the missing link between each of `objects` and its container. It judges each again.
+    """Have the catalog write the missing link between each of `objects` and its container. It judges each again."""
+    request = partial(LinkRebuildRequest, objects=objects)
+    wait_s = _past_the_catalogs_deadline(settings)
+    return _changed_grants(settings, request, LinkRebuildResponse, act="/links/rebuild", answer="a link rebuild", wait_s=wait_s)
+
+
+def _changed_grants[AnswerT: BaseModel](
+    settings: MaintenanceCatalogDoor,
+    request: Callable[[], GhostRevokeRequest | LinkRebuildRequest | TenancyRebuildRequest],
+    model: type[AnswerT],
+    *,
+    act: str,
+    answer: str,
+    wait_s: float,
+) -> AnswerT:
+    """The catalog's answer, as `model`, to the change of the estate's grants that `request` builds.
 
     Raises:
         VendingNotDirect: No catalog door is configured.
         MaintenanceDenied: This identity may not reconcile grants (403).
-        UnsendableRequest: `objects` is empty or longer than one request takes; nothing is sent.
+        UnsendableRequest: The request names nothing, or more than one request takes; nothing is sent.
         VendUndecided: The door could not be asked or decided nothing.
     """
-    answer = "a link rebuild"
     try:
-        body = LinkRebuildRequest(objects=objects)
+        body = request()
     except ValidationError as exc:
         raise _not_a_request(exc, answer=answer, asked_for=_ESTATE_GRANTS) from exc
-    door = _grants_door(settings, act="/links/rebuild", answer=answer, body=body, wait_s=_past_the_catalogs_deadline(settings))
-    return _parsed(_answered(settings, door), LinkRebuildResponse, asked_for=door.asked_for)
+    door = _grants_door(settings, act=act, answer=answer, body=body, wait_s=wait_s)
+    return _parsed(_answered(settings, door), model, asked_for=door.asked_for)
 
 
 #: What a grant door is asked about, as a refusal names it.

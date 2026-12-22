@@ -33,7 +33,7 @@ from catalog.api import idempotency as idem
 from catalog.api.announcing import Announcer, AnnouncerDep, Filing
 from catalog.api.authz import decisions, door_gates, hierarchy, object_grants, objects, visible_pages, warehouse_grants
 from catalog.api.authz.context import AuthzContext, AuthzContextDep
-from catalog.api.declared import Author, admit_change, author_of, declares, refuse_what_git_declares
+from catalog.api.declared import DECLARES_WAREHOUSES, Author, admit_change, admit_read, author_of, refuse_what_git_declares
 from catalog.api.dependencies import (
     ControlEmitterDep,
     DatabaseDep,
@@ -117,8 +117,6 @@ _LISTING: Final = "warehouses"
 _TRASH_LISTING: Final = "warehouse-trash"
 
 _ID_RE = CONTROL_ID_RE
-#: Held on the estate by the identity that applies the warehouses declared in git (ADR 0235).
-_DECLARES: Final = "can_declare_warehouses"
 #: Held on the estate by who may give a project a bucket that already stands and carries no warehouse's mark.
 _ADOPTS_BUCKET: Final = "can_adopt_bucket"
 
@@ -163,7 +161,7 @@ async def create_warehouse(
     wanted = wanted_warehouse(context.settings, body)
     await hierarchy.require_project_exists(database, wanted.project)
     if wanted.claim is not None:
-        await door_gates.require_relation(context, relation=_DECLARES, obj=context.settings.fga_root_object)
+        await door_gates.require_relation(context, relation=DECLARES_WAREHOUSES, obj=context.settings.fga_root_object)
     else:
         await door_gates.require_can_create_warehouse(context, project=wanted.project)
         if body.protected is not None:
@@ -618,16 +616,10 @@ async def get_warehouse(*, warehouse_id: str, context: AuthzContextDep, database
     Requires `can_get_metadata` on the warehouse. One that is managed by a declaration can also be read by the identity that
     applies the declaration. Refused with 404 when the caller may read it and it does not exist.
     """
-    refused: PermissionDeniedError | None = None
-    try:
-        await door_gates.require_relation(context, relation="can_get_metadata", obj=fga_ids.warehouse_object(warehouse_id))
-    except PermissionDeniedError as exc:
-        refused = exc
-    async with database.reading() as session:
-        record = await warehouse_records.get_warehouse(session, warehouse_id)
-    if refused is not None and not (record is not None and record.managed_by == GIT and await declares(context, verb=_DECLARES)):
-        raise refused
-    if record is None:
+    standing = partial(hierarchy.standing_warehouse, database, warehouse_id)
+    may_read = partial(door_gates.require_relation, context, relation="can_get_metadata", obj=fga_ids.warehouse_object(warehouse_id))
+    await admit_read(context, verb=DECLARES_WAREHOUSES, at_its_door=may_read, standing=standing)
+    if (record := await standing()) is None:
         raise WarehouseNotFoundError(f"warehouse not found: {warehouse_id}")
     return WarehouseResponse.of(record)
 
@@ -703,7 +695,7 @@ async def _set_warehouse_status(
         except PermissionDeniedError as exc:
             raise WarehouseNotFoundError(f"warehouse not found: {warehouse_id}") from exc
 
-    await admit_change(context, manager=record.managed_by, obj=fga_ids.warehouse_object(warehouse_id), verb=_DECLARES, at_its_door=may_create)
+    await admit_change(context, manager=record.managed_by, obj=fga_ids.warehouse_object(warehouse_id), verb=DECLARES_WAREHOUSES, at_its_door=may_create)
     updated = await change_warehouse_status(database, control, warehouse_id, status=status, actor=actor_of(context.token), judged=record)
     return WarehouseResponse.of(updated)
 
@@ -807,7 +799,7 @@ async def _changeable(record: WarehouseRecord | None, warehouse_id: str, context
         except PermissionDeniedError as exc:
             raise WarehouseNotFoundError(f"warehouse not found: {warehouse_id}") from exc
 
-    await admit_change(context, manager=record.managed_by, obj=fga_ids.warehouse_object(warehouse_id), verb=_DECLARES, at_its_door=administers)
+    await admit_change(context, manager=record.managed_by, obj=fga_ids.warehouse_object(warehouse_id), verb=DECLARES_WAREHOUSES, at_its_door=administers)
     return record
 
 

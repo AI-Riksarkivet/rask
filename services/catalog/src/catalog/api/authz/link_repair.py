@@ -5,32 +5,8 @@ the catalog can write it without a decision by anybody; it never writes a grant.
 another container is left alone, since a second one would let the readers of two containers in.
 
 What maintenance asks for is out of date by the time it arrives, so each object is judged again with its row locked, and
-the tuples are read and written before the lock goes. The lock is enough because every request that moves or ends an object
-writes its row, and after that reads, or reads again, the tuples it moves or revokes. It therefore either came first, and
-the row says so, or it waits here for the row and then finds the tuples written:
-
-- A create, declare or register owes its step on the table's row until the tuples are written or, when it is undone, until
-  the row goes. A table that owes a step is refused.
-- A rename owes its step before it moves the `parent` tuple and until it wrote the `child` tuple on the destination. The
-  row's revision tells a finished rename from none.
-- A drop, a cascade, a deregister and a warehouse's delete mark a table before they take its name away, and revoke its
-  tuples afterwards. An undrop moves the revision too. While a table's row is unchanged its namespace also stands: a drop
-  of the namespace alone is refused, and a cascade marks the table first.
-- The catalog's timer acts only on a row that owes a step.
-
-A namespace is never renamed and may have no row to lock, so it is claimed first, as the ghosts' repair does
-(`namespace_judgements`). The claim is committed by itself: a delete that finds no row waits for nobody.
-
-- A drop into the trash, an undrop and another repair are refused by the claim, or refuse it.
-- A final drop, its cascade and a warehouse's delete (`object_grants.end_removed_subtree`) take a namespace out of its
-  index, delete the `child` tuple of the topmost one, then delete each one's row, and then read its tuples again and revoke
-  them. They delete a row whatever it holds, so the namespace is looked up in its index once its row is locked, and is
-  refused when it has left. A repair that found it there may write the `child` tuple back after it was deleted. It still
-  holds the row then, so the delete of the row waits for it, and the read that follows finds both tuples.
-- The fence of a drop is kept off as well (`namespace_fences.keep_out_drops`), on the namespace and all above it. A
-  warehouse's delete raises none, and the lookup and the row alone decide against it.
-- A create writes its `child` tuple last, once the index names the namespace. The repair may write the same one before it.
-  A create that is undone raises the fence, takes the namespace out of its index, and then revokes.
+the tuples are written before the lock goes; a namespace may have no row, so it is claimed first. `docs/OPERATORS.md` says
+why no request that moves or ends the object gets past that ("Why a link repair cannot race another request").
 """
 
 import uuid as uuids

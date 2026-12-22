@@ -20,11 +20,11 @@ from pydantic import BaseModel, Field
 from maintenance.services import drain
 from maintenance.services.credentials import MaintenanceDenied, TableNotGoverned, UnsendableRequest, VendUndecided, rebuild_links, revoke_ghosts
 from maintenance.services.outcomes import Refused, named
+from maintenance.services.reconcile import ReconcileReport, UnlinkedObject
 
 
 if TYPE_CHECKING:
     from maintenance.core.config import MaintenanceSettings
-    from maintenance.services.reconcile import ReconcileReport
 
 
 log = logging.getLogger(__name__)
@@ -32,7 +32,7 @@ log = logging.getLogger(__name__)
 
 #: The report categories that name an object which is gone. A new category is not acted on until it is added here.
 _REVOCABLE: tuple[str, ...] = ("ghost_projects", "ghost_warehouses", "ghost_tables", "ghost_namespaces")
-#: The categories whose objects stand and get their link back (`plan_links`).
+#: The categories whose objects stand and get their link back.
 _RELINKED: tuple[str, ...] = ("unlinked_objects", "ungoverned_tables")
 
 #: Why each other category is never acted on.
@@ -112,16 +112,14 @@ def plan_repair(report: ReconcileReport) -> tuple[list[RevokedObject], dict[str,
 
 def plan_links(report: ReconcileReport) -> list[LinkedObject]:
     """The objects whose lost link the catalog can write back, each with the tuples it lacks."""
-    unlinked = [(finding.fga_object, finding.container, finding.missing) for finding in report.unlinked_objects if not finding.linked_elsewhere]
-    ungoverned = [
-        (finding.fga_object, finding.container, finding.missing)
-        for finding in report.ungoverned_tables
-        if finding.fga_object is not None and finding.container is not None
-    ]
     planned: list[LinkedObject] = []
-    for obj, container, missing in [*unlinked, *ungoverned]:
-        edges = {"parent": f"{container} parent {obj}", "child": f"{obj} child {container}"}
-        planned.append(LinkedObject(fga_object=obj, written=[edges[half] for half in missing]))
+    for category in _RELINKED:
+        for finding in getattr(report, category):
+            obj, container = finding.fga_object, finding.container
+            if obj is None or container is None or (isinstance(finding, UnlinkedObject) and finding.linked_elsewhere):
+                continue
+            edges = {"parent": f"{container} parent {obj}", "child": f"{obj} child {container}"}
+            planned.append(LinkedObject(fga_object=obj, written=[edges[half] for half in finding.missing]))
     return planned
 
 

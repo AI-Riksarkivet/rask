@@ -471,12 +471,10 @@ def _ungoverned_tables(sources: Sources) -> list[UngovernedTable]:
 
 def _missing_halves(sources: Sources, obj: str, container: str) -> list[Literal["parent", "child"]]:
     """The halves of the link between `obj` and `container` that OpenFGA lacks."""
-    parents = (sources.tuples.parents if sources.tuples else None) or {}
-    named_by = (sources.tuples.named_by if sources.tuples else None) or {}
     missing: list[Literal["parent", "child"]] = []
-    if container not in parents.get(obj, []):
+    if container not in sources.parents.get(obj, []):
         missing.append("parent")
-    if container not in named_by.get(obj, []):
+    if container not in sources.named_by.get(obj, []):
         missing.append("child")
     return missing
 
@@ -489,10 +487,8 @@ def _namespace_objects(sources: Sources) -> dict[str, str]:
 def _unlinked_objects(sources: Sources, *, warehouses: set[str]) -> list[UnlinkedObject]:
     """The standing tables and namespaces that lack a half of their link, or have a `parent` tuple naming another container.
 
-    Each stood under one name before the census and after it. One that a request is moving or ending as the rows are read is
-    left out. Two that a request was still writing as the census read them are reported all the same, and the catalog
-    answers that their link stands: a namespace between its index entry and its `child` tuple, and a table renamed into
-    another namespace, between its new name and the `child` tuple there, when the rename ended before the rows were read.
+    One that a request is moving or ending as the rows are read is left out. An object a request was still writing may be
+    reported; the catalog judges it again and answers that its link stands.
     """
     grants = _by_type(sources, "table")
     settled, names = sources.settled_tables or {}, sources.namespaces_after or {}
@@ -505,13 +501,12 @@ def _unlinked_objects(sources: Sources, *, warehouses: set[str]) -> list[Unlinke
     settled_namespaces = sources.settled_namespaces or set()
     standing |= {f"namespace:{uuid}": name for uuid, name in names.items() if uuid in settled_namespaces and before.get(uuid) == name}
     containers = _namespace_objects(sources) | {warehouse: f"warehouse:{warehouse}" for warehouse in warehouses}
-    parents = (sources.tuples.parents if sources.tuples else None) or {}
     findings: list[UnlinkedObject] = []
     for obj, name in sorted(standing.items()):
         if (container := containers.get(name.rpartition(CATALOG_DELIMITER)[0])) is None:
             continue
         missing = _missing_halves(sources, obj, container)
-        elsewhere = sorted(set(parents.get(obj, [])) - {container})
+        elsewhere = sorted(set(sources.parents.get(obj, [])) - {container})
         if missing or elsewhere:
             kind, _, key = obj.partition(":")
             findings.append(
@@ -611,6 +606,16 @@ class Sources(BaseModel):
     buckets: list[str] | None = None
     buckets_error: str | None = None
     incomplete: list[IncompleteScan] = Field(default_factory=list)
+
+    @property
+    def parents(self) -> dict[str, list[str]]:
+        """The containers each object's `parent` tuples name; empty where the census was not read or names none."""
+        return (self.tuples.parents if self.tuples else None) or {}
+
+    @property
+    def named_by(self) -> dict[str, list[str]]:
+        """The containers whose `child` tuples name each object; empty as `parents` is."""
+        return (self.tuples.named_by if self.tuples else None) or {}
 
     def live_tables(self) -> dict[str, str] | None:
         """Each live table's location by its uuid, or `None` unless every root and every row was read."""

@@ -7,6 +7,7 @@ identity that applies the declaration decides who is in it.
 
 import logging
 import uuid
+from functools import partial
 from typing import TYPE_CHECKING, Final
 
 from fastapi import APIRouter, Response, status
@@ -17,7 +18,7 @@ from catalog.api.announcing import AnnouncerDep
 from catalog.api.authz import decisions, door_gates, grant_authority
 from catalog.api.authz.context import AuthzContext, AuthzContextDep
 from catalog.api.authz.hierarchy import ContainerHoldsError
-from catalog.api.declared import admit_change, declares
+from catalog.api.declared import admit_change, admit_read, declares
 from catalog.api.dependencies import ControlEmitterDep, DatabaseDep
 from catalog.api.security import actor_of
 from catalog.api.v1.endpoints.members import ProjectId
@@ -99,14 +100,13 @@ async def _role_gate(*, context: AuthzContext, database: Database, project_id: s
     The declaring identity may also read a role git declares.
     """
     missing = RoleNotFoundError(f"role not found: {role_id}")
-    refused: PermissionDeniedError | None = None
+    standing = partial(_standing_role, database, project_id, role_id)
+    may_read = partial(door_gates.require_relation, context, relation=relation, obj=roles.role_object(role_id))
     try:
-        await door_gates.require_relation(context, relation=relation, obj=roles.role_object(role_id))
+        await admit_read(context, verb=_DECLARES, at_its_door=may_read, standing=standing)
     except PermissionDeniedError as exc:
-        refused = exc
-    role = await _standing_role(database, project_id, role_id)
-    if refused is not None and not (role is not None and role.managed_by == GIT and await declares(context, verb=_DECLARES)):
-        raise missing from refused
+        raise missing from exc
+    role = await standing()
     if role is None:
         raise missing
     return decisions.require_fga(context.settings, context.client, feature="roles"), role

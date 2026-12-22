@@ -270,10 +270,11 @@ page in that time is answered 503 (code 17) and logged `openfga_census_deadline_
 maintenance logs `reconcile_source_unavailable` with source `fga:tuples`, its `reconcile_report` lists the eight
 categories built on the census as unavailable (`ghost_projects`, `ghost_warehouses`, `unreferenced_projects`,
 `untenanted_warehouses`, `ghost_tables`, `ghost_namespaces`, `ungoverned_tables`, `unlinked_objects`; their
-`maintenance_drift_items` series are absent, not 0), and the expired-trash purge waits, as it does on any report with a
-category unavailable. No alert fires on it: read those log lines. The bound moves with the chart's
-`catalog.requestDeadlineSeconds`, which sets the catalog's deadline and, with a few seconds' margin, maintenance's wait
-for the answer.
+`maintenance_drift_items` series are absent, not 0), and the expired-trash purge waits, as it does whenever a category
+other than `ghost_namespaces`, `unlinked_objects` and `untenanted_warehouses` is unavailable. Those three judge only
+grants, which change neither the bytes the purge deletes nor the live tables it checks them against. No alert fires on
+it: read those log lines. The bound moves with the chart's `catalog.requestDeadlineSeconds`, which sets the catalog's
+deadline and, with a few seconds' margin, maintenance's wait for the answer.
 
 **A table or namespace that lost its link to its container** is named under `unlinked_objects`: OpenFGA lacks its
 `parent` tuple, or the container's `child` tuple that names it, so the container's readers cannot read it. With
@@ -286,6 +287,36 @@ readers in. It is reported and never asked for: find out from the audit trail wh
 A table that holds no tuple at all is under `ungoverned_tables` instead, and the same repair writes its link back, so its
 container's readers read it again. A grant made on the table itself, its owner's included, is not restored: make it
 again. A table without a uuid is only reported. Neither finding holds up the trash purge.
+
+**Why a link repair cannot race another request.** The catalog locks each object's row, judges the object again, and
+writes the tuples before it lets the row go. Every request that moves or ends an object writes its row, and after that
+reads, or reads again, the tuples it moves or revokes. So it either came first, and the row says so, or it waits for the
+row and then finds the tuples written.
+
+A table is judged on its row, and one that has none is refused:
+
+- A create, declare or register owes its step on the row until the tuples are written or, when it is undone, until the row
+  goes. A table that owes a step is refused.
+- A rename owes its step from before it moves the `parent` tuple until it has written the `child` tuple on the
+  destination. The row's revision tells a finished rename from none.
+- A drop, a cascade, a deregister and a warehouse's delete mark the table before they take its name away, and revoke its
+  tuples afterwards. An undrop moves the revision too. While a table's row is unchanged its namespace also stands: a drop
+  of the namespace alone is refused, and a cascade marks the table first.
+- The catalog's timer acts only on a row that owes a step.
+
+A namespace is never renamed and may have no row to lock, so the repair claims it first, as the ghosts' repair does. The
+claim is committed by itself, since a delete that finds no row waits for nobody:
+
+- A drop into the trash, an undrop and another repair are refused by the claim, or refuse it.
+- A final drop, its cascade and a warehouse's delete take a namespace out of its index, delete the `child` tuple of the
+  topmost one, delete each one's row, and then read its tuples again and revoke them. They delete a row whatever it holds,
+  so the repair looks the namespace up in its index once it holds the row, and refuses one that has left. A repair that
+  found it there may write the `child` tuple back after it was deleted. It still holds the row then, so the delete of the
+  row waits for it, and the read that follows finds both tuples.
+- The repair also keeps off the fence a drop raises, on the namespace and all above it. A warehouse's delete raises none,
+  and the lookup and the row alone decide against it.
+- A create writes its `child` tuple last, once the index names the namespace. The repair may write the same one before it.
+  A create that is undone raises the fence, takes the namespace out of its index, and then revokes.
 
 **Reading whether it converged.** A tenant resource says so itself: its `Ready` condition is true once the catalog holds
 what it declares, and otherwise names the reason and the catalog's own refusal (`kubectl get lakehouseprojects,lakehousewarehouses,lakehouseroles,lakehousegrants -A`,

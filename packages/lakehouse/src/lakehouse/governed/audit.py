@@ -111,9 +111,8 @@ def audit(
         resource: The object acted on, spelled as the object its grants are held by, so one query joins every act on it.
             For a judgement of a name that has no object yet, the name's label (`fga_ids.addressed_object`).
         fields: The fields of the action's model in `audit_records`, each recorded as `audit.<name>`; one that is `None` is
-            left out. A field the model does not hold is recorded and logged as an error, which fails the test it happens in.
-            One named like a field every record carries (`format`, `trace_id`, `route`) is dropped, so a record always says
-            which door it came through.
+            left out. A field the model does not hold is recorded and logged as an error. One named like a field every record
+            carries (`format`, `trace_id`, `route`) is dropped, so a record always says which door it came through.
     """
     if not _log.isEnabledFor(logging.INFO):
         return

@@ -22,6 +22,9 @@ from catalog.services.table_claims import ResolvedTable
 from lakehouse.database import Database
 from lakehouse.governed import fga_ids
 from lakehouse.problems.ns_errors import ProblemExtensions
+from lakehouse.records import warehouse_records
+from lakehouse.records.project_records import ProjectRecord
+from lakehouse.records.warehouse_records import WarehouseRecord
 
 
 __all__ = [
@@ -39,6 +42,8 @@ __all__ = [
     "require_parent_exists",
     "require_project_exists",
     "require_table_unprotected",
+    "standing_project",
+    "standing_warehouse",
 ]
 
 
@@ -158,10 +163,20 @@ async def require_project_exists(database: Database, project: str) -> None:
     Raises:
         ProjectNotFoundError: The project is absent or being deleted.
     """
-    async with database.reading() as session:
-        record = await project_registry.get_project(session, project)
-    if record is None:
+    if await standing_project(database, project) is None:
         raise project_not_found(project)
+
+
+async def standing_project(database: Database, project: str) -> ProjectRecord | None:
+    """The project's record, read in a transaction of its own; `None` when there is none or its delete has started."""
+    async with database.reading() as session:
+        return await project_registry.get_project(session, project)
+
+
+async def standing_warehouse(database: Database, warehouse_id: str) -> WarehouseRecord | None:
+    """The warehouse's record, read in a transaction of its own; `None` when there is none."""
+    async with database.reading() as session:
+        return await warehouse_records.get_warehouse(session, warehouse_id)
 
 
 def project_not_found(project: str) -> ProjectNotFoundError:

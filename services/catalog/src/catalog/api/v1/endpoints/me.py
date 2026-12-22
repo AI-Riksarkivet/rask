@@ -97,19 +97,24 @@ async def get_me(context: AuthzContextDep, database: DatabaseDep) -> MeResponse:
     if context.token is None:
         raise UnauthenticatedError("authentication required")
     await _record_sighting(database, context.token)
-    name, email = _claim(context.token, "name"), _claim(context.token, "email")
-    if (client := decisions.wired(context.settings, context.client)) is None:
-        # With authorization off no endpoint refuses anybody, so the caller can do everything.
+    caller = context.token
+
+    def described(*, estate_admin: bool, can_create_project: bool, projects: list[MeProject], unanswered: list[MeLookup]) -> MeResponse:
         return MeResponse(
-            sub=context.token.subject,
-            name=name,
-            email=email,
-            estate_admin=True,
-            can_create_project=True,
-            projects=[],
+            sub=caller.subject,
+            name=_claim(caller, "name"),
+            email=_claim(caller, "email"),
+            estate_admin=estate_admin,
+            can_create_project=can_create_project,
+            projects=projects,
             catalog_version=context.settings.image_version or None,
             read_only=context.settings.maintenance_read_only,
+            unanswered=unanswered,
         )
+
+    if (client := decisions.wired(context.settings, context.client)) is None:
+        # With authorization off no endpoint refuses anybody, so the caller can do everything.
+        return described(estate_admin=True, can_create_project=True, projects=[], unanswered=[])
     # The admin list before the member list, so that running out of time costs the weaker one.
     deadline = asyncio.get_running_loop().time() + _LOOKUP_BUDGET_SECONDS
     estate_admin = await _estate_standing(client, context.settings, context.token.subject, relation="can_administer_estate", deadline=deadline)
@@ -126,14 +131,9 @@ async def get_me(context: AuthzContextDep, database: DatabaseDep) -> MeResponse:
     projects = [MeProject(project=p, role="admin") for p in admin_ids or []]
     admin_set = set(admin_ids or [])
     projects += [MeProject(project=p, role="member") for p in member_ids or [] if p not in admin_set]
-    return MeResponse(
-        sub=context.token.subject,
-        name=name,
-        email=email,
+    return described(
         estate_admin=bool(estate_admin),
         can_create_project=bool(can_create_project),
         projects=projects,
-        catalog_version=context.settings.image_version or None,
-        read_only=context.settings.maintenance_read_only,
         unanswered=[lookup for lookup, answer in looked_up.items() if answer is None],
     )
