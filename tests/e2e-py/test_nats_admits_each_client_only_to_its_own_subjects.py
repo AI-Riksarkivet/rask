@@ -290,7 +290,7 @@ async def _an_id_another_message_holds_is_not_delivered(session: Bus, user: str,
     """
     event = _lane_event(probe=user)
     other = {"specversion": "1.0", "id": event.id, "source": "rask/lane", "type": "rask.test.lane.v1", "data": {"probe": "another publisher"}}
-    await squatter.js.publish(topic, json.dumps(other).encode(), timeout=5, headers={"Nats-Msg-Id": event.id})
+    await squatter.publish(topic, json.dumps(other).encode(), timeout=5, headers={"Nats-Msg-Id": event.id})
     try:
         await publish_event(session, event, topic=topic, timeout_seconds=5)
     except BusUnavailableError:
@@ -492,7 +492,7 @@ async def _a_bus_holding_events_and_other_subscribers(bus: Rig, home: Path, rig:
     catalog = await bus.client("catalog", answer_within=10.0)
     try:
         for n in range(_HELD_BEFORE):
-            await catalog.js.publish(LINEAGE_TOPIC, json.dumps(_lane_event(held=str(n)).as_wire()).encode(), timeout=10)
+            await catalog.publish(LINEAGE_TOPIC, json.dumps(_lane_event(held=str(n)).as_wire()).encode(), timeout=10)
     finally:
         await catalog.close()
     return findings
@@ -635,7 +635,7 @@ async def _a_pod_presents_only_its_token(bus: Rig) -> list[str]:
 async def _owner_publish(client: Client, user: str, subject: str) -> list[str]:
     """Publish to a subject that `user` may publish. Returns a finding if it is refused."""
     try:
-        await client.js.publish(subject, json.dumps({"probe": user}).encode(), timeout=3)
+        await client.publish(subject, json.dumps({"probe": user}).encode(), timeout=3)
     except APIError as exc:
         # An answer from the stream shows that the publish was allowed. A task subject keeps one message, which an earlier
         # probe already put there.
@@ -806,7 +806,7 @@ async def _the_catalogs_control_lane(bus: Rig, publisher: Bus, rig: Client, capl
         raw = await bus.client("catalog", answer_within=10.0)
         try:
             for body, headers in _STATUS_HEADED:
-                await raw.js.publish(CONTROL_TOPIC, body, timeout=10, headers=headers)
+                await raw.publish(CONTROL_TOPIC, body, timeout=10, headers=headers)
             second = await _publish_control(publisher, 5, "behind-a-status-header")
             wanted = first + [""] * len(_STATUS_HEADED) + second
             for replica in following:

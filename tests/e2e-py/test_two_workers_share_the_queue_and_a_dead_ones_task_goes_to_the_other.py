@@ -1404,7 +1404,7 @@ class _Announcements(_StoreEvents):
         )
         self._loops.append(asyncio.create_task(worker.run_arrivals()))
         catalog = await self.fleet.client(_CATALOG, answer_within=10.0)
-        await catalog.js.publish("lineage.events.v1", body, timeout=10)
+        await catalog.publish("lineage.events.v1", body, timeout=10)
 
     async def settled_after(self, deliveries: int, seconds: float) -> bool:
         """Whether, within `seconds`, the announcement had been handled `deliveries` times and none was outstanding."""
@@ -1500,7 +1500,7 @@ async def test_a_replica_whose_commit_lane_is_on_holds_the_pass_an_announced_wri
 
     async with AsyncExitStack() as stack:
         await _start_replica(stack, settings, fleet.bus)
-        await catalog.js.publish("lineage.events.v1", body, timeout=10)
+        await catalog.publish("lineage.events.v1", body, timeout=10)
         passed = await _until(held, 30)
 
     assert passed, "a replica whose commit lane is on held no pass for the write the catalog announced"
@@ -2100,7 +2100,7 @@ class _Backlog:
         if with_a_store_event:
             rig = await self.fleet.rig()
             store = await self.fleet.client(_STORE)
-            await store.js.publish("store.events", _write_event("t/data/a.lance"), timeout=10)
+            await store.publish("store.events", _write_event("t/data/a.lance"), timeout=10)
             events = await rig.js.pull_subscribe_bind(durable="maintenance-store-events", stream=STORE_EVENTS_STREAM)
             await (await events.fetch(1, timeout=5))[0].nak()
             await events.fetch(1, timeout=5)

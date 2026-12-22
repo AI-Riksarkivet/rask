@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any, Final, Self
 
 import nats
 import nkeys
+from bus import publish_stored
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -43,6 +44,7 @@ if TYPE_CHECKING:
     from collections.abc import Generator, Mapping
 
     from nats.aio.client import Client as NatsClient
+    from nats.js.api import PubAck
 
 
 #: The directory with the binaries (`nsc`, `nats-server`, `bus-signer`, `job/nats`, `box/nats`) and `images.json`.
@@ -1145,6 +1147,10 @@ class Client:
         except TimeoutError, NoRespondersError:
             return None
         return json.loads(reply.data)
+
+    async def publish(self, subject: str, payload: bytes, *, timeout: float, headers: dict[str, str] | None = None) -> PubAck:
+        """Publish to a stream, as `bus.publish_stored` does."""
+        return await publish_stored(self.js, subject, payload, timeout=timeout, headers=headers)
 
     async def close(self) -> None:
         await self.nc.close()

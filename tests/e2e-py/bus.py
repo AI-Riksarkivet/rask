@@ -16,12 +16,15 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import nats
-from nats.js.errors import NotFoundError
+from nats.js.errors import NoStreamResponseError, NotFoundError
 from pydantic import BaseModel
+from tenacity import retry, retry_if_exception_type, stop_before_delay, wait_fixed
 
 
 if TYPE_CHECKING:
     from nats.aio.client import Client as NatsClient
+    from nats.js import JetStreamContext
+    from nats.js.api import PubAck
 
 
 #: The bus, `nats://<host>:4222`, or `tls://<host>:4222` for one in operator mode.
@@ -112,10 +115,21 @@ def last_seq(stream: str) -> int:
     return asyncio.run(_last_seq(stream))
 
 
+@retry(retry=retry_if_exception_type(NoStreamResponseError), wait=wait_fixed(0.25), stop=stop_before_delay(30), reraise=True)
+async def publish_stored(js: JetStreamContext, subject: str, payload: bytes, *, timeout: float, headers: dict[str, str] | None = None) -> PubAck:
+    """Publish to a stream, and return its acknowledgement once the message is stored.
+
+    A replicated stream answers nothing while it has no leader. nats-py 2.16.0 raises that at once, where the Go client
+    asks again. Every other failure is raised at once, a refused publish's `TimeoutError` included.
+    """
+    return await js.publish(subject, payload, timeout=timeout, headers=headers)
+
+
 async def _publish(subject: str, envelope: dict[str, Any], msg_id: str | None) -> int:
     client = await _connect()
     try:
-        ack = await client.jetstream().publish(subject, json.dumps(envelope).encode(), timeout=10, headers={"Nats-Msg-Id": msg_id} if msg_id else None)
+        headers = {"Nats-Msg-Id": msg_id} if msg_id else None
+        ack = await publish_stored(client.jetstream(), subject, json.dumps(envelope).encode(), timeout=10, headers=headers)
     finally:
         await client.close()
     assert not ack.duplicate, f"the stream dropped the publish as a duplicate of an earlier one (Nats-Msg-Id {msg_id}), so nothing was delivered"
