@@ -241,8 +241,10 @@ description, rather than offer what will be refused.
 
 **Every page in the sidebar works** (ADR 0210). A view that needs what no Gateway route serves a browser (the platform's
 telemetry store for an audit trail, the NATS monitor for streams, a stores-by-class registry no door keeps) has no page:
-a page that can only say it cannot work is not offered. The e2e mocks serve only doors that exist (an unseeded
-`contract/describe` answers `contract: null`, `e2e/mock-contracts.ts`, as the catalog does for a table holding none).
+a page that can only say it cannot work is not offered. The e2e mocks serve only doors that exist, and answer no more
+than the catalog does: an unseeded `contract/describe` answers `contract: null` (`e2e/mock-contracts.ts`), as for a table
+holding none, and a table's `describe` holds its schema and version only where the request asks for
+`load_detailed_metadata` (`e2e/admin/mock-catalog.ts`).
 
 ## Sign-in and tokens
 
