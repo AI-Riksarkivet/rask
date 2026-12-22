@@ -7,15 +7,13 @@ no question asked, and its handler must check the caller itself.
 import logging
 
 from fastapi import Request
-from lance_namespace import InternalError, InvalidInputError, PermissionDeniedError, UnauthenticatedError
+from lance_namespace import InternalError, InvalidInputError, NamespaceNotFoundError, PermissionDeniedError, UnauthenticatedError
 from openfga_sdk import OpenFgaClient
 from pydantic import BaseModel, ConfigDict
 
 from catalog.api.authz.context import AuthzContext, AuthzContextDep
 from catalog.api.authz.decisions import (
-    hidden_beneath_what_is_seen,
     record_undeclared,
-    refused_read_as_absent,
     require_audited,
     require_rung,
     require_trashed,
@@ -69,7 +67,7 @@ async def authorize_transaction(client: OpenFgaClient, resolver: Resolver, segme
     Raises:
         InvalidInputError: The id names no table.
         PermissionDeniedError: The caller does not hold the relation on the table.
-        TableNotFoundError: As in `refused_read_as_absent`.
+        TableNotFoundError: As in `refuse_as_absent`.
     """
     table = transaction_table(segments)
     relation = "can_get_metadata" if suffix == "describe" else "can_write_data"
@@ -79,13 +77,9 @@ async def authorize_transaction(client: OpenFgaClient, resolver: Resolver, segme
             client, resolver, user=token.subject, relation=relation, named=named, label=fga_ids.canonical_object_id(segments), trashed=dropped
         )
         return
-    try:
-        await require_rung(
-            client, resolver, user=token.subject, rung=write_judge.Rung(relation=relation, on=write_judge.Named(kind="table", segments=tuple(table)))
-        )
-    except PermissionDeniedError:
-        await refused_read_as_absent(client, resolver, token=token, fga_type="table", denied=relation, segments=table)
-        raise
+    await require_rung(
+        client, resolver, user=token.subject, rung=write_judge.Rung(relation=relation, on=write_judge.Named(kind="table", segments=tuple(table)))
+    )
 
 
 async def authorize_batch(request: Request, client: OpenFgaClient, resolver: Resolver, *, user: str) -> None:
@@ -142,6 +136,8 @@ async def authorize(request: Request, context: AuthzContextDep, *, resolver: Res
 
     Raises:
         PermissionDeniedError: The caller may not act here, or the warehouse is deactivated.
+        TableNotFoundError: As in `refuse_as_absent`.
+        NamespaceNotFoundError: As in `refuse_as_absent`.
     """
     await _decide(request, context, resolver=resolver)
     object_id, path = request.path_params.get("id"), route_path(request.scope)
@@ -255,12 +251,8 @@ async def _decide_on_object(request: Request, context: AuthzContext, resolver: R
     rung = rung_on(relation, fga_type, segments, suffix=suffix)
     try:
         await require_rung(client, resolver, user=token.subject, rung=rung)
-    except PermissionDeniedError:
-        if fga_type == "namespace" and suffix == "drop" and await skips_what_is_absent(request):
-            if await hidden_beneath_what_is_seen(client, resolver, user=token.subject, fga_type=fga_type, segments=segments):
-                # The endpoint answers its `Skip` success, under the caller's key, and finds no namespace to drop.
-                resolver.hide_namespace(segments)
-                return
+    except NamespaceNotFoundError:
+        if suffix != "drop" or not await skips_what_is_absent(request):
             raise
-        await refused_read_as_absent(client, resolver, token=token, fga_type=fga_type, denied=relation, segments=segments)
-        raise
+        # The endpoint answers its `Skip` success, under the caller's key, and finds no namespace to drop.
+        resolver.hide_namespace(segments)

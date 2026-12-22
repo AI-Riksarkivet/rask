@@ -79,8 +79,9 @@ class Write(BaseModel):
     run: RunContext | None = None
     #: The table a rename moves.
     moved_from: tuple[str, ...] = ()
-    #: What a rename also asks, on the namespace its table lands in.
-    landing: Rung | None = None
+    #: What the write also asks, after `rung`: a rename on the namespace its table lands in, a register on the warehouse
+    #: whose bucket holds the files.
+    also: Rung | None = None
 
 
 class Judgement(BaseModel):
@@ -152,7 +153,7 @@ async def judge(op: Write, *, caller: str, check: RungCheck | None, inputs: Inpu
     """
     if check is not None:
         # Both before the run rule is read: its refusal would tell a caller without them that the namespace exists.
-        for rung in (op.rung, op.landing):
+        for rung in (op.rung, op.also):
             if rung is not None:
                 await check(rung)
     required = await _requires_run_for(properties, op.table)

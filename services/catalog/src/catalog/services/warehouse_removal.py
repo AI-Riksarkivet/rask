@@ -7,9 +7,11 @@ import logging
 from contextlib import suppress
 from functools import partial
 from typing import cast
+from uuid import uuid4
 
 from fastapi.concurrency import run_in_threadpool
 from lance_namespace import (
+    ConcurrentModificationError,
     DeregisterTableRequest,
     DescribeTableRequest,
     DescribeTableResponse,
@@ -24,13 +26,15 @@ from pydantic import BaseModel, ConfigDict
 
 from catalog.core import native
 from catalog.core.config import CatalogStore, Settings
-from catalog.services import clone_endings, namespace_subtrees, object_endings, request_lease, table_claims
+from catalog.services import clone_endings, namespace_subtrees, object_endings, protections, request_lease, table_claims, table_rows
 from catalog.services.clone_ending_records import FiledEnding
 from catalog.services.governed_object import GovernedObject, UnidentifiedTable
 from catalog.services.tables import destroy
 from lakehouse.database import Database
 from lakehouse.governed import fga_ids
+from lakehouse.lancekit.base_refs import key_uri
 from lakehouse.records import base_registry, clone_sources, data_directories
+from lakehouse.records.table_rows import TableRow
 from lakehouse.records.trash import TrashRecord
 from lakehouse.records.warehouse_records import WarehouseRecord
 
@@ -179,17 +183,21 @@ async def _delete_table_directories(
         raise
 
 
-async def require_no_outside_clones(ns: LanceNamespace | None, settings: CatalogStore, *, subtrees: list[NamespaceSubtree], trashed: list[TrashRecord]) -> None:
+async def require_no_outside_clones(
+    ns: LanceNamespace | None, settings: CatalogStore, *, subtrees: list[NamespaceSubtree], lost: list[TableRow], trashed: list[TrashRecord]
+) -> None:
     """Refuse a purge that would destroy a table read by a registered clone outside the warehouse.
 
-    The purge empties the bucket, and a clone's tag on its source does not stop that.
+    The purge empties the bucket, and a clone's tag on its source does not stop that. A lost table counts while its tags
+    are in the bucket, since its files may be there too.
 
     Raises:
-        InvalidTableStateError: A table in the warehouse, live or trashed, is read by a clone outside it.
+        InvalidTableStateError: A table in the warehouse, live, lost or trashed, is read by a clone outside it.
         ServiceUnavailableError: A table's tags could not be listed.
     """
     so = settings.storage_options()
-    located = await _live_table_locations(ns, subtrees)
+    # A lost or trashed table goes under its uuid too, since a table made after it can have its name.
+    located = await _live_table_locations(ns, subtrees) | {f"{table.name}@{table.uuid}": location_of(table) for table in lost}
     for entry in trashed:
         if location := entry.location:
             located[f"{entry.id}@{entry.uuid}"] = location
@@ -218,16 +226,84 @@ async def _live_table_locations(ns: LanceNamespace | None, subtrees: list[Namesp
     return located
 
 
-async def forget_trashed(settings: CatalogStore, database: Database, entry: TrashRecord, *, purge: bool) -> None:
+def location_of(table: TableRow) -> str:
+    """Where the table of a warehouse lies, from its row alone."""
+    return key_uri("s3", table.path)
+
+
+async def lost_tables(ns: LanceNamespace | None, database: Database, warehouse_id: str, *, subtrees: list[NamespaceSubtree]) -> list[TableRow]:
+    """The tables of the warehouse that the catalog has a row for and the warehouse's index no longer names, by name.
+
+    `ns` is `None` for a bucket that does not exist, whose index names nothing. A table that owes a step is left out: its
+    name may be missing only for the moment, and the catalog's timer ends it once its warehouse is deleted.
+    """
+    # Read after the subtrees were listed, so a table that left in between is not taken for a lost one.
+    async with database.reading() as session:
+        standing = await table_rows.standing_beneath(session, warehouse_id)
+    if ns is None:
+        return standing
+    listed = {item.uuid for subtree in subtrees for item in subtree.descendants}
+    lost: list[TableRow] = []
+    for table in standing:
+        if table.uuid in listed:
+            continue
+        # A table created since, or one whose namespace is gone, is in no subtree and still has its name.
+        named = await run_in_threadpool(table_claims.resolve, ns, database, table.segments)
+        if named.uuid != table.uuid:
+            lost.append(table)
+    return lost
+
+
+async def end_lost_table(settings: CatalogStore, database: Database, table: TableRow, *, purge: bool, forget: bool, force: bool) -> None:
+    """End the row of a table that its warehouse's index no longer names, without asking the bucket for the table.
+
+    A delete that fails here clears its mark, so the same delete sent again finds the table lost as before.
+
+    Args:
+        settings: The catalog's store settings.
+        database: The catalog's database.
+        table: The table's row, as the delete was planned on it.
+        purge: Whether to delete the table's data directories, which may be in another bucket.
+        forget: Whether the table's bytes are gone, or go with this delete, so that its base record goes too.
+        force: Whether the caller overrides the table's protection.
+
+    Raises:
+        ProtectedTableError: The table is protected and `force` is not set.
+        ConcurrentModificationError: The table changed, or another request is acting on it.
+        OSError: The store refused, or did not answer, a delete in another bucket.
+    """
+    by = uuid4().hex
+    async with database.writing() as session:
+        if await table_rows.mark(session, table, step="deregister", by=by, force=force) is None:
+            protections.require_not_protected(protected=await table_rows.only_protected(session, table), kind="table", obj_id=table.name, force=force)
+            raise ConcurrentModificationError(f"cannot deregister {table.name}: another request is changing it; retry")
+    location, so = location_of(table), settings.storage_options()
+    release = base_registry.forget_base_record if forget else base_registry.release_clone_sources
+    try:
+        if purge:
+            await run_in_threadpool(partial(data_directories.delete_table_directories, database, location, uuid=table.uuid, storage_options=so))
+        # The tags a clone holds on its sources go before its row, as in `detach_table`.
+        await run_in_threadpool(partial(release, database, location, uuid=table.uuid, storage_options=so))
+        async with database.writing() as session:
+            await table_rows.end(session, table_uuid=table.uuid, step="deregister", by=by)
+    except Exception:
+        with suppress(LanceNamespaceError):
+            async with database.writing() as session:
+                await table_rows.settle(session, table_uuid=table.uuid, step="deregister", by=by)
+        raise
+
+
+async def forget_trashed(settings: CatalogStore, database: Database, entry: TrashRecord, *, purge: bool, bucket_missing: bool = False) -> None:
     """End what a trashed object kept for an undrop, except its grants.
 
     With `purge` a table's data directories are deleted first. They may be outside the bucket, and nothing names them once
-    the records are gone. Without it the bytes stay, and the table can be registered again.
+    the records are gone. Without it the bytes stay, and the table can be registered again. With `bucket_missing` the
+    directories of a table whose drop was final go too, since no purge of it follows.
     """
     uuid = entry.uuid
-    so = settings.storage_options()
-    if purge and (location := entry.location):
-        await run_in_threadpool(partial(data_directories.delete_table_directories, database, location, uuid=uuid, storage_options=so))
+    if (location := entry.location) and (purge or (bucket_missing and entry.is_residue)):
+        delete = partial(data_directories.delete_table_directories, database, location, uuid=uuid, storage_options=settings.storage_options())
+        await run_in_threadpool(delete)
     await object_endings.end_trashed(settings, database, entry, kind=entry.kind, uuid=uuid)
 
 

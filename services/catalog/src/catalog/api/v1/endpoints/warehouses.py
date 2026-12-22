@@ -65,6 +65,7 @@ from catalog.services import (
     delete_runs,
     granted_creates,
     namespace_subtrees,
+    protections,
     request_lease,
     storage_probe,
     table_rows,
@@ -93,11 +94,13 @@ from catalog.services.vend_probe import (
 from catalog.services.warehouses import BucketClaim, Provisioned, WantedWarehouse
 from lakehouse.database import Database
 from lakehouse.events.control_events import CatalogControlEvent
+from lakehouse.events.lineage_events import DatasetUuids
 from lakehouse.governed import fga_ids, fga_writes
 from lakehouse.governed.door_caller import caller_subject
 from lakehouse.naming import ANONYMOUS, CATALOG_DELIMITER, CONTROL_ID_RE
 from lakehouse.problems.ns_errors import PartiallyAppliedError, status_for
 from lakehouse.records import trash, warehouse_records
+from lakehouse.records.table_rows import TableRow
 from lakehouse.records.trash import TrashRecord
 from lakehouse.records.warehouse_records import WarehouseRecord, WarehouseStatus
 from lakehouse.storage.options import StorageOptions
@@ -949,14 +952,24 @@ async def delete_warehouse(
     A warehouse that is managed by a declaration is deleted only by the identity that applies the declaration, and only when
     it is empty: these three options are refused with 400 for it.
 
+    When the object store says that the warehouse's bucket does not exist, `cascade=true` removes the tables, grants and
+    trash from the catalog's own records, and `bucket_missing` in the answer is true. Data of dropped tables that was still
+    to be deleted is gone with the bucket and does not hold the delete. `purge_bucket=true` then finds nothing to delete, and
+    frees the id and the bucket. While the store does not answer, or refuses the catalog, nothing is deleted.
+
+    A table that the catalog records and the bucket no longer lists, as when the bucket was deleted and made again, is
+    removed the same way with `cascade=true`. Without it the delete is refused with 409, and `holds` names the table, or
+    only the namespaces that the bucket does list when there are any.
+
     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
     the first response. The key is refused with 400 for any other request, and with 409 when it is not known whether the
     first attempt finished: look at the warehouse, then use a new key.
 
     Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 409 when it is protected
     or still holds something, which `holds` in the error lists: namespaces, tables, objects in the trash, or, without
-    `purge_bucket`, data of dropped tables that is still to be deleted. A purge is refused with 409 when a clone outside the
-    warehouse reads one of its tables. 409 with code 14 means that another request is creating, changing or deleting it.
+    `purge_bucket`, data of dropped tables that is still to be deleted. A purge of a bucket that exists is refused with 409
+    when a clone outside the warehouse reads one of its tables. 409 with code 14 means that another request is creating,
+    changing or deleting it.
 
     A refusal changes nothing, unless another delete took this one over half way (code 14): that one then finishes it. A
     delete that fails half way is answered with 503, and the error lists what was removed (`namespaces_dropped`,
@@ -976,10 +989,12 @@ async def delete_warehouse(
         )
     so = context.settings.storage_options()
     asked = _DeleteAsked(warehouse_id=warehouse_id, cascade=cascade, purge_bucket=purge_bucket, force=force)
-    plan = await _planned(record, asked, request=request, settings=context.settings, database=database)
+    plan = await _planned(record, asked, request=request, context=context, database=database)
     run = await _start_delete(database, record, by=caller_subject(context.token), purging=purge_bucket)
     ns_conn = plan.ns_conn
     async with run.handed_back_on_failure():
+        if plan.bucket_missing and not await run_in_threadpool(warehouses.bucket_is_missing, record.bucket, so):
+            raise ConcurrentModificationError(f"the bucket of warehouse {warehouse_id!r} was missing and exists again; retry")
         delete = _WarehouseDelete(
             warehouse_id=warehouse_id,
             project=record.project,
@@ -991,6 +1006,9 @@ async def delete_warehouse(
             run=run,
             subtrees=plan.subtrees,
             trashed=plan.trashed,
+            lost=plan.lost,
+            bucket_missing=plan.bucket_missing,
+            in_estate_store=plan.in_estate_store,
         )
         announced = await _what_the_delete_announces(delete, announcer=announcer, token=context.token, uuids=uuids)
         async with announcer.announcing(
@@ -1009,6 +1027,7 @@ async def delete_warehouse(
                     "tables_removed": landed.tables_removed,
                     "trash_ended": landed.trash_ended,
                     "tuples_revoked": landed.revoked,
+                    "bucket_missing": delete.bucket_missing,
                     "bucket_purged": purge_bucket,
                     "objects_purged": landed.purged,
                     "forced": force,
@@ -1021,6 +1040,7 @@ async def delete_warehouse(
         namespaces_dropped=landed.namespaces_dropped,
         tables_removed=landed.tables_removed,
         tuples_revoked=landed.revoked,
+        bucket_missing=delete.bucket_missing,
         bucket_purged=purge_bucket,
         objects_purged=landed.purged,
     )
@@ -1129,6 +1149,9 @@ class _WarehouseDelete(BaseModel):
     run: DeleteRun
     subtrees: list[warehouse_removal.NamespaceSubtree]
     trashed: list[TrashRecord]
+    lost: list[TableRow]
+    bucket_missing: bool
+    in_estate_store: bool
 
     @property
     def database(self) -> Database:
@@ -1136,13 +1159,17 @@ class _WarehouseDelete(BaseModel):
         return self.run.database
 
 
+#: A table's name and uuid, `None` for one that has none. A lost table and one made after it can share the name.
+type _TableKey = tuple[tuple[str, ...], str | None]
+
+
 class _DeleteAnnouncements(BaseModel):
     """The events a delete files before it changes anything."""
 
     model_config = ConfigDict(frozen=True)
 
-    #: One per table the delete means to detach, by the parts of the table's name.
-    detached: dict[tuple[str, ...], Announcement]
+    #: One per table the delete means to detach.
+    detached: dict[_TableKey, Announcement]
     planned: CatalogControlEvent
     deleted: Announcement
 
@@ -1175,12 +1202,12 @@ class _Landed(BaseModel):
 
 
 class _Step(BaseModel):
-    """One step of a delete that landed, with the name of the table it detached, to be announced."""
+    """One step of a delete that landed, with the table it detached, to be announced."""
 
     model_config = ConfigDict(frozen=True)
 
     landed: _Landed
-    detached: tuple[str, ...] | None = None
+    detached: _TableKey | None = None
     #: The event of the warehouse's end, on the last step.
     owed: OwedEvent | None = None
 
@@ -1193,9 +1220,15 @@ class _DeletePlan(BaseModel):
     ns_conn: SkipValidation[LanceNamespace | None]
     subtrees: list[warehouse_removal.NamespaceSubtree]
     trashed: list[TrashRecord]
+    #: The tables the catalog has rows for and the warehouse's index does not name: all of them when `bucket_missing`.
+    lost: list[TableRow]
+    #: The store said that the warehouse's bucket does not exist.
+    bucket_missing: bool
+    #: The warehouse is in the estate's own store.
+    in_estate_store: bool
 
 
-async def _planned(record: WarehouseRecord, asked: _DeleteAsked, *, request: Request, settings: Settings, database: Database) -> _DeletePlan:
+async def _planned(record: WarehouseRecord, asked: _DeleteAsked, *, request: Request, context: AuthzContext, database: Database) -> _DeletePlan:
     """Plan the delete, telling the caller to retry when another request removes what is being read.
 
     Another delete may remove a listed table before it is described, or a manifest or the bucket itself before it is read.
@@ -1205,7 +1238,7 @@ async def _planned(record: WarehouseRecord, asked: _DeleteAsked, *, request: Req
         ConcurrentModificationError: The warehouse or something in it was removed or changed meanwhile.
     """
     try:
-        return await _plan_the_delete(record, asked, request=request, settings=settings, database=database)
+        return await _plan_the_delete(record, asked, request=request, context=context, database=database)
     except (TableNotFoundError, NamespaceNotFoundError) as exc:
         raise ConcurrentModificationError(f"warehouse {record.id!r} changed while it was deleted; retry") from exc
     except (InternalError, OSError) as exc:
@@ -1216,17 +1249,22 @@ async def _planned(record: WarehouseRecord, asked: _DeleteAsked, *, request: Req
         raise
 
 
-async def _plan_the_delete(record: WarehouseRecord, asked: _DeleteAsked, *, request: Request, settings: Settings, database: Database) -> _DeletePlan:
+async def _plan_the_delete(record: WarehouseRecord, asked: _DeleteAsked, *, request: Request, context: AuthzContext, database: Database) -> _DeletePlan:
     """Run every check of a delete before anything changes, and list what it removes.
 
     The refusals name what the warehouse holds, so the caller must already be authorized.
     """
+    settings = context.settings
     warehouse_id = asked.warehouse_id
     hierarchy.require_not_protected(protected=record.protected, kind="warehouse", obj_id=warehouse_id, force=asked.force)
 
     # A warehouse in another store cannot be opened, so only its record goes.
     in_estate_store = names_the_estate_store(record.endpoint, estate=settings.s3_endpoint)
-    ns_conn = await namespace_for_root(request, settings, record.root_uri, endpoint=record.endpoint or None) if in_estate_store else None
+    # The store is asked before Lance opens the bucket, since Lance words a missing bucket and an unreachable store alike.
+    bucket_missing = in_estate_store and await run_in_threadpool(warehouses.bucket_is_missing, record.bucket, settings.storage_options())
+    # A new connection, since an older one fails on every read once its bucket was deleted and made again.
+    opened = in_estate_store and not bucket_missing
+    ns_conn = await namespace_for_root(request, settings, record.root_uri, endpoint=record.endpoint or None, renewed=True) if opened else None
     held = await warehouse_removal.namespaces_in(ns_conn, warehouse_id) if ns_conn is not None else []
     if held and not asked.cascade:
         raise hierarchy.ContainerHoldsError(
@@ -1244,15 +1282,57 @@ async def _plan_the_delete(record: WarehouseRecord, asked: _DeleteAsked, *, requ
         require_estate_store(record.endpoint, estate=settings.s3_endpoint, subject=f"warehouse {warehouse_id!r}")
 
     subtrees = await _cascade_subtrees(ns_conn, held, database=database, force=asked.force) if ns_conn is not None else []
+    lost = await warehouse_removal.lost_tables(ns_conn, database, warehouse_id, subtrees=subtrees) if in_estate_store else []
+    if in_estate_store:
+        await _require_the_lost_may_go(lost, asked, subtrees=subtrees, bucket_missing=bucket_missing, context=context, database=database)
     async with database.reading() as session:
         trashed = await warehouses.trash_owned_by(session, warehouse_id)
     if not asked.cascade:
         _require_no_trash_to_give_up(record, trashed)
-    if asked.purge_bucket:
-        await warehouse_removal.require_no_outside_clones(ns_conn, settings, subtrees=subtrees, trashed=trashed)
-    else:
+    # In a bucket that does not exist, no byte is left for a clone to read or for maintenance to delete.
+    if asked.purge_bucket and not bucket_missing:
+        await warehouse_removal.require_no_outside_clones(ns_conn, settings, subtrees=subtrees, lost=lost, trashed=trashed)
+    elif not bucket_missing:
         _require_no_bytes_awaiting_the_purge(warehouse_id, trashed, status=record.status)
-    return _DeletePlan(ns_conn=ns_conn, subtrees=subtrees, trashed=trashed)
+    return _DeletePlan(ns_conn=ns_conn, subtrees=subtrees, trashed=trashed, lost=lost, bucket_missing=bucket_missing, in_estate_store=in_estate_store)
+
+
+async def _require_the_lost_may_go(
+    lost: list[TableRow],
+    asked: _DeleteAsked,
+    *,
+    subtrees: list[warehouse_removal.NamespaceSubtree],
+    bucket_missing: bool,
+    context: AuthzContext,
+    database: Database,
+) -> None:
+    """Refuse the delete over what the catalog records in the warehouse and the bucket's index does not name.
+
+    A lost namespace has no row that keeps its name, so it is named by its uuid. While the bucket exists it does not hold a
+    plain delete: it is then what an unfinished drop of the namespace left, whose grants the delete ends.
+
+    Raises:
+        ContainerHoldsError: Without `cascade`, there are lost tables, or lost namespaces and no bucket.
+        ProtectedTableError: Without `force`, a lost table is protected.
+        ProtectedContainerError: Without `force`, a lost namespace is protected.
+    """
+    listed = {item.uuid for subtree in subtrees for item in subtree.guarded}
+    beneath = await object_grants.namespaces_beneath(context, database, fga_ids.warehouse_object(asked.warehouse_id))
+    namespaces = [uuid for uuid in beneath if uuid not in listed]
+    named = [table.name for table in lost] or [fga_ids.namespace_object(uuid) for uuid in namespaces if bucket_missing]
+    if named and not asked.cascade:
+        raise hierarchy.ContainerHoldsError(
+            f"the catalog records {len(named)} object(s) in warehouse '{asked.warehouse_id}' that its bucket "
+            f"{'does not hold, since it does not exist' if bucket_missing else 'no longer lists'}: {', '.join(named)}. "
+            "Pass ?cascade=true to remove them with the warehouse.",
+            holds=named,
+        )
+    doomed = [GovernedObject(kind="table", segments=table.segments, uuid=table.uuid) for table in lost]
+    await hierarchy.require_descendants_unprotected(database, doomed, force=asked.force)
+    async with database.reading() as session:
+        armed = await protections.armed_among(session, namespaces)
+    for uuid in sorted(armed):
+        hierarchy.require_not_protected(protected=True, kind="namespace", obj_id=uuid, force=asked.force)
 
 
 def _require_no_trash_to_give_up(record: WarehouseRecord, trashed: Sequence[TrashRecord]) -> None:
@@ -1305,11 +1385,11 @@ async def _what_the_delete_announces(delete: _WarehouseDelete, *, announcer: Ann
 
     Nothing tells who ended a table, so when this request stops and another ends one of the tables, both are announced.
     """
-    detached: dict[tuple[str, ...], Announcement] = {}
+    detached: dict[_TableKey, Announcement] = {}
     for subtree in delete.subtrees:
         for item in subtree.descendants:
             if item.kind == "table":
-                detached[tuple(item.segments)] = Announcement(
+                detached[tuple(item.segments), item.uuid] = Announcement(
                     evidence=Unregistered(segments=item.segments, uuid=item.uuid, location=item.location),
                     message=announcer.marker(
                         item.segments,
@@ -1319,7 +1399,18 @@ async def _what_the_delete_announces(delete: _WarehouseDelete, *, announcer: Ann
                     ),
                 )
         for table in subtree.unidentified:
-            detached[tuple(table.segments)] = unidentified_table_deregistered(table.segments, location=table.location, actor=actor_of(token))
+            detached[tuple(table.segments), None] = unidentified_table_deregistered(table.segments, location=table.location, actor=actor_of(token))
+    for table in delete.lost:
+        # The namespace's uuid was kept in the bucket.
+        detached[tuple(table.segments), table.uuid] = Announcement(
+            evidence=Unregistered(segments=table.segments, uuid=table.uuid, location=warehouse_removal.location_of(table)),
+            message=announcer.marker(
+                table.segments,
+                author=token.subject if token is not None else None,
+                operation=DEREGISTER_TABLE,
+                uuids=DatasetUuids(table_uuid=table.uuid),
+            ),
+        )
     planned = CatalogControlEvent(
         action="warehouse_deleted",
         object_type="warehouse",
@@ -1358,6 +1449,7 @@ async def _cascade_the_delete(
             if not await warehouses.hold_for_ending(session, delete.warehouse_id, delete.run.attempt):
                 raise delete.run.taken_over()
             await _require_nothing_dropped_since_the_plan(session, delete)
+            await _require_no_table_left(session, delete)
             await delete.run.require_running_in(session)
             revoked = await object_grants.revoke_removed_object(context, fga_ids.warehouse_object(delete.warehouse_id))
             await (warehouses.remove if delete.purge_bucket else warehouses.mark_deleted)(session, delete.warehouse_id, delete.run.attempt)
@@ -1382,10 +1474,23 @@ async def _require_nothing_dropped_since_the_plan(session: AsyncSession, delete:
         ConcurrentModificationError: Something was dropped. The request sent again removes it with the rest.
     """
     dropped = await warehouses.trash_owned_by(session, delete.warehouse_id)
-    if not delete.purge_bucket:
+    if not delete.purge_bucket and not delete.bucket_missing:
         _require_no_bytes_awaiting_the_purge(delete.warehouse_id, dropped, status=delete.status)
     if dropped:
         raise ConcurrentModificationError(f"{len(dropped)} object(s) of warehouse {delete.warehouse_id!r} were dropped while it was deleted; retry")
+
+
+async def _require_no_table_left(session: AsyncSession, delete: _WarehouseDelete) -> None:
+    """Refuse to end the warehouse while a table in it still has its row, which nothing would find afterwards.
+
+    A table that owes a step does not count: the catalog's timer ends it once its warehouse is deleted. Neither do the
+    tables of a warehouse in another store, whose delete takes only the record.
+
+    Raises:
+        ConcurrentModificationError: A table came or changed while the delete ran. The request sent again removes it.
+    """
+    if delete.in_estate_store and (left := await table_rows.standing_beneath(session, delete.warehouse_id)):
+        raise ConcurrentModificationError(f"{len(left)} table(s) of warehouse {delete.warehouse_id!r} changed while it was deleted; retry")
 
 
 async def _empty_the_warehouse(delete: _WarehouseDelete, ns_conn: LanceNamespace | None, *, context: AuthzContext) -> AsyncGenerator[_Step]:
@@ -1398,6 +1503,13 @@ async def _empty_the_warehouse(delete: _WarehouseDelete, ns_conn: LanceNamespace
         async with aclosing(_end_trashed(entry, delete, context=context)) as ending:
             async for step in ending:
                 yield step
+    for table in delete.lost:
+        # Its grants stay until the walks below, which find it by them.
+        await delete.run.require_running()
+        await warehouse_removal.end_lost_table(
+            context.settings, delete.database, table, purge=delete.purge_bucket, forget=delete.purge_bucket or delete.bucket_missing, force=delete.force
+        )
+        yield _Step(landed=_Landed(tables_removed=[table.name]), detached=(tuple(table.segments), table.uuid))
     if ns_conn is not None:
         async with aclosing(_remove_every_subtree(delete, ns_conn, context=context)) as removing:
             async for step in removing:
@@ -1415,7 +1527,20 @@ async def _empty_the_warehouse(delete: _WarehouseDelete, ns_conn: LanceNamespace
             async for step in ending:
                 yield step
 
-    if delete.purge_bucket:
+    if delete.lost:
+        # The namespaces' walks above ended the tables their edges name, and so keep a table findable until its grants are
+        # gone. This ends what is left: a table no edge names, and every table's records when authorization is off.
+        removed = [GovernedObject(kind="table", segments=table.segments, uuid=table.uuid) for table in delete.lost]
+        async with aclosing(_end_subtree_grants(delete, context=context, root_uuid=None, removed=removed)) as ending:
+            async for step in ending:
+                yield step
+        # The index does not name a lost namespace, so those that are told are the ones the lost tables were named in.
+        names = {fga_ids.canonical_object_id(table.segments[:depth]) for table in delete.lost for depth in range(2, len(table.segments))}
+        names -= {fga_ids.canonical_object_id(namespace) for subtree in delete.subtrees for namespace in subtree.namespaces}
+        yield _Step(landed=_Landed(namespaces_dropped=sorted(names, key=lambda name: (-name.count(CATALOG_DELIMITER), name))))
+
+    # A bucket made since under the missing one's name is not this warehouse's to empty.
+    if delete.purge_bucket and not delete.bucket_missing:
         still_running = partial(from_thread.run, delete.run.require_running)
         purged = await run_in_threadpool(partial(warehouses.purge_bucket, delete.bucket, delete.so, before_each_delete=still_running))
         yield _Step(landed=_Landed(purged=purged, bucket_purged=True))
@@ -1435,7 +1560,7 @@ async def _drop_its_own_entry(delete: _WarehouseDelete, ns_conn: LanceNamespace)
         return False
     except NamespaceNotEmptyError as exc:
         async with delete.database.reading() as session:
-            tables = await table_rows.standing_beneath(session, delete.warehouse_id)
+            tables = [table.name for table in await table_rows.standing_beneath(session, delete.warehouse_id)]
         if not tables:
             raise
         raise hierarchy.ContainerHoldsError(
@@ -1464,7 +1589,7 @@ async def _end_trashed(entry: TrashRecord, delete: _WarehouseDelete, *, context:
     else:
         log.warning("warehouse_cascade_trash_uuid_unread", extra={"warehouse": delete.warehouse_id, "kind": kind, "id": canonical})
     await delete.run.require_running()
-    await warehouse_removal.forget_trashed(context.settings, delete.database, entry, purge=delete.purge_bucket)
+    await warehouse_removal.forget_trashed(context.settings, delete.database, entry, purge=delete.purge_bucket, bucket_missing=delete.bucket_missing)
     yield _Step(landed=_Landed(trash_ended=[f"{kind}:{canonical}"]))
 
 
@@ -1482,13 +1607,13 @@ async def _remove_subtree(
             ns_conn, context.settings, delete.database, segments=item.segments, purge=delete.purge_bucket, force=delete.force, table_uuid=item.uuid
         ):
             removed.append(item)
-            yield _Step(landed=_Landed(tables_removed=[fga_ids.canonical_object_id(item.segments)]), detached=tuple(item.segments))
+            yield _Step(landed=_Landed(tables_removed=[fga_ids.canonical_object_id(item.segments)]), detached=(tuple(item.segments), item.uuid))
     for unidentified in subtree.unidentified:
         await delete.run.require_running()
         if await namespace_subtrees.detach_unidentified_table(
             ns_conn, context.settings, delete.database, table=unidentified, forget_base_record=delete.purge_bucket
         ):
-            yield _Step(landed=_Landed(tables_removed=[fga_ids.canonical_object_id(unidentified.segments)]), detached=tuple(unidentified.segments))
+            yield _Step(landed=_Landed(tables_removed=[fga_ids.canonical_object_id(unidentified.segments)]), detached=(tuple(unidentified.segments), None))
     for namespace in subtree.namespaces:
         await delete.run.require_running()
         try:

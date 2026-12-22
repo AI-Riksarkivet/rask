@@ -23,6 +23,7 @@ from lance_namespace import (
     DescribeNamespaceRequest,
     InternalError,
     LanceNamespace,
+    LanceNamespaceError,
     NamespaceAlreadyExistsError,
     NamespaceNotFoundError,
 )
@@ -37,13 +38,15 @@ from catalog.core.identifiers import with_minted_uuid
 from catalog.services import delete_runs, request_lease
 from catalog.services.registries import GIT, Claim, ListingKey, ProtectionChange, judge_claim, protection_values
 from lakehouse.naming import CATALOG_DELIMITER
+from lakehouse.problems.outage import store_refusal
 from lakehouse.records import trash
 from lakehouse.records.trash import TrashRecord
 from lakehouse.records.warehouse_records import DeleteMode, WarehouseRecord, WarehouseRow, WarehouseStatus, get_warehouse, warehouse_record
 from lakehouse.storage import stored_objects
 from lakehouse.storage.client import DEFAULT_REGION, S3Client
-from lakehouse.storage.errors import BucketExistsError, BucketNotFoundError, ObjectNotFoundError, store_call
-from lakehouse.storage.options import StorageOptions, object_client
+from lakehouse.storage.errors import BucketExistsError, BucketNotFoundError, ObjectNotFoundError, StorageError, store_call
+from lakehouse.storage.options import StorageOptions, object_client, on_s3
+from lakehouse.storage.uri import split_s3_uri
 
 
 log = logging.getLogger(__name__)
@@ -723,6 +726,37 @@ async def trash_owned_by(session: AsyncSession, warehouse_id: str) -> list[Trash
     """
     owned = await trash.under(session, warehouse_id)
     return sorted(owned, key=lambda r: (r.kind == "namespace", -len(r.id.split(CATALOG_DELIMITER))))
+
+
+def bucket_is_missing(bucket: str, storage_options: StorageOptions) -> bool:
+    """Whether the store says that `bucket` does not exist. Blocking.
+
+    Raises:
+        ServiceUnavailableError: The store did not answer.
+        InternalError: The store refused the question, which says nothing of the bucket.
+    """
+    try:
+        # A listing, because a `HEAD` is answered without a body, and so without the code that names a missing bucket.
+        with store_call(f"looking for bucket {bucket}"):
+            object_client(storage_options).list_objects_v2(Bucket=bucket, MaxKeys=1)
+    except BucketNotFoundError:
+        return True
+    except StorageError as exc:
+        raise store_refusal(exc, reading=f"whether bucket {bucket} exists", so="nothing is deleted") from exc
+    return False
+
+
+def is_in_a_missing_bucket(uri: str, storage_options: StorageOptions) -> bool:
+    """Whether `uri` is in a bucket of the estate's store that the store says does not exist. Blocking.
+
+    False too when the store does not say, so that a caller asking after a failed read keeps that failure.
+    """
+    if not on_s3(uri):
+        return False
+    try:
+        return bucket_is_missing(split_s3_uri(uri)[0], storage_options)
+    except LanceNamespaceError:
+        return False
 
 
 def purge_bucket(bucket: str, storage_options: StorageOptions, *, before_each_delete: Callable[[], None]) -> int:

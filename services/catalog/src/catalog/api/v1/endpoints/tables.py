@@ -266,9 +266,10 @@ async def declare_table(
     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
     the first response, without its credentials. The key is refused with 400 for any other request.
 
-    Refused with 400 when the request names a `location` or asks for a format other than Lance, 403 when the namespace
-    does not exist, as without the permission, 406 when it sends other `properties`, which a declaration cannot keep,
-    and 409 when the name is taken. When credentials were asked for and cannot be issued, the declaration is undone.
+    Refused with 400 when the request names a `location` or asks for a format other than Lance, 404 when the namespace
+    does not exist or the caller cannot see it (403 where the caller sees nothing above it), 406 when it sends other
+    `properties`, which a declaration cannot keep, and 409 when the name is taken. When credentials were asked for and
+    cannot be issued, the declaration is undone.
     """
     _refuse_an_unservable_declaration(body)
     segments = parse_identifier(id)
@@ -687,9 +688,10 @@ async def drop_table(
     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
     the first response. The key is refused with 400 for any other request.
 
-    Refused with 403 when the table does not exist, as without the permission, and 409 while it is protected, unless
-    `force=true`, or when another request changed it meanwhile. A drop that keeps a recovery window is also refused with
-    409 while another request drops a namespace above the table. After a 5xx error the drop may still complete by itself.
+    Refused with 404 when the table does not exist or the caller cannot see it (403 where the caller sees nothing above
+    it), and 409 while it is protected, unless `force=true`, or when another request changed it meanwhile. A drop that
+    keeps a recovery window is also refused with 409 while another request drops a namespace above the table. After a 5xx
+    error the drop may still complete by itself.
     """
     segments = parse_identifier(id)
     canonical = fga_ids.canonical_object_id(segments)
@@ -778,8 +780,8 @@ async def deregister_table(
     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
     the first response. The key is refused with 400 for any other request.
 
-    Refused with 403 when the table does not exist, as without the permission, and 409 while it is protected, unless
-    `force=true`, or while maintenance or a branch operation holds its history.
+    Refused with 404 when the table does not exist or the caller cannot see it (403 where the caller sees nothing above
+    it), and 409 while it is protected, unless `force=true`, or while maintenance or a branch operation holds its history.
     """
     named = fga_ids.canonical_object_id(parse_identifier(id))
     unidentified = table.location is not None and table.uuid is None
@@ -872,9 +874,11 @@ async def register_table(
 ) -> RegisterTableResponse:
     """Register a table that already exists in storage under a name.
 
-    Requires `can_register_table` on the namespace; the caller becomes the table's owner. `location` is a path relative to
-    the storage root of the namespace. The data stays where it is, and from then on belongs to this table alone. A shallow
-    clone may be registered by a caller who may read and tag each table it was cloned from.
+    Requires `can_register_table` on the namespace, which a `modifier` holds, and on its warehouse, which a `registrar` or
+    a `modifier` of the warehouse holds, since the files may lie anywhere in its bucket. The caller becomes the table's
+    owner. `location` is a path relative to the storage root of the namespace. The data stays where it is, and from then
+    on belongs to this table alone. A shallow clone may be registered by a caller who may read and tag each table it was
+    cloned from.
 
     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
     the first response. The key is refused with 400 for any other request.
@@ -883,10 +887,11 @@ async def register_table(
     another table, one in the trash included; when it is too long for a write credential to name, in which case the error
     says how many characters fit; or when the table there mixes data file versions, was created without stable row ids, or
     reads files from a location the catalog has not approved. It is refused with 403 when the table is a clone of one the
-    caller may not read or tag, or when the namespace does not exist, 406 when the table uses a Lance feature the catalog
-    does not support or the request sends `properties` or the mode `Overwrite`, and 409 when the name is taken, or (code
-    14) while another request is changing the table or the namespace; retry that one. A refused registration leaves
-    nothing behind. When undoing it fails, the error says so and the catalog finishes later.
+    caller may not read or tag, 404 when the namespace does not exist or the caller cannot see it (403 where the caller
+    sees nothing above it), 406 when the table uses a Lance feature the catalog does not support or the request sends
+    `properties` or the mode `Overwrite`, and 409 when the name is taken, or (code 14) while another request is changing
+    the table or the namespace; retry that one. A refused registration leaves nothing behind. When undoing it fails, the
+    error says so and the catalog finishes later.
     """
     registering.refuse_an_unservable_registration(body)
     registration_context = table_bases.RegistrationContext(
@@ -1245,8 +1250,8 @@ async def undrop_table(
     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
     the first response. The key is refused with 400 for any other request.
 
-    Refused with 403, as without the permission, when neither a dropped table nor an existing one has the name, and
-    with 404 when only an existing one has it. It is refused with 409 after the recovery window ended, when several
+    Refused with 404 when no dropped table has the name or the caller can see none that had it (403 where the caller sees
+    nothing above it). It is refused with 409 after the recovery window ended, when several
     tables were dropped under the name and `uuid` is not sent (the error lists them), when another table holds the
     name, and when the namespace was replaced or is being dropped. A refused restore leaves the table in the trash.
     """
@@ -1480,9 +1485,10 @@ async def rename_table(
     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
     the first response. The key is refused with 400 for any other request, another destination included.
 
-    Refused with 400 when the destination is in another warehouse, 403 when the table or the destination namespace does
-    not exist, as without the permission, and 409 when the new name is taken, while the table is protected, unless
-    `force=true`, or when another request is moving the table or dropping the destination.
+    Refused with 400 when the destination is in another warehouse, 404 when the table or the destination namespace does
+    not exist or the caller cannot see it (403 where the caller sees nothing above it), and 409 when the new name is
+    taken, while the table is protected, unless `force=true`, or when another request is moving the table or dropping the
+    destination.
     """
     segments = parse_identifier(id)
     body.id = reconcile_body_id(segments, body.id)
@@ -1569,8 +1575,8 @@ async def restore_table(
     the first response. The key is refused with 400 for any other request, and with 409 when it is not known whether the
     first attempt finished: look at the table's versions, then use a new key.
 
-    Refused with 404 when the branch or the version does not exist, and with 403 when the table does not, as without
-    the permission.
+    Refused with 404 when the branch or the version does not exist, and when the table does not or the caller cannot see
+    it (403 where the caller sees nothing above it).
     """
     converge = await keyed.begin(target=fga_ids.canonical_object_id(parse_identifier(id)), takeover="unknown")
     if converge.replay is not None:

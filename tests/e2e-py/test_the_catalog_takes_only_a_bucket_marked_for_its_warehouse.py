@@ -1,7 +1,8 @@
 """The catalog takes a bucket for a warehouse only when the bucket's `rask.warehouse` tag names that warehouse.
 
 A bucket with no tag is taken when the create asks to adopt it, and one tagged for another warehouse never is. The catalog
-reads and writes the tag on a real RustFS under the store policy the chart gives it. Run by `make rustfs-provisioning`.
+reads and writes the tag on a real RustFS under the store policy the chart gives it, and is told under it whether a bucket
+exists. Run by `make rustfs-provisioning`.
 """
 
 import json
@@ -15,7 +16,7 @@ from lance_namespace import NamespaceAlreadyExistsError
 from pydantic import SecretStr
 from throwaway_rustfs import ThrowawayStore, admin, canned_policy, s3_client
 
-from catalog.services.warehouses import BUCKET_MARK, BucketClaim, provision_bucket
+from catalog.services.warehouses import BUCKET_MARK, BucketClaim, bucket_is_missing, provision_bucket
 from lakehouse.storage.credential import S3KeyPair
 from lakehouse.storage.objectfs import lance_storage_options
 from lakehouse.storage.options import StorageOptions
@@ -62,5 +63,9 @@ def test_a_bucket_is_taken_only_under_its_warehouses_mark(rustfs_store: Throwawa
     another = _refused(foreign, options, BucketClaim.ADOPT)
     provision_bucket(found, options, warehouse_id="wh-found", claim=BucketClaim.ADOPT)
 
+    # The delete of a warehouse whose bucket is gone rests on this answer, and a policy could turn it into a refusal.
+    missing = (bucket_is_missing(f"never-made-{suffix}", options), bucket_is_missing(made, options))
+
+    assert missing == (True, False)
     assert (again, unadopted, left_unmarked, another) == (False, True, None, True)
     assert (_mark(root, made), _mark(root, found), _mark(root, foreign)) == ("wh", "wh-found", "elsewhere")

@@ -1,16 +1,25 @@
 """A caller who can see above a name is told it is not found, whether it is absent or only hidden from them.
 
-A read door must answer the two alike: 404 for the absent name and 403 for the hidden one would tell the caller which names
-exist. A caller who sees nothing above the name gets 403 either way, and a write door keeps its 403.
+Every door must answer the two alike: 404 for the absent name and 403 for the hidden one would tell the caller which names
+exist. A caller who sees nothing above the name gets 403 either way, and one who sees the object itself is told which
+permission is missing.
 """
 
+import contextlib
+from pathlib import Path
 from typing import Any
 
+import lance_namespace
 import pyarrow as pa
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import BaseModel
 
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE, encode_arrow_stream
+from tests.app_state import app_of
+from tests.governed_catalog import ROWS, governed_catalog_app
+from tests.live_server import serve
+from tests.postgres_server import PostgresDatabase
 
 
 #: The Lance Namespace spec's error codes a stock client reads.
@@ -19,7 +28,7 @@ NAMESPACE_NOT_FOUND, TABLE_NOT_FOUND, PERMISSION_DENIED = 1, 4, 15
 
 @pytest.fixture
 def estate(governed_catalog: Any) -> Any:  # noqa: ANN401 — the catalog conftest's GovernedCatalog
-    """`db1` with `db1$shared`, which bob reads, and `db1$real` and `db1$private`, which he does not; alice owns them all."""
+    """`db1` with `db1$shared`, which bob reads, and `db1$real` and `db1$private`, which bob does not; alice owns them all."""
     alice = governed_catalog.bearer("alice")
     client = governed_catalog.client
     assert governed_catalog.create_in_the_estate("alice", "db1").status_code == 200
@@ -33,28 +42,118 @@ def estate(governed_catalog: Any) -> Any:  # noqa: ANN401 — the catalog confte
     return governed_catalog
 
 
+class _Door(BaseModel):
+    """A request that names one object beneath `lance_catalog$db1`, which bob sees and holds nothing on."""
+
+    #: The route, `{name}` standing for the object's name.
+    path: str
+    kind: str = "table"
+    #: The relation the door asks on the object.
+    relation: str
+    #: An Arrow stream when `None`.
+    body: dict[str, Any] | None = {}
+    #: A name that holds nothing and one bob cannot see.
+    missing: str = "ghost"
+    hidden: str = "real"
+    #: What bob sees and may not use this door on.
+    seen: str | None = "lance_catalog$db1$shared"
+
+    def send(self, catalog: Any, caller: str, name: str) -> Any:  # noqa: ANN401 — GovernedCatalog, and the client's response
+        headers = catalog.bearer(caller)
+        path = self.path.replace("{name}", name)
+        if self.body is None:
+            return catalog.client.post(path, content=ROWS, headers={**headers, "Content-Type": ARROW_STREAM_MEDIA_TYPE})
+        body = {**self.body, "new_namespace_id": name.split("$")} if "new_namespace_id" in self.body else self.body
+        return catalog.client.post(path, json=body, headers=headers)
+
+
+class _InANamespace(_Door):
+    """A request refused on the namespace it names."""
+
+    kind: str = "namespace"
+    missing: str = "nowhere"
+    hidden: str = "private"
+    seen: str | None = "lance_catalog$db1"
+
+
+_GRANT = {"user": "dex~erin", "relation": "reader"}
+
+
 @pytest.mark.parametrize(
-    ("caller", "door", "status", "code"),
+    "door",
     [
-        pytest.param("bob", "/v1/table/lance_catalog$db1$ghost/describe", 404, TABLE_NOT_FOUND, id="an-absent-table-under-a-readable-parent-is-not-found"),
-        pytest.param("bob", "/v1/table/lance_catalog$db1$real/describe", 404, TABLE_NOT_FOUND, id="a-table-the-caller-cannot-see-answers-as-an-absent-one"),
+        pytest.param(_Door(path="/v1/table/{name}/describe", relation="can_get_metadata", seen=None), id="a-read"),
         pytest.param(
-            "bob",
-            "/v1/table/lance_catalog$db1$private$ghost/describe",
-            404,
-            TABLE_NOT_FOUND,
-            id="a-name-under-a-hidden-namespace-answers-as-one-under-an-absent-one",
+            _Door(path="/v1/table/{name}/describe", relation="can_get_metadata", missing="nowhere$t", hidden="private$t", seen=None),
+            id="a-read-under-a-hidden-namespace",
         ),
-        pytest.param("bob", "/v1/table/lance_catalog$db1$ghost/drop", 403, PERMISSION_DENIED, id="a-destructive-door-keeps-its-403-for-an-absent-table"),
-        pytest.param("carol", "/v1/table/lance_catalog$db1$ghost/describe", 403, PERMISSION_DENIED, id="no-parent-rung-no-answer"),
+        pytest.param(_Door(path="/v1/table/{name}/drop", relation="can_drop"), id="a-drop"),
+        pytest.param(_Door(path="/v1/table/{name}/insert", relation="can_write_data", body=None), id="a-data-write"),
+        pytest.param(_InANamespace(path="/v1/table/{name}$t/create", relation="can_create_table", body=None), id="a-create-in-a-namespace"),
+        pytest.param(_InANamespace(path="/v1/namespace/{name}$n/create", relation="can_create_namespace"), id="a-namespace-made-in-a-namespace"),
+        pytest.param(_Door(path="/v1/table/{name}/rename", relation="can_drop", body={"new_table_name": "moved"}), id="a-rename-out-of-a-table"),
+        pytest.param(
+            _InANamespace(
+                path="/v1/table/lance_catalog$db1$bobs/rename",
+                relation="can_accept_moved_table",
+                body={"new_table_name": "moved", "new_namespace_id": []},
+                seen=None,
+            ),
+            id="a-rename-into-a-namespace",
+        ),
+        pytest.param(_Door(path="/management/v1/table/{name}/undrop", relation="can_drop", hidden="binned"), id="an-undrop"),
+        pytest.param(_Door(path="/management/v1/table/{name}/access/grant", relation="can_grant_reader", body=_GRANT), id="a-grant"),
+        pytest.param(_Door(path="/management/v1/table/{name}/access/revoke", relation="can_revoke_grant", body=_GRANT), id="a-revoke"),
     ],
 )
-def test_a_refused_read_answers_not_found_alike_for_an_absent_and_a_hidden_name_to_a_caller_who_sees_above_it(
-    estate: Any, caller: str, door: str, status: int, code: int
-) -> None:
-    answered = estate.client.post(door, json={}, headers=estate.bearer(caller))
+def test_a_refused_name_is_not_found_alike_absent_or_hidden_to_a_caller_who_sees_above_it(estate: Any, door: _Door) -> None:  # noqa: ANN401 — GovernedCatalog
+    """bob owns `db1$bobs`, so a rename of it is refused on the namespace it would enter. `db1$binned` is in the trash. carol
+    holds nothing."""
+    for table in ("bobs", "binned"):
+        estate.create_table("alice", f"lance_catalog$db1${table}")
+    estate.store.write((estate.person("bob"), "owner", f"table:{estate.uuid('table', 'lance_catalog$db1$bobs', 'alice')}"))
+    estate.ok("/v1/table/lance_catalog$db1$binned/drop", "alice", json={})
+    code = TABLE_NOT_FOUND if door.kind == "table" else NAMESPACE_NOT_FOUND
 
-    assert (answered.status_code, answered.json()["code"]) == (status, code), answered.text
+    for name in (f"lance_catalog$db1${door.missing}", f"lance_catalog$db1${door.hidden}"):
+        told = door.send(estate, "bob", name)
+        assert (told.status_code, told.json()["code"], told.json()["detail"]) == (404, code, f"{door.kind} '{name}' not found")
+        refused = door.send(estate, "carol", name)
+        # A rename asks the table it moves first.
+        asked = "can_move on table:lance_catalog$db1$bobs" if door.relation == "can_accept_moved_table" else f"{door.relation} on {door.kind}:{name}"
+        wording = asked.replace(" on ", " required on ")
+        assert (refused.status_code, refused.json()["code"], refused.json()["detail"]) == (403, PERMISSION_DENIED, wording)
+    if door.seen is not None:
+        seen = door.send(estate, "bob", door.seen)
+        assert (seen.status_code, seen.json()["detail"]) == (403, f"{door.relation} required on {door.kind}:{door.seen}")
+
+
+def test_a_stock_clients_drop_if_exists_succeeds_on_a_table_that_is_not_there(  # noqa: PLR0913 — the root conftest's fixtures
+    openfga_store: Any,  # noqa: ANN401 — the root conftest's OpenFgaStore
+    dex_issuer: Any,  # noqa: ANN401 — the root conftest's DexIssuer
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    moto_url: str,
+    catalog_database: PostgresDatabase,
+) -> None:
+    with governed_catalog_app(openfga_store, dex_issuer, tmp_path, monkeypatch, database_url=catalog_database.url, LANCE_S3_ENDPOINT=moto_url) as catalog:
+        assert catalog.create_in_the_estate("alice", "db1").status_code == 200
+        catalog.create_table("alice", "lance_catalog$db1$there")
+        bearer = catalog.bearer("alice")["Authorization"]
+        app = app_of(catalog.client)
+    left = []
+
+    with serve(app) as url:
+        client = lance_namespace.connect("rest", {"uri": url, "headers.Authorization": bearer})
+        for table in ("there", "ghost"):
+            with contextlib.suppress(lance_namespace.TableNotFoundError):
+                client.drop_table(lance_namespace.DropTableRequest(id=["lance_catalog", "db1", table]))
+                left.append(table)
+        with pytest.raises(lance_namespace.TableNotFoundError) as missing:
+            client.drop_table(lance_namespace.DropTableRequest(id=["lance_catalog", "db1", "ghost"]))
+
+    # The table that stood was dropped, and the drop of the other raised the one error the client expects.
+    assert (left, missing.value.code) == (["there"], TABLE_NOT_FOUND)
 
 
 @pytest.fixture

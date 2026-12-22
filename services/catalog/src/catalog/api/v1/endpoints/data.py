@@ -135,7 +135,8 @@ async def create_table(
     whether an `Overwrite` sent under it was written: read the table, then use a new key.
 
     Refused with 400 when the body is not an Arrow IPC stream, when `storage_options` are sent, or when the properties
-    ask for a format other than Lance, and with 403 when the namespace does not exist, as without the permission.
+    ask for a format other than Lance, and with 404 when the namespace does not exist or the caller cannot see it (403
+    where the caller sees nothing above it).
     """
     # The request is checked before its key is claimed, so an invalid one claims none.
     create_mode = CreateMode.parse(mode)
@@ -216,8 +217,8 @@ async def insert_into_table(
     the first response and writes nothing. The key is refused with 400 for any other request.
 
     Refused with 400 when the body is not an Arrow IPC stream, when it lacks a column of the table or has another one,
-    and when a value cannot be cast; with 404 when the branch does not exist; and with 403 when the table does not, as
-    without the permission.
+    and when a value cannot be cast; and with 404 when the branch does not exist, and when the table does not or the
+    caller cannot see it (403 where the caller sees nothing above it).
     """
     segments = parse_identifier(id)
     insert_mode = InsertMode.parse(mode)
@@ -352,8 +353,8 @@ async def merge_insert_into_table(
     the first response and writes nothing. The key is refused with 400 for any other request.
 
     Refused with 400 when the body is not an Arrow IPC stream or a parameter is not valid, 404 when the branch does not
-    exist, 403 when the table does not, as without the permission, and 406 when `timeout` is sent, which is not
-    supported.
+    exist, and when the table does not or the caller cannot see it (403 where the caller sees nothing above it), and 406
+    when `timeout` is sent, which is not supported.
     """
     segments = parse_identifier(id)
     if timeout is not None:
@@ -425,8 +426,9 @@ async def update_table(
     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
     the first response and writes nothing. The key is refused with 400 for any other request.
 
-    Refused with 400 when an expression is not valid, 404 when the branch does not exist, 403 when the table does not,
-    as without the permission, and 406 when `properties` are sent, which an update cannot keep.
+    Refused with 400 when an expression is not valid, 404 when the branch does not exist, and when the table does not or
+    the caller cannot see it (403 where the caller sees nothing above it), and 406 when `properties` are sent, which an
+    update cannot keep.
     """
     reject_unsupported_properties(body.properties)
     formats.refuse_properties_kept_nowhere(body.properties, door="update")
@@ -483,8 +485,8 @@ async def delete_from_table(
     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
     the first response and writes nothing. The key is refused with 400 for any other request.
 
-    Refused with 400 when the condition is not valid, with 404 when the branch does not exist, and with 403 when the
-    table does not, as without the permission.
+    Refused with 400 when the condition is not valid, and with 404 when the branch does not exist, and when the table does
+    not or the caller cannot see it (403 where the caller sees nothing above it).
     """
     segments = parse_identifier(id)
     body.id = reconcile_body_id(segments, body.id)

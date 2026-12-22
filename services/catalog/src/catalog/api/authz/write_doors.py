@@ -33,6 +33,7 @@ from catalog.api.authz.rungs import (
     VEND_TIER_RUNGS,
     action_relation,
     create_parent_rung,
+    register_warehouse_rung,
     rename_landing_rung,
     rename_relation,
     resource_for,
@@ -102,7 +103,14 @@ async def write_door(request: Request) -> write_judge.Write | None:
     obj = fga_ids.addressed_object(fga_type, segments)
     run = run_context.from_headers(request.headers) if suffix in write_judge.STAMPING_DOORS else None
     if suffix in CREATE_ON_PARENT_SUFFIXES.get(resource, frozenset()):
-        return write_judge.Write(op=suffix, obj=obj, rung=create_parent_rung(resource, segments, suffix=suffix), table=tuple(segments), run=run)
+        return write_judge.Write(
+            op=suffix,
+            obj=obj,
+            rung=create_parent_rung(resource, segments, suffix=suffix),
+            table=tuple(segments),
+            run=run,
+            also=register_warehouse_rung(segments) if suffix == "register" else None,
+        )
     if suffix == "credentials":
         # A credential that can write storage is judged as the write it makes possible.
         tier = vending.requested_tier(request.query_params)
@@ -126,7 +134,7 @@ async def write_door(request: Request) -> write_judge.Write | None:
             rung=rung_on(rename_relation(segments, destination), fga_type, segments, suffix=suffix),
             table=destination,
             moved_from=tuple(segments),
-            landing=rename_landing_rung(segments, destination),
+            also=rename_landing_rung(segments, destination),
         )
     return write_judge.Write(op=suffix, obj=obj, rung=rung_on(relation, fga_type, segments, suffix=suffix), table=tuple(segments), run=run)
 
@@ -146,7 +154,7 @@ async def require_declared_inputs(run: run_context.RunContext, context: AuthzCon
         for entry in run.inputs:
             try:
                 await check(write_judge.Rung(relation="can_read_data", on=write_judge.Named(kind="table", segments=tuple(entry.table))))
-            except (PermissionDeniedError, object_uuids.UnidentifiedObjectError) as exc:
+            except (PermissionDeniedError, TableNotFoundError, object_uuids.UnidentifiedObjectError) as exc:
                 raise _unreadable_input(entry) from exc
     return await declared_inputs(resolver, run)
 
@@ -204,8 +212,8 @@ def _rung_check(context: AuthzContext, *, resolver: Resolver) -> write_judge.Run
 async def _require_estate_admin_for_unidentified(client: OpenFgaClient, *, user: str, root: str, rung: write_judge.Rung) -> None:
     """Refuse anybody but the estate admin the deregister of a table no uuid identifies.
 
-    Grants are held by uuid, so such a table holds none. The refusal is worded as for a name that holds nothing, so it does
-    not tell that a table is there.
+    Grants are held by uuid, so such a table holds none. The refusal names the permission every other table's deregister
+    asks. That a table is there is no secret: any other request on it is answered with the table's state.
 
     Raises:
         PermissionDeniedError: The caller is not the estate admin.
@@ -232,6 +240,8 @@ async def judge_write(context: AuthzContext, *, resolver: Resolver, write: write
 
     Raises:
         PermissionDeniedError: The caller does not hold the write's rung, or the warehouse is deactivated.
+        TableNotFoundError: As in `refuse_as_absent`.
+        NamespaceNotFoundError: As in `refuse_as_absent`.
         InvalidInputError: The run rule refuses the write.
     """
     check = _rung_check(context, resolver=resolver)

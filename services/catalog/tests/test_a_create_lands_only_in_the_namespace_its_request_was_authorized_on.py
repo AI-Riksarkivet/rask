@@ -60,8 +60,9 @@ def _send_raced(catalog: Any, tmp_path: Path, path: str, sent: dict[str, Any]) -
 
     alice = catalog.bearer("alice")
     assert catalog.create_in_the_estate("alice", "db").status_code == 200
-    # A register asks the namespace's modifier rung, above a create's writer.
+    # A register asks the namespace's modifier rung, above a create's writer, and the warehouse's registrar.
     rung = "modifier" if path.endswith("/register") else "writer"
+    catalog.store.write((catalog.person("bob"), "registrar", catalog.ESTATE))
     granted = catalog.client.post("/management/v1/namespace/lance_catalog$db/access/grant", json={"user": "dex~bob", "relation": rung}, headers=alice)
     assert granted.status_code == 200, granted.text
     lance.write_dataset(_TABLE, str(tmp_path / _OUTSIDE), data_storage_version="2.2", enable_stable_row_ids=True)
@@ -108,6 +109,7 @@ def test_a_create_raced_by_its_namespaces_drop_and_re_create_lands_nowhere(
     assert governed_catalog.store.tuples() == raced.as_alice_made_it, "the refused create left a grant behind"
     assert seeding.tables(catalog_database.url) == [], "the refused create left a location held"
     # A read answers an object nobody holds a grant on as absent, so only a create proves that nothing stands.
+    governed_catalog.store.write((governed_catalog.person("alice"), "registrar", governed_catalog.ESTATE))
     retried = governed_catalog.client.post(path, headers={**governed_catalog.bearer("alice"), **sent.get("headers", {})}, **_keywords(sent))
     assert retried.status_code == 200, f"an object stands under the name bob sent: {retried.status_code} {retried.text}"
 

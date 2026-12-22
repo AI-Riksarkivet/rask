@@ -78,6 +78,10 @@
 		'creator',
 		'creator: may add namespaces and tables here, reads no other table',
 	);
+	const REGISTRAR = rung(
+		'registrar',
+		'registrar: may register files already in the bucket as tables, in a namespace they may modify',
+	);
 	// `classifier` alone does not see the object, so it is offered only with `describer`. `describer` comes
 	// first: rungs are granted in this order and revoked in reverse, so a failure half-way never leaves
 	// `classifier` held alone.
@@ -106,7 +110,16 @@
 	const ENTRIES: Record<GrantKind, readonly Entry[]> = {
 		table: [...LADDER, MAINTAINER, STEWARD, TAGGER, ...GRANT_AXIS],
 		namespace: [...NAMESPACE_LADDER, CREATOR, MAINTAINER, STEWARD, TAGGER, ...GRANT_AXIS],
-		warehouse: [...WAREHOUSE_LADDER, CREATOR, MAINTAINER, STEWARD, TAGGER, DECIDER, ...GRANT_AXIS],
+		warehouse: [
+			...WAREHOUSE_LADDER,
+			CREATOR,
+			REGISTRAR,
+			MAINTAINER,
+			STEWARD,
+			TAGGER,
+			DECIDER,
+			...GRANT_AXIS,
+		],
 		project: [
 			rung('describer', 'describer: may see every warehouse of the project, reads no data'),
 			rung(

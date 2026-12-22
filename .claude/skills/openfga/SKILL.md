@@ -132,7 +132,8 @@ as both relations. The ladder is owner > modifier > writer > reader > describer 
 seeing (`can_get_metadata`, listings), `modifier` the rung for the lifecycle, and neither grants; a new `can_*` that
 means "sees" reads `describer_effective` and one that means "lifecycle" reads `modifier_effective`. Beside the ladder,
 `creator` on a warehouse or namespace (held by every writer through `creator_effective`) is what `can_create_table` and
-`can_create_namespace` read, and no data rung reads it; `can_register_table` is the modifier's ([[LH-633]]). `visible_below`
+`can_create_namespace` read, and no data rung reads it; `can_register_table` is the modifier's on a namespace and, on a
+warehouse, the `registrar`'s too, a rung that shows nothing, and a register asks both ([[LH-643]]). `visible_below`
 (upward visibility) reads the five bare rungs and recurses downward
 through `child` only: never define it over a twin, which sends every descendant back up to the project on each refusal
 (measured 2026-11-13 on a local OpenFGA, 234 descendants: 167 ms refused before the split, 17 ms after). A project

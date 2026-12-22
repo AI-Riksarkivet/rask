@@ -155,7 +155,7 @@ def test_a_move_answers_a_missing_destination_and_one_the_mover_holds_nothing_on
     refused = {namespace: _move(estate, "lance_catalog$open$t", f"lance_catalog${namespace}", caller="bob") for namespace in ("missing", "plain", "hidden")}
 
     assert {namespace: (answer.status_code, answer.json()["code"], answer.json()["detail"]) for namespace, answer in refused.items()} == {
-        namespace: (403, ErrorCode.PERMISSION_DENIED.value, f"can_accept_moved_table required on namespace:lance_catalog${namespace}") for namespace in refused
+        namespace: (404, ErrorCode.NAMESPACE_NOT_FOUND.value, f"namespace 'lance_catalog${namespace}' not found") for namespace in refused
     }
 
 
@@ -439,7 +439,7 @@ def _it_inherits_from_both_namespaces(scene: _Scene) -> None:
         ),
         pytest.param(
             _an_earlier_rename_detached_its_source_and_went_no_further,
-            (403, ErrorCode.PERMISSION_DENIED.value),
+            (404, ErrorCode.TABLE_NOT_FOUND.value),
             "lance_catalog$managed$t",
             {"lance_catalog$managed"},
             {"lance_catalog$managed"},
@@ -603,12 +603,14 @@ def test_a_door_that_finds_a_table_standing_grants_nothing_and_a_refused_registr
 ) -> None:
     # A registered table, since only a registered table's location can be registered again.
     lance.write_dataset(pa.ipc.open_stream(ROWS).read_all(), str(tmp_path / "held"), data_storage_version="2.2", enable_stable_row_ids=True)
-    estate.ok("/v1/table/lance_catalog$open$t/register", "alice", json={"location": "held"})
+    with estate.holding((estate.person("alice"), "registrar", estate.ESTATE)):
+        estate.ok("/v1/table/lance_catalog$open$t/register", "alice", json={"location": "held"})
     scene = _Scene(estate, monkeypatch, _object(estate, "table", "lance_catalog$open$t"), catalog_database.url)
     lacking = found(scene)
     if path.endswith("/register"):
-        # A register asks the namespace's modifier rung, above the writer's create.
-        estate.store.write((estate.person(caller), "modifier", scene.space("lance_catalog$open")))
+        # A register asks the namespace's modifier rung, above the writer's create, and the warehouse's registrar.
+        who = estate.person(caller)
+        estate.store.write((who, "modifier", scene.space("lance_catalog$open")), (who, "registrar", estate.ESTATE))
     held = estate.store.tuples()
 
     answered = _post(estate, path, caller, **sent)

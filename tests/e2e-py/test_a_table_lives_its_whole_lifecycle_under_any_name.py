@@ -125,15 +125,15 @@ def test_a_table_lives_its_whole_lifecycle_under_any_name(tenant: Tenant, name: 
     assert uuid_of(ok(_described(admin, renamed))["properties"]) == table_uuid
     assert _ids(client, renamed) == list(range(1, LAST_VERSION + 1))
 
-    # Maintenance removes a purged table's grants a while after the drop. The undrop is refused from then on, with the 403
-    # any name that holds nothing gets.
+    # Maintenance removes a purged table's grants a while after the drop. The undrop is refused from then on, with the 404
+    # any name that holds nothing gets from a caller who sees the namespace.
     ok(admin.http.post(f"{CATALOG}/v1/table/{_path(renamed)}/drop", params={"purge": "true"}, json={}))
     assert _described(admin, renamed).status_code == 404
     until(lambda: not tuples_on(fga_ids.table_object(table_uuid)), "the purged table kept its grants", within=scenario.COMMIT_PASS_SECONDS)
     assert_refused(
         lambda: admin.http.post(f"{CATALOG}/management/v1/table/{_path(renamed)}/undrop", json={}),
-        status=403,
-        code=ErrorCode.PERMISSION_DENIED,
+        status=404,
+        code=ErrorCode.TABLE_NOT_FOUND,
         unchanged=lambda: (_described(admin, renamed).status_code, tuples_on(fga_ids.table_object(table_uuid))),
         foreign={table_uuid, namespace_uuid(CATALOG, tenant.namespace, {"authorization": f"Bearer {admin.bearer}"}), tenant.job.principal},
     )

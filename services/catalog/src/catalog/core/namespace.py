@@ -109,8 +109,12 @@ class NamespaceConnections:
         #: Held while a connection is built. `_built` is read without it, so replace that map whole, never change it.
         self._building = threading.Lock()
 
-    def connection(self, settings: Settings, *, root: str | None = None, endpoint: str | None = None, plane: StorePlane = "metadata") -> LanceNamespace:
+    def connection(
+        self, settings: Settings, *, root: str | None = None, endpoint: str | None = None, plane: StorePlane = "metadata", renewed: bool = False
+    ) -> LanceNamespace:
         """The connection rooted at `root`, or at the estate's own root when `None`. Blocks, so call it from a thread.
+
+        `renewed` builds it again whatever its age.
 
         Raises:
             StoreCredentialUnavailableError: The catalog holds no confirmed store credential.
@@ -119,10 +123,10 @@ class NamespaceConnections:
         """
         pair = settings.s3_key_pair()
         key = (pair, root or settings.root, endpoint, plane)
-        if (built := self._young(key, settings)) is not None:
+        if not renewed and (built := self._young(key, settings)) is not None:
             return built
         with self._building:
-            if (built := self._young(key, settings)) is not None:
+            if not renewed and (built := self._young(key, settings)) is not None:
                 return built
             built = build_namespace(settings, plane=plane) if root is None else build_namespace_for_root(settings, root, endpoint=endpoint, plane=plane)
             self._built = {**{held: entry for held, entry in self._built.items() if held[0] == pair}, key: (built, self._clock())}

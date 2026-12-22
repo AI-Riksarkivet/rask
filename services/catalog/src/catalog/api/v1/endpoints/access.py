@@ -164,8 +164,9 @@ async def list_table_access(
     """List who may do what on the table: the subjects holding each `can_*` action.
 
     Requires `can_review_access`. Counts what is held through a role or through the namespace, warehouse or project above.
-    `truncated` is true where an action's list may be missing holders. Refused with 406 where authorization is off, 403
-    (code 15) for no such table, as without the permission, and 503 when the authorization service does not answer.
+    `truncated` is true where an action's list may be missing holders. Refused with 404 (code 4) for no such table or one
+    the caller cannot see, or with 403 (code 15) where the caller sees nothing above it, 406 where authorization is off,
+    and 503 when the authorization service does not answer.
     """
     return await _access_list(context, resolver=resolver, fga_type="table", id=id)
 
@@ -180,8 +181,9 @@ async def list_namespace_access(
     """List who may do what on the namespace: the subjects holding each `can_*` action.
 
     Requires `can_review_access`. Counts what is held through a role or through the namespace, warehouse or project above.
-    `truncated` is true where an action's list may be missing holders. Refused with 406 where authorization is off, 403
-    (code 15) for no such namespace, as without the permission, and 503 when the authorization service does not answer.
+    `truncated` is true where an action's list may be missing holders. Refused with 404 (code 1) for no such namespace or
+    one the caller cannot see, or with 403 (code 15) where the caller sees nothing above it, 406 where authorization is
+    off, and 503 when the authorization service does not answer.
     """
     return await _access_list(context, resolver=resolver, fga_type="namespace", id=id)
 
@@ -282,8 +284,8 @@ _ASSIGNMENTS_READ_BY: Final[frozendict[str, str]] = frozendict(
         "table": "can_read_assignments",
     }
 )
-#: What a caller must hold on each object to be shown its own grants there. A maintainer, tagger or classifier may hold a
-#: grant on an object it cannot see, and is not told its name.
+#: What a caller must hold on each object to be shown its own grants there. A registrar, maintainer, tagger or classifier
+#: may hold a grant on an object it cannot see, and is not told its name.
 _SEEN_BY: Final[frozendict[str, str]] = frozendict(
     {"project": "member", "role": "can_read", "warehouse": "can_get_metadata", "namespace": "can_get_metadata", "table": "can_get_metadata"}
 )
@@ -460,9 +462,9 @@ async def list_namespace_grants(
     """List every grant made on the namespace and on each namespace and table beneath it.
 
     Requires `can_review_access` on the namespace. A dropped object that can still be restored is listed only where you
-    hold that permission on it too. Refused with 403 (code 15) for no such namespace, as without the permission, 400
-    (code 13) for a malformed `user` or a `relation` nobody can be granted there, 406 where authorization is off, and 503
-    when a store does not answer.
+    hold that permission on it too. Refused with 404 (code 1) for no such namespace or one the caller cannot see, or with
+    403 (code 15) where the caller sees nothing above it, 400 (code 13) for a malformed `user` or a `relation` nobody can
+    be granted there, 406 where authorization is off, and 503 when a store does not answer.
     """
     obj, name = await _target(resolver, "namespace", parse_identifier(id))
     subject = None if user is None else fga_ids.grantee_object(user)
@@ -552,9 +554,9 @@ async def list_namespace_declared_grants(*, id: str, context: AuthzContextDep, r
 
     Requires `can_read_assignments` on the namespace, or `can_declare_grants` on the estate, which the identity that
     applies git's declaration holds. `held` says whether the grant stands without a time limit, and `written` whether that
-    identity made it: false where the subject already held it. Refused with 403 (code 15) for no such namespace, as
-    without the permission (404 for the identity that applies git's declaration), 406 where authorization is off, and
-    503 when a store does not answer.
+    identity made it: false where the subject already held it. Refused with 404 (code 1) for no such namespace or one the
+    caller cannot see, or with 403 (code 15) where the caller sees nothing above it and is not that identity, 406 where
+    authorization is off, and 503 when a store does not answer.
     """
     obj, _ = await _target(resolver, "namespace", parse_identifier(id))
     return await _declared_grants(context, database=database, obj=obj)
@@ -598,9 +600,9 @@ async def check_table_access(*, id: str, context: AuthzContextDep, resolver: Res
     """Tell whether `user` holds `relation` on the table.
 
     Requires `can_review_access`. `relation` is a `can_*` action of a table, and any other is refused with 400 (code 13).
-    A role's assignees (`role:<id>#assignee`) are answered for one assignee who holds nothing else. Refused with 403
-    (code 15) for no such table, as without the permission, 406 where authorization is off, and 503 when the
-    authorization service does not answer.
+    A role's assignees (`role:<id>#assignee`) are answered for one assignee who holds nothing else. Refused with 404
+    (code 4) for no such table or one the caller cannot see, or with 403 (code 15) where the caller sees nothing above
+    it, 406 where authorization is off, and 503 when the authorization service does not answer.
     """
     return await _access_check(context, resolver=resolver, fga_type="table", id=id, body=body)
 
@@ -611,8 +613,8 @@ async def check_namespace_access(*, id: str, context: AuthzContextDep, resolver:
 
     Requires `can_review_access`. `relation` is a `can_*` action of a namespace, and any other is refused with 400
     (code 13). A role's assignees (`role:<id>#assignee`) are answered for one assignee who holds nothing else. Refused
-    with 403 (code 15) for no such namespace, as without the permission, 406 where authorization is off, and 503 when
-    the authorization service does not answer.
+    with 404 (code 1) for no such namespace or one the caller cannot see, or with 403 (code 15) where the caller sees
+    nothing above it, 406 where authorization is off, and 503 when the authorization service does not answer.
     """
     return await _access_check(context, resolver=resolver, fga_type="namespace", id=id, body=body)
 
@@ -1026,9 +1028,9 @@ async def grant_table_access(
     Requires `can_grant_<relation>`: a holder of `manage_grants` may grant any relation, and a holder of `pass_grants`
     only one it holds itself without a time limit, and never `owner`, `manage_grants` or `pass_grants`. Refused with 403
     (code 15) for a relation that cannot be granted on a table and for a grant that would raise the caller's own access,
-    400 (code 13) for a subject of an unknown issuer or a role of another project, 403 (code 15) for no such table,
-    as without the permission, 406 where authorization is off, and 503 when the authorization service does not answer. A
-    repeat answers `changed: false`. Announced as `grant_added`.
+    400 (code 13) for a subject of an unknown issuer or a role of another project, 404 (code 4) for no such table or one
+    the caller cannot see, or 403 (code 15) where the caller sees nothing above it, 406 where authorization is off, and
+    503 when the authorization service does not answer. A repeat answers `changed: false`. Announced as `grant_added`.
     """
     return await _grant_access(context, announcer=announcer, resolver=resolver, target=_AccessTarget(fga_type="table", id=id, body=body))
 
@@ -1048,9 +1050,9 @@ async def revoke_table_access(
     Requires `can_revoke_grant`, whatever the relation: a holder of `pass_grants` may grant and not revoke. Where no table
     has the name, the revoke acts on the dropped table that had it, because restoring the table would bring the grant
     back. Where several had it, name one with `uuid`, or the request is refused with 409 (code 19) and lists them. Refused
-    with 403 (code 15) for no such table, as without the permission, 406 where authorization is off, and 503 when the
-    authorization service does not answer. A revoke of a relation the subject does not hold answers `changed: false`.
-    Announced as `grant_revoked`.
+    with 404 (code 4) for no such table or one the caller cannot see, or with 403 (code 15) where the caller sees nothing
+    above it, 406 where authorization is off, and 503 when the authorization service does not answer. A revoke of a
+    relation the subject does not hold answers `changed: false`. Announced as `grant_revoked`.
     """
     return await _revoke_access(context, announcer=announcer, resolver=resolver, target=_AccessTarget(fga_type="table", id=id, body=body))
 
@@ -1074,9 +1076,9 @@ async def grant_namespace_access(
     The identity that applies git's declaration needs `can_declare_grants` on the estate instead, and its grant is
     recorded as git's. Refused with 403 (code 15) for a relation that cannot be granted on a namespace and for a grant
     that would raise the caller's own access, 400 (code 13) for a subject of an unknown issuer or a role of another
-    project, 403 (code 15) for no such namespace, as without the permission (404 for the identity that applies git's
-    declaration), 406 where authorization is off, and 503 when the authorization service does not answer. A repeat
-    answers `changed: false`. Announced as `grant_added`.
+    project, 404 (code 1) for no such namespace or one the caller cannot see, or 403 (code 15) where the caller sees
+    nothing above it and does not apply git's declaration, 406 where authorization is off, and 503 when the authorization
+    service does not answer. A repeat answers `changed: false`. Announced as `grant_added`.
     """
     return await _grant_access(
         context, announcer=announcer, resolver=resolver, target=_AccessTarget(fga_type="namespace", id=id, body=body, ledger=database, declaring=declaring)
@@ -1225,9 +1227,10 @@ async def revoke_namespace_access(
     The identity that applies git's declaration needs `can_declare_grants` on the estate instead. It removes only a grant
     it made, on the namespace that has the name and on every dropped one that had it.
 
-    Refused with 403 (code 15) for no such namespace, as without the permission (404 for the identity that applies git's
-    declaration), 406 where authorization is off, and 503 when the authorization service does not answer. A revoke of a
-    relation the subject does not hold answers `changed: false`. Announced as `grant_revoked`.
+    Refused with 404 (code 1) for no such namespace or one the caller cannot see, or with 403 (code 15) where the caller
+    sees nothing above it and does not apply git's declaration, 406 where authorization is off, and 503 when the
+    authorization service does not answer. A revoke of a relation the subject does not hold answers `changed: false`.
+    Announced as `grant_revoked`.
     """
     return await _revoke_access(
         context, announcer=announcer, resolver=resolver, target=_AccessTarget(fga_type="namespace", id=id, body=body, ledger=database, declaring=declaring)
@@ -1388,8 +1391,9 @@ async def graph_table_access(
     """Return the table's direct grants and the namespace that contains it, as a graph.
 
     An edge runs from a subject to the table for a grant, and from the table to its container. Ask again on the container
-    for what is inherited. Requires `can_review_access`. Refused with 403 (code 15) for no such table, as
-    without the permission, 406 where authorization is off, and 503 when the authorization service does not answer.
+    for what is inherited. Requires `can_review_access`. Refused with 404 (code 4) for no such table or one the caller
+    cannot see, or with 403 (code 15) where the caller sees nothing above it, 406 where authorization is off, and 503
+    when the authorization service does not answer.
     """
     return await _access_graph(context, resolver=resolver, fga_type="table", id=id)
 
@@ -1404,8 +1408,9 @@ async def graph_namespace_access(
     """Return the namespace's direct grants and the namespace or warehouse that contains it, as a graph.
 
     An edge runs from a subject to the namespace for a grant, and from the namespace to its container. Ask again on the
-    container for what is inherited. Requires `can_review_access`. Refused with 403 (code 15) for no such namespace, as
-    without the permission, 406 where authorization is off, and 503 when the authorization service does not answer.
+    container for what is inherited. Requires `can_review_access`. Refused with 404 (code 1) for no such namespace or one
+    the caller cannot see, or with 403 (code 15) where the caller sees nothing above it, 406 where authorization is off,
+    and 503 when the authorization service does not answer.
     """
     return await _access_graph(context, resolver=resolver, fga_type="namespace", id=id)
 
@@ -1537,8 +1542,9 @@ async def set_namespace_managed_access(
     While it is on, owners of what lies beneath keep their data and may no longer grant access to it, nor may a holder of
     `pass_grants` there. A holder of `manage_grants` on this namespace or above still may. Requires
     `can_set_managed_access`, which an owner of this namespace lacks while managed access is on above it. Refused with
-    403 (code 15) for no such namespace, as without the permission, 406 where authorization is off, and 503 when the
-    authorization service does not answer. A repeat changes nothing.
+    404 (code 1) for no such namespace or one the caller cannot see, or with 403 (code 15) where the caller sees nothing
+    above it, 406 where authorization is off, and 503 when the authorization service does not answer. A repeat changes
+    nothing.
     """
     return await _set_managed_access(context, announcer=announcer, resolver=resolver, fga_type="namespace", id=id, enabled=body.enabled)
 

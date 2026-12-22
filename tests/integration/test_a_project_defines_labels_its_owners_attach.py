@@ -174,7 +174,8 @@ def test_an_owner_attaches_a_label_the_project_defines_with_a_value_it_allows(
     assert _code(_set(client, "table", ORDERS, "pii", "yes")) == (400, 13)
     for text in UNSHOWABLE:
         assert _code(_set(client, "table", ORDERS, "note", text)) == (400, 13), text
-    assert _code(_set(client, "table", REFUNDS, "pii")) == (403, 15)
+    # bob sees the namespace and not this table in it.
+    assert _code(_set(client, "table", REFUNDS, "pii")) == (404, 4)
     assert _set(client, "table", ORDERS, "pii").json()["labels"] == {"domain": "finance", "pii": None}
 
     # alice sets the labels to the values they have, one of them no value, which writes nothing and announces nothing.

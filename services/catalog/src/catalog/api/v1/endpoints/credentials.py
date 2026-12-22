@@ -91,8 +91,8 @@ async def vend_credentials(
     classified column, except in the `maintain` tier, for one that keeps files where no credential can be given, and in
     an estate that vends none.
 
-    Refused with 404 when the branch does not exist; when the table does not, with 404 for the `read` tier and with 403
-    for the others, as without the permission; with 409 when the table was replaced while the call ran, when it refers
+    Refused with 404 when the branch does not exist, and when the table does not or the caller cannot see it (403 where
+    the caller sees nothing above it); with 409 when the table was replaced while the call ran, when it refers
     to a storage location the catalog has not approved for it, and for the `maintain` tier when its maintenance policy
     keeps the whole history (code 19); and with 503 when the store does not issue the credential.
     """

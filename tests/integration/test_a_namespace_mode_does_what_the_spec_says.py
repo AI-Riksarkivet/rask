@@ -55,7 +55,7 @@ def _create_top_level(client: TestClient, name: str) -> None:
         pytest.param("bob", "hidden", "skip", (200, None), id="one-the-caller-cannot-see-is-answered-as-missing"),
         pytest.param("bob", "shown", "Skip", (403, 15), id="one-the-caller-sees-and-may-not-drop-is-refused"),
         pytest.param("carol", "ghost", "Skip", (403, 15), id="a-caller-who-sees-nothing-above-the-name-is-refused"),
-        pytest.param("bob", "ghost", "Fail", (403, 15), id="fail-is-refused-as-any-drop-without-the-right"),
+        pytest.param("bob", "ghost", "Fail", (404, 1), id="fail-says-it-is-missing"),
     ],
 )
 def test_a_drop_that_skips_succeeds_on_a_namespace_missing_to_its_caller_and_drops_nothing(
@@ -78,7 +78,7 @@ def test_a_drop_that_skips_succeeds_on_a_namespace_missing_to_its_caller_and_dro
     resp = governed.client.post(f"/v1/namespace/{WAREHOUSE}${name}/drop?force=true", json={"mode": mode})
 
     assert (resp.status_code, resp.json().get("code")) == answer, resp.text
-    assert resp.status_code == 403 or resp.json() == {}, "a skipped drop tells what it skipped"
+    assert resp.status_code != 200 or resp.json() == {}, "a skipped drop tells what it skipped"
     governed.act_as("alice")
     for made in ("shown", "hidden"):
         _properties(governed.client, made)

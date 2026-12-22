@@ -21,9 +21,8 @@ from pydantic import BaseModel, ConfigDict, SkipValidation
 from catalog.api import idempotency
 from catalog.api.authz.context import AuthzContext
 from catalog.api.authz.objects import resolve_rung, rung_label, standing_ancestors, trashed_at_or_above
-from catalog.api.authz.rungs import READ_RELATIONS, UUID_KEYED
+from catalog.api.authz.rungs import UUID_KEYED
 from catalog.api.dependencies import Resolver
-from catalog.api.security import Caller
 from catalog.core import write_judge
 from catalog.services import object_uuids
 from lakehouse.governed import fga_ids, fga_reads
@@ -36,10 +35,9 @@ __all__ = [
     "Authorization",
     "authorization",
     "check_recording_outage",
-    "hidden_beneath_what_is_seen",
     "record_undeclared",
     "refusal_of_absent",
-    "refused_read_as_absent",
+    "refuse_as_absent",
     "require_any",
     "require_audited",
     "require_fga",
@@ -131,7 +129,8 @@ async def require_rung(
 ) -> str:
     """Refuse unless `user` holds `rung` on the object its name resolves to, and return that object.
 
-    A name that holds no object is refused in the same words, so the refusal does not tell the two apart.
+    A name that holds no object is refused in the same words, so the refusal does not tell the two apart. A refusal on a
+    name is told as `refuse_as_absent` tells it, whatever the relation; one on an OpenFGA id is always a 403.
 
     A repeat of a request under the same `Idempotency-Key` may come after its first attempt dropped, deregistered or
     renamed the object. It is asked the rung on the object the first attempt acted on, so a caller whose grants were
@@ -148,6 +147,8 @@ async def require_rung(
 
     Raises:
         PermissionDeniedError: The caller does not hold the rung, or the name holds no object.
+        TableNotFoundError: As in `refuse_as_absent`.
+        NamespaceNotFoundError: As in `refuse_as_absent`.
         ServiceUnavailableError: OpenFGA did not answer.
         UnidentifiedTableError: The first attempt under the key acted on a table no uuid identifies.
         AnsweredUnderTheKeyError: The first attempt under the key succeeded and its object holds no tuple; carries the
@@ -173,9 +174,14 @@ async def require_rung(
             audit(AuditAction.AUTHZ, AuditOutcome.ALLOW, relation=rung.relation, subject=user, resource=claim.object, reason="answered_under_key", **named)
             audit(AuditAction.IDEMPOTENT_REPLAY, AuditOutcome.SUCCESS, subject=user, resource=claim.object, **named)
             raise idempotency.AnsweredUnderTheKeyError(claim.answer)
-    if obj is None:
-        raise refusal_of_absent(user=user, relation=rung.relation, label=label, **recorded)
-    await require_audited(client, user=user, relation=rung.relation, obj=obj, label=label, context=context, **recorded)
+    try:
+        if obj is None:
+            raise refusal_of_absent(user=user, relation=rung.relation, label=label, **recorded)
+        await require_audited(client, user=user, relation=rung.relation, obj=obj, label=label, context=context, **recorded)
+    except PermissionDeniedError:
+        if not isinstance(rung.on, str):
+            await refuse_as_absent(client, resolver, user=user, named=rung.on, asked=[] if obj is None else [obj])
+        raise
     return obj
 
 
@@ -197,6 +203,8 @@ async def require_trashed(
 
     Raises:
         PermissionDeniedError: The caller holds the relation on none of them.
+        TableNotFoundError: As in `refuse_as_absent`.
+        NamespaceNotFoundError: As in `refuse_as_absent`.
         ServiceUnavailableError: OpenFGA did not answer.
     """
     objects = {fga_ids.object_of(named.kind, record.uuid): record for record in trashed}
@@ -208,6 +216,7 @@ async def require_trashed(
     resolver.admit_trashed(named.kind, list(named.segments), list(admitted.values()))
     if not admitted:
         log.info("access_denied", extra={"relation": relation, "object": label})
+        await refuse_as_absent(client, resolver, user=user, named=named, asked=sorted(objects))
         raise PermissionDeniedError(f"{relation} required on {label}")
     return next(iter(admitted))
 
@@ -296,39 +305,32 @@ def authorization(context: AuthzContext) -> Authorization | None:
     return Authorization(client=wired, subject=context.token.subject)
 
 
-async def refused_read_as_absent(
-    client: OpenFgaClient,
-    resolver: Resolver,
-    *,
-    token: Caller,
-    fga_type: str,
-    denied: str,
-    segments: list[str],
-) -> None:
-    """Answer a refused read as not found, to a caller who can see something above the name; otherwise return.
+async def refuse_as_absent(client: OpenFgaClient, resolver: Resolver, *, user: str, named: write_judge.Named, asked: Sequence[str]) -> None:
+    """Refuse as not found, to a caller who can see something above the name; otherwise return.
 
-    The caller of this function re-raises its 403 when this returns. The 404 is the same for a name that holds nothing and
-    for an object the caller cannot see: telling the two apart would name every object the listings hide.
+    The caller of this function raises its 403 when this returns. The 404 is the same for a name that holds nothing and for
+    an object the caller cannot see: telling the two apart would name every object the listings hide. A caller who sees the
+    object is told which permission is missing, and one who sees nothing above the name is told nothing about it.
 
-    It is raised only where `denied` is a read's relation and `hidden_beneath_what_is_seen` holds. Endpoints that change
-    something keep their 403.
+    Args:
+        client: The OpenFGA client.
+        resolver: The request's name resolver.
+        user: The caller's subject.
+        named: The table or namespace the request names.
+        asked: The OpenFGA objects the refused permission was asked on; empty for a name that holds none.
 
     Raises:
-        TableNotFoundError: The refused read named a table.
-        NamespaceNotFoundError: The refused read named a namespace.
+        TableNotFoundError: The request named a table.
+        NamespaceNotFoundError: The request named a namespace.
     """
-    if denied not in READ_RELATIONS or fga_type not in UUID_KEYED:
+    segments = list(named.segments)
+    if not await _hidden_beneath_what_is_seen(client, resolver, user=user, named=named, asked=asked):
         return
-    if not await hidden_beneath_what_is_seen(client, resolver, user=token.subject, fga_type=fga_type, segments=segments, denied=denied):
-        return
-    ident = fga_ids.canonical_object_id(segments)
-    absent = TableNotFoundError if fga_type == "table" else NamespaceNotFoundError
-    raise absent(f"{fga_type} {ident!r} not found")
+    absent = TableNotFoundError if named.kind == "table" else NamespaceNotFoundError
+    raise absent(f"{named.kind} {fga_ids.canonical_object_id(segments)!r} not found")
 
 
-async def hidden_beneath_what_is_seen(
-    client: OpenFgaClient, resolver: Resolver, *, user: str, fga_type: str, segments: list[str], denied: str | None = None
-) -> bool:
+async def _hidden_beneath_what_is_seen(client: OpenFgaClient, resolver: Resolver, *, user: str, named: write_judge.Named, asked: Sequence[str]) -> bool:
     """Whether a refused caller may be answered that the name holds nothing, which is said alike of an object hidden from it.
 
     True only where both of these hold:
@@ -336,21 +338,18 @@ async def hidden_beneath_what_is_seen(
     - The caller holds `can_get_metadata` on a namespace or warehouse above the name, at any depth, or on an object
       dropped into the trash at the name or above it. Every standing ancestor is asked: stopping at a hidden one would
       answer names beneath it differently from names beneath an absent one.
-    - The caller cannot see the object. One refused the data of a table it can describe is told so.
+    - The caller sees neither what the name holds now nor any of `asked`, which a dropped object may be.
 
-    False when OpenFGA or the trash does not answer. `denied` is the relation the caller was refused: where that is
-    `can_get_metadata`, the object is known to be hidden and is not asked about again.
+    False when OpenFGA or the trash does not answer.
     """
+    segments = list(named.segments)
     try:
-        if (
-            denied != "can_get_metadata"
-            and (seen := await resolver.object(fga_type, segments)) is not None
-            and await _reads_any(client, user=user, objects=[seen])
-        ):
+        live = await resolver.object(named.kind, segments)
+        if await _reads_any(client, user=user, objects=sorted({*asked, *([] if live is None else [live])})):
             return False
         # The trash is asked last: it is a read of every record.
         return await _reads_any(client, user=user, objects=await standing_ancestors(resolver, segments)) or await _reads_any(
-            client, user=user, objects=await trashed_at_or_above(resolver, fga_type, segments)
+            client, user=user, objects=await trashed_at_or_above(resolver, named.kind, segments)
         )
     except ServiceUnavailableError:
         return False

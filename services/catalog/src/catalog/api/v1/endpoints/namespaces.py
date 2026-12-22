@@ -123,10 +123,11 @@ async def create_namespace(
     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
     the first response. The key is refused with 400 for any other request.
 
-    Refused with 400 when the name, `mode` or a property is not valid or the namespace would be nested too deep, 403
-    when the parent does not exist, as without the permission, and 409 when an `Overwrite` finds the namespace holding
-    something, protected, or with dropped objects that could still be restored into it. Refused with 409 (code 14), to be
-    sent again, while the parent, or the namespace an `Overwrite` replaces, is being dropped.
+    Refused with 400 when the name, `mode` or a property is not valid or the namespace would be nested too deep, 404
+    when the parent does not exist or the caller cannot see it (403 where the caller sees nothing above it), and 409 when
+    an `Overwrite` finds the namespace holding something, protected, or with dropped objects that could still be restored
+    into it. Refused with 409 (code 14), to be sent again, while the parent, or the namespace an `Overwrite` replaces, is
+    being dropped.
     """
     # A namespace's properties can set the format of the tables created in it.
     reject_unsupported_properties(body.properties if body else None)
@@ -494,10 +495,10 @@ async def drop_namespace(
     Requires `can_delete` on the namespace. `behavior` is `Restrict`, the default, which drops only an empty namespace,
     or `Cascade`.
 
-    A namespace that does not exist is refused with 403, as without the permission. With `mode` `Skip`, a caller who can see
-    a namespace or the warehouse above it is answered success instead, and nothing is dropped. A namespace that exists and
-    that the caller cannot see is answered the same, so to learn that a namespace is gone, look for it. With authorization
-    switched off, `Fail`, the default, answers 404 and `Skip` answers success.
+    A caller who can see a namespace or the warehouse above the name is refused with 404 when the namespace does not exist,
+    and with `mode` `Skip` is answered success instead, and nothing is dropped. A namespace that exists and that the caller
+    cannot see is answered the same, so to learn that a namespace is gone, look for it. A caller who sees nothing above the
+    name is refused with 403 either way.
 
     Where the warehouse has a recovery window, a `Cascade` can be undone until it ends: the namespace and all it held go to
     the trash, and `transaction_id` names each table's later deletion. `purge=true` deletes them now and needs
@@ -875,8 +876,8 @@ async def undrop_namespace(
     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
     the first response. The key is refused with 400 for any other request.
 
-    Refused with 403, as without the permission, when neither a dropped namespace nor an existing one has the name, and
-    with 404 when only an existing one has it; with 409 when its time to be restored has ended, when several held the
+    Refused with 404 when no dropped namespace has the name or the caller can see none that had it (403 where the caller
+    sees nothing above it); with 409 when its time to be restored has ended, when several held the
     name and `uuid` is missing (the answer lists them), when another object has taken the name of the namespace, of its
     parent or of something in it, or when a namespace above it is being dropped.
     """
@@ -1236,9 +1237,9 @@ async def set_namespace_protection(
     """Protect a namespace from being dropped, or stop protecting it.
 
     Requires `can_set_protection` on the namespace. A drop of a protected namespace, or of a namespace above it, is
-    refused with 409 unless it is forced. Refused with 403 when the namespace does not exist, as without the
-    permission, and with 409 when it was replaced while the request ran. Protecting it is refused with 409 too while it is
-    being dropped.
+    refused with 409 unless it is forced. Refused with 404 when the namespace does not exist or the caller cannot see it
+    (403 where the caller sees nothing above it), and with 409 when it was replaced while the request ran. Protecting it
+    is refused with 409 too while it is being dropped.
     """
     segments = parse_identifier(id)
     canonical = fga_ids.canonical_object_id(segments)

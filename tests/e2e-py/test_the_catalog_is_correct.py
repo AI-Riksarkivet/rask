@@ -63,7 +63,7 @@ pytestmark = [
 class Rung(IntEnum):
     """The levels of access to the test namespace, lowest first. Each level includes the ones below it.
 
-    `ABOVE` is access that no user here has, such as a right on the warehouse or the project.
+    `ABOVE` is access that no user here has, such as the ownership of the warehouse or the project.
     """
 
     NONE = 0
@@ -85,7 +85,8 @@ class Role(StrEnum):
     SERVICE = "service"
 
 
-#: The access that `Scene.build` gives each user, on the test namespace and on the test label.
+#: The access that `Scene.build` gives each user, on the test namespace and on the test label. The owner is also a
+#: registrar of the warehouse, which a register asks.
 HOLDS: Final[frozendict[Role, Rung]] = frozendict(
     {
         Role.OWNER: Rung.OWNER,
@@ -202,6 +203,9 @@ class Scene:
             grant = {"user": self.callers[role].principal, "relation": relation}
             scenario.ok(admin.http.post(f"{CATALOG}/management/v1/namespace/{self.namespace}/access/grant", json=grant, timeout=60))
             eventually(lambda role=role: self.sees_namespace(role), f"the {role}'s grant was not seen")
+        # A register asks a right on the warehouse beside the one on the namespace.
+        registrar = {"user": self.callers[Role.OWNER].principal, "relation": "registrar"}
+        scenario.ok(admin.http.post(f"{CATALOG}/management/v1/warehouse/{self.tenant.project}/access/grant", json=registrar, timeout=60))
         self.make_table("t", range(8))
         self.append(self.table, range(8, 10))
         self.owner.create_table_tag(ln.CreateTableTagRequest(id=self.table, tag="keep", version=1))
@@ -951,8 +955,7 @@ SPEC_DOORS: tuple[Door, ...] = (
         send=lambda s, role, t: s.clients[role].alter_table_backfill_columns(ln.AlterTableBackfillColumnsRequest(id=t.table, column="payload")),
         watch=lambda s, t: s.latest(t.table),
     ),
-    # No view can exist, since creating one is declined. The catalog refuses a write to something absent with a 403, so
-    # that the answer does not tell whether it exists.
+    # No view can exist, since creating one is declined, so nobody holds a relation on one.
     Door(
         operation="RefreshMaterializedView",
         rung=Rung.ABOVE,

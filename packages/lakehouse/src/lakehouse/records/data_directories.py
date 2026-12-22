@@ -16,6 +16,7 @@ from lakehouse.database import Database
 from lakehouse.lancekit.base_refs import key_uri
 from lakehouse.records import table_rows
 from lakehouse.records.base_registry import BaseRecord, BaseRole, RecordedBase, read_base_record
+from lakehouse.storage.errors import BucketNotFoundError
 from lakehouse.storage.options import StorageOptions
 from lakehouse.storage.stored_objects import delete_objects, list_under
 from lakehouse.table_paths import store_place
@@ -79,7 +80,7 @@ def directories_to_end(database: Database, location: str, *, uuid: str) -> list[
 
 
 def delete_directories(directories: list[RecordedBase], storage_options: StorageOptions) -> Deleted:
-    """Delete every object in the directories.
+    """Delete every object in the directories. One whose bucket the store says does not exist holds none.
 
     Raises:
         OSError: The store refused a delete; what was deleted before it stays deleted.
@@ -87,7 +88,10 @@ def delete_directories(directories: list[RecordedBase], storage_options: Storage
     files = size = 0
     for directory in directories:
         uri = directory_uri(directory)
-        held = list_under(uri, storage_options)
+        try:
+            held = list_under(uri, storage_options)
+        except BucketNotFoundError:
+            continue
         delete_objects(uri, storage_options, [obj.path for obj in held])
         files += len(held)
         size += sum(obj.size for obj in held)

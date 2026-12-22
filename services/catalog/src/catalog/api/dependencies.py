@@ -5,7 +5,7 @@ function in the thread pool, where it would wait behind every request's store ca
 """
 
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from functools import partial
 from typing import Annotated, Final, cast, overload
@@ -16,6 +16,7 @@ from fastapi.concurrency import run_in_threadpool
 from lance_namespace import (
     InternalError,
     LanceNamespace,
+    LanceNamespaceError,
     PermissionDeniedError,
 )
 from openfga_sdk import OpenFgaClient
@@ -29,6 +30,7 @@ from catalog.core.identifiers import is_spelled_as_a_uuid, parse_identifier, tra
 from catalog.core.lineage_emit import LineageEmitter, OriginatorBoundEmitter, is_person_subject
 from catalog.core.namespace import NO_WAREHOUSE, NamespaceConnections
 from catalog.core.run_context import RunContext
+from catalog.core.store_endpoint import names_the_estate_store
 from catalog.core.vending import CredentialVendor
 from catalog.services import object_uuids, roles, table_claims, warehouses
 from catalog.services.events_owed import OwedEvent
@@ -166,14 +168,14 @@ async def require_active_warehouse(request: Request, settings: Settings, warehou
 
 
 async def namespace_for_root(
-    request: Request, settings: Settings, root_uri: str, *, endpoint: str | None = None, plane: StorePlane = "metadata"
+    request: Request, settings: Settings, root_uri: str, *, endpoint: str | None = None, plane: StorePlane = "metadata", renewed: bool = False
 ) -> LanceNamespace:
-    """The cached connection to the warehouse at `root_uri`.
+    """The cached connection to the warehouse at `root_uri`, built again when `renewed`.
 
     Security: this does not check whether the warehouse is deactivated, so the caller must. The cache is keyed on the
     endpoint as well as the root, because a warehouse's endpoint can be corrected.
     """
-    return await run_in_threadpool(partial(_connections(request).connection, settings, root=root_uri, endpoint=endpoint, plane=plane))
+    return await run_in_threadpool(partial(_connections(request).connection, settings, root=root_uri, endpoint=endpoint, plane=plane, renewed=renewed))
 
 
 async def estate_namespace(request: Request, settings: Settings) -> LanceNamespace:
@@ -349,6 +351,26 @@ class Resolver:
     async def table_now(self, segments: list[str]) -> ResolvedTable:
         """Like `table`, but read now and not from what the request resolved before."""
         return await run_in_threadpool(table_claims.resolve, await self._connection(segments), await get_database(self._request), list(segments))
+
+    async def unless_bucket_missing[T](self, segments: list[str], read: Awaitable[T], *, absent: T) -> T:
+        """The answer of `read`, a reading of the name `segments`, or `absent` where the name's bucket does not exist.
+
+        Only for settling what a stopped request left: no name in such a bucket leads anywhere, and a reading that failed
+        each time would never be settled. A request is told of the failure instead.
+
+        Raises:
+            Exception: What `read` raised, unless the store itself says that the bucket does not exist.
+        """
+        try:
+            return await read
+        except (LanceNamespaceError, OSError) as exc:
+            served = await _resolve_warehouse_root(self._request, self._settings, segments[0]) if segments else None
+            if served is None or not names_the_estate_store(served.endpoint, estate=self._settings.s3_endpoint):
+                raise
+            if not await run_in_threadpool(warehouses.is_in_a_missing_bucket, served.root_uri, self._settings.storage_options()):
+                raise
+            log.warning("name_judged_in_a_missing_bucket", extra={"segments": segments, "error": type(exc).__name__})
+            return absent
 
     async def namespace_properties(self, segments: list[str], *, ns: LanceNamespace | None = None) -> dict[str, str] | None:
         """The namespace's properties, with its uuid and run rule among them, or `None` when no namespace has the name."""

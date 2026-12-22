@@ -62,7 +62,7 @@ const FILES_WAIT = {
 	),
 };
 /** What the dialog says of `BOUND`. */
-const HELD = 'Not deleted: this warehouse still holds 2 namespaces.';
+const HELD = 'Not deleted: this warehouse is not empty.';
 /** The consent to a cascade, for namespaces and for the trash. */
 const CASCADE = /everything in them|Give up restoring/;
 const PROTECTED = {
@@ -142,40 +142,46 @@ test('the plain delete goes first, and a warehouse that holds namespaces is refu
 	expect(await deletePaths(page)).toEqual(['/management/v1/warehouses/acme-wh']);
 });
 
-test('a cascade the person ticked is sent, and the toast reports what the catalog did', async ({
-	page,
-}) => {
-	await seed(page, {
-		'DELETE /management/v1/warehouses/acme-wh': { status: 409, body: BOUND },
-		'DELETE /management/v1/warehouses/acme-wh?cascade=true': {
-			id: 'acme-wh',
-			bucket: 'acme-bucket',
-			namespaces_dropped: ['acme-wh$bronze', 'acme-wh$silver'],
-			tables_removed: ['acme-wh$bronze$pages', 'acme-wh$bronze$scans', 'acme-wh$silver$features'],
-			tuples_revoked: 7,
-			bucket_purged: false,
-			objects_purged: 0,
-		},
+for (const { bucketMissing, bucketInWords } of [
+	{ bucketMissing: false, bucketInWords: 'bucket acme-bucket kept' },
+	{ bucketMissing: true, bucketInWords: 'bucket acme-bucket no longer existed' },
+]) {
+	test(`a cascade the person ticked is sent, and the toast reports what the catalog did: ${bucketInWords}`, async ({
+		page,
+	}) => {
+		await seed(page, {
+			'DELETE /management/v1/warehouses/acme-wh': { status: 409, body: BOUND },
+			'DELETE /management/v1/warehouses/acme-wh?cascade=true': {
+				id: 'acme-wh',
+				bucket: 'acme-bucket',
+				namespaces_dropped: ['acme-wh$bronze', 'acme-wh$silver'],
+				tables_removed: ['acme-wh$bronze$pages', 'acme-wh$bronze$scans', 'acme-wh$silver$features'],
+				tuples_revoked: 7,
+				bucket_missing: bucketMissing,
+				bucket_purged: false,
+				objects_purged: 0,
+			},
+		});
+		const dialog = await openDialog(page);
+		await dialog.getByRole('button', { name: 'Delete warehouse' }).click();
+		await expect(dialog.getByTestId('delete-problem')).toHaveText(HELD);
+
+		await dialog.getByRole('checkbox', { name: CASCADE }).click();
+		await dialog.getByRole('button', { name: 'Delete warehouse' }).click();
+
+		// All from the answer, which says whether the bucket was kept or was not there.
+		await expect(
+			page.getByText(
+				`Deleted warehouse acme-wh: dropped 2 namespaces (acme-wh$bronze, acme-wh$silver); removed 3 tables; revoked 7 grants; ${bucketInWords}.`,
+			),
+		).toBeVisible();
+
+		expect(await deletePaths(page)).toEqual([
+			'/management/v1/warehouses/acme-wh',
+			'/management/v1/warehouses/acme-wh?cascade=true',
+		]);
 	});
-	const dialog = await openDialog(page);
-	await dialog.getByRole('button', { name: 'Delete warehouse' }).click();
-	await expect(dialog.getByTestId('delete-problem')).toHaveText(HELD);
-
-	await dialog.getByRole('checkbox', { name: CASCADE }).click();
-	await dialog.getByRole('button', { name: 'Delete warehouse' }).click();
-
-	// All from the answer, whose `bucket_purged: false` says that the bucket was kept.
-	await expect(
-		page.getByText(
-			'Deleted warehouse acme-wh: dropped 2 namespaces (acme-wh$bronze, acme-wh$silver); removed 3 tables; revoked 7 grants; bucket acme-bucket kept.',
-		),
-	).toBeVisible();
-
-	expect(await deletePaths(page)).toEqual([
-		'/management/v1/warehouses/acme-wh',
-		'/management/v1/warehouses/acme-wh?cascade=true',
-	]);
-});
+}
 
 test('a warehouse whose dropped tables can still be restored is deleted only once the person gives them up', async ({
 	page,
@@ -222,6 +228,7 @@ test('the purge stays inert until the bucket name is typed, and disarms when it 
 			namespaces_dropped: [],
 			tables_removed: [],
 			tuples_revoked: 3,
+			bucket_missing: false,
 			bucket_purged: true,
 			objects_purged: 413,
 		},
@@ -267,6 +274,7 @@ test('force is offered only after a protection refusal, and says what it does NO
 			namespaces_dropped: [],
 			tables_removed: [],
 			tuples_revoked: 1,
+			bucket_missing: false,
 			bucket_purged: false,
 			objects_purged: 0,
 		},
@@ -308,6 +316,7 @@ test('a DISARMED purge sends no purge_bucket, and the toast still reports the bu
 			namespaces_dropped: [],
 			tables_removed: [],
 			tuples_revoked: 2,
+			bucket_missing: false,
 			bucket_purged: false,
 			objects_purged: 0,
 		},
@@ -345,6 +354,7 @@ test('a confirmed delete re-reads the registry: the row is gone without a reload
 			namespaces_dropped: [],
 			tables_removed: [],
 			tuples_revoked: 2,
+			bucket_missing: false,
 			bucket_purged: false,
 			objects_purged: 0,
 		},
@@ -401,6 +411,7 @@ test('a refusal that lands after its opening closed reaches no later opening', a
 			namespaces_dropped: [],
 			tables_removed: [],
 			tuples_revoked: 0,
+			bucket_missing: false,
 			bucket_purged: false,
 			objects_purged: 0,
 		},

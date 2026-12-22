@@ -98,8 +98,8 @@ class UnsendableRequest(ValueError):
 class TableNotGoverned(RuntimeError):
     """A catalog door answered 404: it knows no table, namespace or trash record by this id.
 
-    With authorization on, the catalog judges the grant before it looks for the table, so an id that never held a grant
-    is answered 403 (`MaintenanceDenied`).
+    A table this identity may not see is answered the same, where the identity sees a namespace above it; where it sees
+    none, both are answered 403 (`MaintenanceDenied`). So this never shows that a table is gone.
     """
 
 

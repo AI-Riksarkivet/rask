@@ -231,10 +231,14 @@ Two contracts stack here, and confusing them is how bugs happen:
   `namespace:<uuid>` (`fga_ids.table_object`, `fga_ids.namespace_object`), the parent and child edges join uuids, and a
   namespace directly in a warehouse (a two-segment name) has `warehouse:<id>` as its parent. Every door stays addressed by name and resolves it ONCE per request
   (`catalog.api.dependencies.Resolver`, `ResolverDep`, which `authorize`, the write judge and `ResolvedTableDep` share),
-  so a door acts on the table it authorized. An absent name is refused 403, audited by the name; only a READ door
-  converts that to 404, and a `mode=Skip` namespace drop to success, alike for an absent and a hidden name, so the answer never
-  depends on whether the name holds an object ([[LH-236]], `decisions.refused_read_as_absent`): seeing a namespace is not
-  seeing its children, since the model grants `can_get_metadata` upward from any one child. It converts for a caller
+  so a door acts on the table it authorized. A refused rung on a table or namespace the request names, whatever the door
+  asks (a read, a write, a create in its parent, both names of a rename, a grant, a revoke), is told as a 404, and a
+  `mode=Skip` namespace drop as a success, alike for an absent and a hidden name, so the answer never
+  depends on whether the name holds an object ([[LH-236]], [[LH-643]], `decisions.refuse_as_absent`, called only by
+  `require_rung` and `require_trashed`; the audit record stays a denial of the relation asked): seeing a namespace is not
+  seeing its children, since the model grants `can_get_metadata` upward from any one child. A caller who sees the object
+  keeps the 403 naming the relation. A rung asked on an OpenFGA id (a clone's source, the estate verb) and the batch doors
+  keep their 403. It converts for a caller
   holding `can_get_metadata` on ANY ancestor namespace that stands, a hidden one between them never ending the walk, or on
   an object a recoverable drop trashed at the name or an ancestor's, whatever stands there now ([[LH-536]]: a cascade
   leaves children whose parent went too). The warehouse, a name's first segment, is one of the ancestors asked
@@ -276,7 +280,7 @@ Two contracts stack here, and confusing them is how bugs happen:
   500 code 18: no door leaves one); both are `UnidentifiedObjectError`. A listing leaves it out and logs
   `listing_left_out_unidentified_object` at ERROR with its name and location, so it never fails the listing for every
   caller. `POST /v1/table/{id}/deregister` on such a table asks `can_deregister_unidentified_table` on the estate root in place of
-  `can_deregister` (`write_doors._rung_check`) and refuses anyone else with the refusal an absent name gets; the door
+  `can_deregister` (`write_doors._rung_check`) and refuses anyone else 403; the door
   detaches the `__manifest` row and announces `table_deregistered` naming it
   `table:<name>` with no `object_uuid`. A keyed deregister records its answer on its claim before the detach, the object
   captured being the name's address, so a resend whose name now holds nothing is asked the estate verb again and
@@ -457,7 +461,7 @@ holds one ALLOW naming the door that opened the read, or a DENY on each for a ca
 the missing project's 404. Pinned by `services/catalog/tests/test_a_project_is_read_by_those_its_list_shows_it_to.py`.
 
 Check order at every create door: **identity (401) → shape (`InvalidInput` 400, the warehouse rule above
-included) → authz (403, the answer for a parent that does not exist too) → parent exists (404, reached with authorization
+included) → authz (403, or 404 for a parent missing or hidden beneath something the caller sees) → parent exists (404, reached with authorization
 off) → conflict (409) → tuples → native write → events** for a table
 ([[LH-588]]); a warehouse's create looks for its project (404) before it asks authz; and a namespace's create door files its `namespace_created` announcement, then writes its owner and
 `parent` edge, then the namespace, under the uuid it minted ([[LH-585]], `object_grants.seed_namespace_before_write`): a
@@ -737,7 +741,7 @@ the rule:
   The catalog refuses an announced write while it holds no commit id key (`api/signing_gate.py`). A table's lifecycle markers (declare, register, rename (one `RENAME`
   dataset change naming the old id as `previousIdentifier`, ADR 0191),
   drop, deregister, undrop), a table's create (judged by `NameResolves` with the create's attempt, `rask.create_attempt` on the table's first version), a tag's and a branch's events (judged by `RefAt`, the ref read fresh from the table's Lance refs at its location: a create by its creation time, a tag's move by its update time, a delete by the incarnation it removed), the tags an erasure's verification drops, the refs an erasure release's tick deletes and recreates (door `release_erasure_pins`) and a deregister of a table no uuid identifies are filed before their change, with the control event each door sends, a refusal before the change withdrawing the filing (`Filing.changing`), a filing recorded and judged with the control lane off too (only its publish skipped), as `intended` rows of `rask.events_owed` written in one committed transaction before the change (`Announcer.announcing`, `events_owed.intend`; the row's `evidence` an `announcement_intents.Filed`: door, target, identity, the judge's evidence and the store's clock at the filing), each marked owed and published by the door after its change (`Filing.send`), or in the change's own transaction where that change is a row (`Filing.owe`: offboarding, role end, project create and delete, warehouse delete, which marks its end owed with the counts it actually had). A door that fails after its change has them judged and sent by the relay of events owed (`catalog.api.events_relay`, `Announcer.settle_left`) once the lease has passed, under the run id and event id the door built, and a filing whose change did not land deleted (ADR 0205, ADR 0230 §7, [[LH-576]]); the namespace and warehouse cascades file theirs the same way; a door that files on an object reads what stands intended there first, reuses an earlier filing's id for the same change, and judges a filing past its lease before its change. Pinned by
-  `tests/integration/test_a_commit_whose_announcement_was_lost_is_announced_once.py`. A destroying drop, a deregister and each table of a cascade are judged landed by `Unregistered`, never by the name alone: the table's uuid resolves neither at the door's name nor at the name its row holds it under (a rename changes the name the row holds, so a table renamed since a door that never reached it is no retire), read between two reads of the row that find it at one revision, and no recoverable drop keeps it (`Announcer._unregistered`); while the row owes a step other than a drop, a door is at work on it and the filing stays untold until the step settles, and a drop whose detach is still owed is told once the catalog completes it; a recoverable drop is judged landed by its mark on the row (`TrashedUnder`); a filing whose evidence carries an unknown field is never judged: the relay deletes it unread once past its lease (`event_owed_filing_unreadable`, `catalog.events_owed.filings_unreadable`); one whose judgement raises or a drop at work leaves is counted (`catalog.events_owed.filings_left`) and measured (`catalog.events_owed.oldest_intended_age`, alert `CatalogEventsIntendedPastLease`), and the next pass resumes past it; the trash release's wait for a standing filing (409 code 19) notes nothing on the record. Pinned by
+  `tests/integration/test_a_commit_whose_announcement_was_lost_is_announced_once.py`. A destroying drop, a deregister and each table of a cascade are judged landed by `Unregistered`, never by the name alone: the table's row is gone or is the residue of a final drop (`Announcer._unregistered`), so a table renamed since, or kept by a recoverable drop, is no retire; while the row owes a step other than a drop, a door is at work on it and the filing stays untold until the step settles, and a drop whose detach is still owed is told once the catalog completes it; a recoverable drop is judged landed by its mark on the row (`TrashedUnder`); a filing whose evidence carries an unknown field is never judged: the relay deletes it unread once past its lease (`event_owed_filing_unreadable`, `catalog.events_owed.filings_unreadable`); one whose judgement raises or a drop at work leaves is counted (`catalog.events_owed.filings_left`) and measured (`catalog.events_owed.oldest_intended_age`, alert `CatalogEventsIntendedPastLease`), and the next pass resumes past it; the trash release's wait for a standing filing (409 code 19) notes nothing on the record. Pinned by
   `services/catalog/tests/test_a_door_that_stopped_after_its_change_is_announced_by_the_relay.py`.
 
 ## The declaration: what git declares, and who converges it (ADR 0235)
@@ -984,6 +988,19 @@ governing their data. The project-scoped surface is the console's project page, 
   (`TrashRecord.is_restorable`) among them; `cascade` is explicit;
   warehouse delete gates on the PROJECT's `can_administer`; bucket purge is a **separate opt-in**;
   project delete has **no cascade at all**.
+- **A table its bucket lost is deleted with the warehouse from the catalog's own records.** The delete asks the store with
+  one listing whether the bucket exists (`warehouses.bucket_is_missing`: only `NoSuchBucket` counts, an outage or a refusal
+  raises), and again right after its mark. One plan (`endpoints.warehouses._plan_the_delete`) serves a missing bucket, a
+  bucket made again empty and an ordinary one: it reads the index through a connection opened afresh, and
+  `warehouse_removal.lost_tables` names each table row the index does not. A plain delete is refused 409 naming them, or
+  only the namespaces the index lists when there are any; a cascade ends each under its own `deregister` step (`end_lost_table`), and `_require_no_table_left` asks the rows again in
+  the transaction that ends the warehouse's row. A row that owes a step is neither named nor ended: the `catalog-owed-steps`
+  timer (`api/name_steps.py`) ends it once the warehouse is deleted. A clone outside refuses only a purge of a bucket that
+  exists. An empty lost namespace is known by its uuid only (`object_grants.namespaces_beneath`).
+- **What a stopped request left in a missing bucket is still settled.** The relay, a door's own takeover and the timer read a
+  name through `Resolver.unless_bucket_missing`: once the store itself says the bucket does not exist, a filed end (a drop, a
+  deregister, a tag's or branch's delete) is judged landed and a filed create or change not. `Unregistered` asks the table's
+  row alone, in every bucket. An outage or a refusal still raises.
 - **A cascade revokes a grant only once its object is gone** ([[LH-495]]). The warehouse door's `?cascade=true` first
   enumerates every namespace directly under the warehouse's name, with its subtree, and holds it to its protection
   (`force` turns those locks as it turns the warehouse's), and selects its own trash (`warehouses.trash_owned_by`: every
@@ -1350,7 +1367,7 @@ governing their data. The project-scoped surface is the console's project page, 
   their claim the object their name resolved to (`Captured`); a resend whose name holds nothing is asked the same rung
   on that object by the router (`decisions.require_rung` → `idempotency.captured_object`), and anything else (no key,
   no record, another caller, door, name or request) meets the refusal any missing name gets. A deregister, and a destroying drop
-  that left nothing for the purge, revoke the grants, so their resend is refused 403; a destroying drop whose bytes wait
+  that left nothing for the purge, revoke the grants, so their resend is refused as a missing name is; a destroying drop whose bytes wait
   for the purge keeps them until its release, and its resend is answered its first response.
 
 - **`update_table_schema_metadata` MERGES — the spec text ("Replace schema metadata") is wrong about
@@ -1967,7 +1984,8 @@ governing their data. The project-scoped surface is the console's project page, 
 
   **`register_table` is the door for bytes written outside the catalog's own doors.** It turns written
   bytes into a `table:` object, seeds ownership tuples (it asks `can_register_table` on the parent, the modifier's,
-  above a create's `can_create_table`, [[LH-633]]), and every governed path (protection, trash,
+  above a create's `can_create_table`, and then on the warehouse, whose `registrar` or modifier holds it, because the
+  files may lie anywhere in its bucket: `rungs.register_warehouse_rung`, `Write.also`, [[LH-643]]), and every governed path (protection, trash,
   credential vending, the FGA doors) keys off that object. It needs no warehouse, so it works in the
   RESERVED bucket — while the WAREHOUSE route over that bucket is refused: `POST /management/v1/warehouses
   {bucket: lance-catalog}` answers **400 "bucket 'lance-catalog' is reserved platform storage …"**

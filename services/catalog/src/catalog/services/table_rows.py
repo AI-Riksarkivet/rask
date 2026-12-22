@@ -344,14 +344,14 @@ async def staying_among(session: AsyncSession, object_uuids: Collection[str]) ->
     return {str(each) for each in found.all()}
 
 
-async def standing_beneath(session: AsyncSession, canonical_id: str) -> list[str]:
-    """The names of the tables beneath `canonical_id` that are not in the trash and owe no step, in order."""
+async def standing_beneath(session: AsyncSession, canonical_id: str) -> list[TableRow]:
+    """The tables beneath `canonical_id` that are not in the trash and owe no step, by name."""
     name = col(Row.name)
     # `%` is the character after `$`, so this is every name that begins with `<canonical_id>$`.
     beneath = and_(name >= f"{canonical_id}$", name < f"{canonical_id}%")
     standing = and_(col(Row.kind) == "table", col(Row.dropped_at).is_(None), col(Row.owed_step).is_(None))
-    found = await session.exec(select(Row.name).where(standing, beneath).order_by(name))
-    return [each for each in found.all() if each is not None]
+    found = await session.exec(select(Row).where(standing, beneath).order_by(name))
+    return [table_row(row) for row in found.all()]
 
 
 async def left_owed(session: AsyncSession, *, older_than: timedelta, limit: int) -> list[TableRow]:

@@ -1282,14 +1282,17 @@ class DeleteWarehouseResponse(BaseModel):
     id: str
     #: The warehouse's bucket, named also when it was not purged.
     bucket: str
-    #: The namespaces a `cascade` dropped, nested ones included, in the order it dropped them.
+    #: The namespaces a `cascade` dropped, nested ones included, in the order it dropped them. One that the bucket
+    #: no longer lists is named only when it held a table: the names of the others went with the bucket.
     namespaces_dropped: list[str]
     #: The tables a `cascade` removed, by name, in the order it removed them. A table that was already in the trash is not
     #: listed.
     tables_removed: list[str]
     #: The grants removed on the warehouse and on every namespace and table removed with it.
     tuples_revoked: int
-    #: False while the bucket's data is still stored.
+    #: True when the object store said that the bucket does not exist, so the delete removed only what the catalog records.
+    bucket_missing: bool
+    #: Whether the delete was asked to purge the bucket. False while the bucket's data is still stored.
     bucket_purged: bool
     objects_purged: int
 

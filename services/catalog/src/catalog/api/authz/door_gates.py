@@ -321,7 +321,8 @@ async def require_may_grant_somewhere(context: AuthzContext) -> None:
     """Refuse unless the caller may grant on some object, or is the estate admin.
 
     It guards the search for people to grant to, so that a reader of one table cannot list the estate's people. A caller
-    who may only pass on a rung outside the ladder (`creator`, `maintainer`, `tagger`, `classifier`) is refused.
+    who may only pass on a rung outside the ladder (`creator`, `registrar`, `maintainer`, `tagger`, `classifier`) is
+    refused.
 
     Raises:
         PermissionDeniedError: The caller may grant nowhere.

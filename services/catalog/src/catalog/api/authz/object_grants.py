@@ -903,3 +903,20 @@ async def orphaned_children(context: AuthzContext, database: Database, container
     ]
     in_trash = await trashed_among(database, named) if named else set()
     return sorted(child.removeprefix("namespace:") for child in named if child not in in_trash)
+
+
+async def namespaces_beneath(context: AuthzContext, database: Database, container: str) -> list[str]:
+    """The uuids of the namespaces at any depth beneath `container` that are not in the trash, as their `parent` edges say.
+
+    None with authorization off, when no edge is kept.
+
+    Raises:
+        ServiceUnavailableError: OpenFGA did not answer.
+    """
+    found: set[str] = set()
+    waiting = [container]
+    while waiting:
+        children = await orphaned_children(context, database, waiting.pop(), ended={fga_ids.namespace_object(uuid) for uuid in found})
+        found.update(children)
+        waiting.extend(fga_ids.namespace_object(uuid) for uuid in children)
+    return sorted(found)

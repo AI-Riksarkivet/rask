@@ -155,5 +155,5 @@ def test_a_cascade_dropped_subtree_undrops_at_every_old_id(catalog: str, warehou
             headers=_auth(),
             timeout=120,
         )
-        # The status alone is checked: a purge also revokes the grants, so a read of `tasks` after it answers 403.
+        # The status alone is checked: a purge also revokes the grants, so a read of `tasks` after it is refused.
         assert purged.status_code in (200, 404), f"the cleanup purge left the subtree in the trash: {purged.status_code} {purged.text[:300]}"

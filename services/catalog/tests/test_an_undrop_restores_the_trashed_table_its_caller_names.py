@@ -130,6 +130,7 @@ def test_registering_a_trashed_table_again_does_not_take_the_name_from_its_undro
     """The registration arrives when the undrop is about to register the name. If it registered the name too, the undrop
     would answer that the table is back, and the registration's undo would then detach it."""
     lance.write_dataset(pa.table({"id": pa.array([1, 2], pa.int64())}), str(tmp_path / "mine"), data_storage_version="2.2", enable_stable_row_ids=True)
+    estate.store.write((estate.person("alice"), "registrar", estate.ESTATE))
     _ok(estate, "/v1/table/lance_catalog$db$t/register", json={"location": "mine"})
     table = str(_ok(estate, "/v1/table/lance_catalog$db$t/describe", json={}).json()["properties"][UUID_PROPERTY])
     _ok(estate, "/v1/table/lance_catalog$db$t/drop", json={})

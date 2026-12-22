@@ -794,8 +794,8 @@ export interface paths {
          *
          *     Requires `can_review_access`. `relation` is a `can_*` action of a namespace, and any other is refused with 400
          *     (code 13). A role's assignees (`role:<id>#assignee`) are answered for one assignee who holds nothing else. Refused
-         *     with 403 (code 15) for no such namespace, as without the permission, 406 where authorization is off, and 503 when
-         *     the authorization service does not answer.
+         *     with 404 (code 1) for no such namespace or one the caller cannot see, or with 403 (code 15) where the caller sees
+         *     nothing above it, 406 where authorization is off, and 503 when the authorization service does not answer.
          */
         post: operations["CheckNamespaceAccess"];
         delete?: never;
@@ -817,9 +817,9 @@ export interface paths {
          *
          *     Requires `can_read_assignments` on the namespace, or `can_declare_grants` on the estate, which the identity that
          *     applies git's declaration holds. `held` says whether the grant stands without a time limit, and `written` whether that
-         *     identity made it: false where the subject already held it. Refused with 403 (code 15) for no such namespace, as
-         *     without the permission (404 for the identity that applies git's declaration), 406 where authorization is off, and
-         *     503 when a store does not answer.
+         *     identity made it: false where the subject already held it. Refused with 404 (code 1) for no such namespace or one the
+         *     caller cannot see, or with 403 (code 15) where the caller sees nothing above it and is not that identity, 406 where
+         *     authorization is off, and 503 when a store does not answer.
          */
         get: operations["ListNamespaceDeclaredGrants"];
         put?: never;
@@ -849,9 +849,9 @@ export interface paths {
          *     The identity that applies git's declaration needs `can_declare_grants` on the estate instead, and its grant is
          *     recorded as git's. Refused with 403 (code 15) for a relation that cannot be granted on a namespace and for a grant
          *     that would raise the caller's own access, 400 (code 13) for a subject of an unknown issuer or a role of another
-         *     project, 403 (code 15) for no such namespace, as without the permission (404 for the identity that applies git's
-         *     declaration), 406 where authorization is off, and 503 when the authorization service does not answer. A repeat
-         *     answers `changed: false`. Announced as `grant_added`.
+         *     project, 404 (code 1) for no such namespace or one the caller cannot see, or 403 (code 15) where the caller sees
+         *     nothing above it and does not apply git's declaration, 406 where authorization is off, and 503 when the authorization
+         *     service does not answer. A repeat answers `changed: false`. Announced as `grant_added`.
          */
         post: operations["GrantNamespaceAccess"];
         delete?: never;
@@ -874,8 +874,9 @@ export interface paths {
          * @description Return the namespace's direct grants and the namespace or warehouse that contains it, as a graph.
          *
          *     An edge runs from a subject to the namespace for a grant, and from the namespace to its container. Ask again on the
-         *     container for what is inherited. Requires `can_review_access`. Refused with 403 (code 15) for no such namespace, as
-         *     without the permission, 406 where authorization is off, and 503 when the authorization service does not answer.
+         *     container for what is inherited. Requires `can_review_access`. Refused with 404 (code 1) for no such namespace or one
+         *     the caller cannot see, or with 403 (code 15) where the caller sees nothing above it, 406 where authorization is off,
+         *     and 503 when the authorization service does not answer.
          */
         post: operations["GraphNamespaceAccess"];
         delete?: never;
@@ -898,8 +899,9 @@ export interface paths {
          * @description List who may do what on the namespace: the subjects holding each `can_*` action.
          *
          *     Requires `can_review_access`. Counts what is held through a role or through the namespace, warehouse or project above.
-         *     `truncated` is true where an action's list may be missing holders. Refused with 406 where authorization is off, 403
-         *     (code 15) for no such namespace, as without the permission, and 503 when the authorization service does not answer.
+         *     `truncated` is true where an action's list may be missing holders. Refused with 404 (code 1) for no such namespace or
+         *     one the caller cannot see, or with 403 (code 15) where the caller sees nothing above it, 406 where authorization is
+         *     off, and 503 when the authorization service does not answer.
          */
         post: operations["ListNamespaceAccess"];
         delete?: never;
@@ -951,9 +953,10 @@ export interface paths {
          *     The identity that applies git's declaration needs `can_declare_grants` on the estate instead. It removes only a grant
          *     it made, on the namespace that has the name and on every dropped one that had it.
          *
-         *     Refused with 403 (code 15) for no such namespace, as without the permission (404 for the identity that applies git's
-         *     declaration), 406 where authorization is off, and 503 when the authorization service does not answer. A revoke of a
-         *     relation the subject does not hold answers `changed: false`. Announced as `grant_revoked`.
+         *     Refused with 404 (code 1) for no such namespace or one the caller cannot see, or with 403 (code 15) where the caller
+         *     sees nothing above it and does not apply git's declaration, 406 where authorization is off, and 503 when the
+         *     authorization service does not answer. A revoke of a relation the subject does not hold answers `changed: false`.
+         *     Announced as `grant_revoked`.
          */
         post: operations["RevokeNamespaceAccess"];
         delete?: never;
@@ -974,9 +977,9 @@ export interface paths {
          * @description List every grant made on the namespace and on each namespace and table beneath it.
          *
          *     Requires `can_review_access` on the namespace. A dropped object that can still be restored is listed only where you
-         *     hold that permission on it too. Refused with 403 (code 15) for no such namespace, as without the permission, 400
-         *     (code 13) for a malformed `user` or a `relation` nobody can be granted there, 406 where authorization is off, and 503
-         *     when a store does not answer.
+         *     hold that permission on it too. Refused with 404 (code 1) for no such namespace or one the caller cannot see, or with
+         *     403 (code 15) where the caller sees nothing above it, 400 (code 13) for a malformed `user` or a `relation` nobody can
+         *     be granted there, 406 where authorization is off, and 503 when a store does not answer.
          */
         get: operations["ListNamespaceGrants"];
         put?: never;
@@ -1095,8 +1098,9 @@ export interface paths {
          *     While it is on, owners of what lies beneath keep their data and may no longer grant access to it, nor may a holder of
          *     `pass_grants` there. A holder of `manage_grants` on this namespace or above still may. Requires
          *     `can_set_managed_access`, which an owner of this namespace lacks while managed access is on above it. Refused with
-         *     403 (code 15) for no such namespace, as without the permission, 406 where authorization is off, and 503 when the
-         *     authorization service does not answer. A repeat changes nothing.
+         *     404 (code 1) for no such namespace or one the caller cannot see, or with 403 (code 15) where the caller sees nothing
+         *     above it, 406 where authorization is off, and 503 when the authorization service does not answer. A repeat changes
+         *     nothing.
          */
         post: operations["SetNamespaceManagedAccess"];
         delete?: never;
@@ -1189,9 +1193,9 @@ export interface paths {
          * @description Protect a namespace from being dropped, or stop protecting it.
          *
          *     Requires `can_set_protection` on the namespace. A drop of a protected namespace, or of a namespace above it, is
-         *     refused with 409 unless it is forced. Refused with 403 when the namespace does not exist, as without the
-         *     permission, and with 409 when it was replaced while the request ran. Protecting it is refused with 409 too while it is
-         *     being dropped.
+         *     refused with 409 unless it is forced. Refused with 404 when the namespace does not exist or the caller cannot see it
+         *     (403 where the caller sees nothing above it), and with 409 when it was replaced while the request ran. Protecting it
+         *     is refused with 409 too while it is being dropped.
          */
         post: operations["SetNamespaceProtection"];
         delete?: never;
@@ -1245,8 +1249,8 @@ export interface paths {
          *     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
          *     the first response. The key is refused with 400 for any other request.
          *
-         *     Refused with 403, as without the permission, when neither a dropped namespace nor an existing one has the name, and
-         *     with 404 when only an existing one has it; with 409 when its time to be restored has ended, when several held the
+         *     Refused with 404 when no dropped namespace has the name or the caller can see none that had it (403 where the caller
+         *     sees nothing above it); with 409 when its time to be restored has ended, when several held the
          *     name and `uuid` is missing (the answer lists them), when another object has taken the name of the namespace, of its
          *     parent or of something in it, or when a namespace above it is being dropped.
          */
@@ -2096,9 +2100,9 @@ export interface paths {
          * @description Tell whether `user` holds `relation` on the table.
          *
          *     Requires `can_review_access`. `relation` is a `can_*` action of a table, and any other is refused with 400 (code 13).
-         *     A role's assignees (`role:<id>#assignee`) are answered for one assignee who holds nothing else. Refused with 403
-         *     (code 15) for no such table, as without the permission, 406 where authorization is off, and 503 when the
-         *     authorization service does not answer.
+         *     A role's assignees (`role:<id>#assignee`) are answered for one assignee who holds nothing else. Refused with 404
+         *     (code 4) for no such table or one the caller cannot see, or with 403 (code 15) where the caller sees nothing above
+         *     it, 406 where authorization is off, and 503 when the authorization service does not answer.
          */
         post: operations["CheckTableAccess"];
         delete?: never;
@@ -2123,9 +2127,9 @@ export interface paths {
          *     Requires `can_grant_<relation>`: a holder of `manage_grants` may grant any relation, and a holder of `pass_grants`
          *     only one it holds itself without a time limit, and never `owner`, `manage_grants` or `pass_grants`. Refused with 403
          *     (code 15) for a relation that cannot be granted on a table and for a grant that would raise the caller's own access,
-         *     400 (code 13) for a subject of an unknown issuer or a role of another project, 403 (code 15) for no such table,
-         *     as without the permission, 406 where authorization is off, and 503 when the authorization service does not answer. A
-         *     repeat answers `changed: false`. Announced as `grant_added`.
+         *     400 (code 13) for a subject of an unknown issuer or a role of another project, 404 (code 4) for no such table or one
+         *     the caller cannot see, or 403 (code 15) where the caller sees nothing above it, 406 where authorization is off, and
+         *     503 when the authorization service does not answer. A repeat answers `changed: false`. Announced as `grant_added`.
          */
         post: operations["GrantTableAccess"];
         delete?: never;
@@ -2148,8 +2152,9 @@ export interface paths {
          * @description Return the table's direct grants and the namespace that contains it, as a graph.
          *
          *     An edge runs from a subject to the table for a grant, and from the table to its container. Ask again on the container
-         *     for what is inherited. Requires `can_review_access`. Refused with 403 (code 15) for no such table, as
-         *     without the permission, 406 where authorization is off, and 503 when the authorization service does not answer.
+         *     for what is inherited. Requires `can_review_access`. Refused with 404 (code 4) for no such table or one the caller
+         *     cannot see, or with 403 (code 15) where the caller sees nothing above it, 406 where authorization is off, and 503
+         *     when the authorization service does not answer.
          */
         post: operations["GraphTableAccess"];
         delete?: never;
@@ -2172,8 +2177,9 @@ export interface paths {
          * @description List who may do what on the table: the subjects holding each `can_*` action.
          *
          *     Requires `can_review_access`. Counts what is held through a role or through the namespace, warehouse or project above.
-         *     `truncated` is true where an action's list may be missing holders. Refused with 406 where authorization is off, 403
-         *     (code 15) for no such table, as without the permission, and 503 when the authorization service does not answer.
+         *     `truncated` is true where an action's list may be missing holders. Refused with 404 (code 4) for no such table or one
+         *     the caller cannot see, or with 403 (code 15) where the caller sees nothing above it, 406 where authorization is off,
+         *     and 503 when the authorization service does not answer.
          */
         post: operations["ListTableAccess"];
         delete?: never;
@@ -2221,9 +2227,9 @@ export interface paths {
          *     Requires `can_revoke_grant`, whatever the relation: a holder of `pass_grants` may grant and not revoke. Where no table
          *     has the name, the revoke acts on the dropped table that had it, because restoring the table would bring the grant
          *     back. Where several had it, name one with `uuid`, or the request is refused with 409 (code 19) and lists them. Refused
-         *     with 403 (code 15) for no such table, as without the permission, 406 where authorization is off, and 503 when the
-         *     authorization service does not answer. A revoke of a relation the subject does not hold answers `changed: false`.
-         *     Announced as `grant_revoked`.
+         *     with 404 (code 4) for no such table or one the caller cannot see, or with 403 (code 15) where the caller sees nothing
+         *     above it, 406 where authorization is off, and 503 when the authorization service does not answer. A revoke of a
+         *     relation the subject does not hold answers `changed: false`. Announced as `grant_revoked`.
          */
         post: operations["RevokeTableAccess"];
         delete?: never;
@@ -2432,8 +2438,8 @@ export interface paths {
          *     classified column, except in the `maintain` tier, for one that keeps files where no credential can be given, and in
          *     an estate that vends none.
          *
-         *     Refused with 404 when the branch does not exist; when the table does not, with 404 for the `read` tier and with 403
-         *     for the others, as without the permission; with 409 when the table was replaced while the call ran, when it refers
+         *     Refused with 404 when the branch does not exist, and when the table does not or the caller cannot see it (403 where
+         *     the caller sees nothing above it); with 409 when the table was replaced while the call ran, when it refers
          *     to a storage location the catalog has not approved for it, and for the `maintain` tier when its maintenance policy
          *     keeps the whole history (code 19); and with 503 when the store does not issue the credential.
          */
@@ -2868,8 +2874,8 @@ export interface paths {
          *     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
          *     the first response. The key is refused with 400 for any other request.
          *
-         *     Refused with 403, as without the permission, when neither a dropped table nor an existing one has the name, and
-         *     with 404 when only an existing one has it. It is refused with 409 after the recovery window ended, when several
+         *     Refused with 404 when no dropped table has the name or the caller can see none that had it (403 where the caller sees
+         *     nothing above it). It is refused with 409 after the recovery window ended, when several
          *     tables were dropped under the name and `uuid` is not sent (the error lists them), when another table holds the
          *     name, and when the namespace was replaced or is being dropped. A refused restore leaves the table in the trash.
          */
@@ -3335,14 +3341,24 @@ export interface paths {
          *     A warehouse that is managed by a declaration is deleted only by the identity that applies the declaration, and only when
          *     it is empty: these three options are refused with 400 for it.
          *
+         *     When the object store says that the warehouse's bucket does not exist, `cascade=true` removes the tables, grants and
+         *     trash from the catalog's own records, and `bucket_missing` in the answer is true. Data of dropped tables that was still
+         *     to be deleted is gone with the bucket and does not hold the delete. `purge_bucket=true` then finds nothing to delete, and
+         *     frees the id and the bucket. While the store does not answer, or refuses the catalog, nothing is deleted.
+         *
+         *     A table that the catalog records and the bucket no longer lists, as when the bucket was deleted and made again, is
+         *     removed the same way with `cascade=true`. Without it the delete is refused with 409, and `holds` names the table, or
+         *     only the namespaces that the bucket does list when there are any.
+         *
          *     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
          *     the first response. The key is refused with 400 for any other request, and with 409 when it is not known whether the
          *     first attempt finished: look at the warehouse, then use a new key.
          *
          *     Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 409 when it is protected
          *     or still holds something, which `holds` in the error lists: namespaces, tables, objects in the trash, or, without
-         *     `purge_bucket`, data of dropped tables that is still to be deleted. A purge is refused with 409 when a clone outside the
-         *     warehouse reads one of its tables. 409 with code 14 means that another request is creating, changing or deleting it.
+         *     `purge_bucket`, data of dropped tables that is still to be deleted. A purge of a bucket that exists is refused with 409
+         *     when a clone outside the warehouse reads one of its tables. 409 with code 14 means that another request is creating,
+         *     changing or deleting it.
          *
          *     A refusal changes nothing, unless another delete took this one over half way (code 14): that one then finishes it. A
          *     delete that fails half way is answered with 503, and the error lists what was removed (`namespaces_dropped`,
@@ -3647,10 +3663,11 @@ export interface paths {
          *     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
          *     the first response. The key is refused with 400 for any other request.
          *
-         *     Refused with 400 when the name, `mode` or a property is not valid or the namespace would be nested too deep, 403
-         *     when the parent does not exist, as without the permission, and 409 when an `Overwrite` finds the namespace holding
-         *     something, protected, or with dropped objects that could still be restored into it. Refused with 409 (code 14), to be
-         *     sent again, while the parent, or the namespace an `Overwrite` replaces, is being dropped.
+         *     Refused with 400 when the name, `mode` or a property is not valid or the namespace would be nested too deep, 404
+         *     when the parent does not exist or the caller cannot see it (403 where the caller sees nothing above it), and 409 when
+         *     an `Overwrite` finds the namespace holding something, protected, or with dropped objects that could still be restored
+         *     into it. Refused with 409 (code 14), to be sent again, while the parent, or the namespace an `Overwrite` replaces, is
+         *     being dropped.
          */
         post: operations["CreateNamespace"];
         delete?: never;
@@ -3697,10 +3714,10 @@ export interface paths {
          *     Requires `can_delete` on the namespace. `behavior` is `Restrict`, the default, which drops only an empty namespace,
          *     or `Cascade`.
          *
-         *     A namespace that does not exist is refused with 403, as without the permission. With `mode` `Skip`, a caller who can see
-         *     a namespace or the warehouse above it is answered success instead, and nothing is dropped. A namespace that exists and
-         *     that the caller cannot see is answered the same, so to learn that a namespace is gone, look for it. With authorization
-         *     switched off, `Fail`, the default, answers 404 and `Skip` answers success.
+         *     A caller who can see a namespace or the warehouse above the name is refused with 404 when the namespace does not exist,
+         *     and with `mode` `Skip` is answered success instead, and nothing is dropped. A namespace that exists and that the caller
+         *     cannot see is answered the same, so to learn that a namespace is gone, look for it. A caller who sees nothing above the
+         *     name is refused with 403 either way.
          *
          *     Where the warehouse has a recovery window, a `Cascade` can be undone until it ends: the namespace and all it held go to
          *     the trash, and `transaction_id` names each table's later deletion. `purge=true` deletes them now and needs
@@ -4078,7 +4095,8 @@ export interface paths {
          *     whether an `Overwrite` sent under it was written: read the table, then use a new key.
          *
          *     Refused with 400 when the body is not an Arrow IPC stream, when `storage_options` are sent, or when the properties
-         *     ask for a format other than Lance, and with 403 when the namespace does not exist, as without the permission.
+         *     ask for a format other than Lance, and with 404 when the namespace does not exist or the caller cannot see it (403
+         *     where the caller sees nothing above it).
          */
         post: operations["CreateTable"];
         delete?: never;
@@ -4151,9 +4169,10 @@ export interface paths {
          *     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
          *     the first response, without its credentials. The key is refused with 400 for any other request.
          *
-         *     Refused with 400 when the request names a `location` or asks for a format other than Lance, 403 when the namespace
-         *     does not exist, as without the permission, 406 when it sends other `properties`, which a declaration cannot keep,
-         *     and 409 when the name is taken. When credentials were asked for and cannot be issued, the declaration is undone.
+         *     Refused with 400 when the request names a `location` or asks for a format other than Lance, 404 when the namespace
+         *     does not exist or the caller cannot see it (403 where the caller sees nothing above it), 406 when it sends other
+         *     `properties`, which a declaration cannot keep, and 409 when the name is taken. When credentials were asked for and
+         *     cannot be issued, the declaration is undone.
          */
         post: operations["DeclareTable"];
         delete?: never;
@@ -4180,8 +4199,8 @@ export interface paths {
          *     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
          *     the first response and writes nothing. The key is refused with 400 for any other request.
          *
-         *     Refused with 400 when the condition is not valid, with 404 when the branch does not exist, and with 403 when the
-         *     table does not, as without the permission.
+         *     Refused with 400 when the condition is not valid, and with 404 when the branch does not exist, and when the table does
+         *     not or the caller cannot see it (403 where the caller sees nothing above it).
          */
         post: operations["DeleteFromTable"];
         delete?: never;
@@ -4211,8 +4230,8 @@ export interface paths {
          *     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
          *     the first response. The key is refused with 400 for any other request.
          *
-         *     Refused with 403 when the table does not exist, as without the permission, and 409 while it is protected, unless
-         *     `force=true`, or while maintenance or a branch operation holds its history.
+         *     Refused with 404 when the table does not exist or the caller cannot see it (403 where the caller sees nothing above
+         *     it), and 409 while it is protected, unless `force=true`, or while maintenance or a branch operation holds its history.
          */
         post: operations["DeregisterTable"];
         delete?: never;
@@ -4275,9 +4294,10 @@ export interface paths {
          *     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
          *     the first response. The key is refused with 400 for any other request.
          *
-         *     Refused with 403 when the table does not exist, as without the permission, and 409 while it is protected, unless
-         *     `force=true`, or when another request changed it meanwhile. A drop that keeps a recovery window is also refused with
-         *     409 while another request drops a namespace above the table. After a 5xx error the drop may still complete by itself.
+         *     Refused with 404 when the table does not exist or the caller cannot see it (403 where the caller sees nothing above
+         *     it), and 409 while it is protected, unless `force=true`, or when another request changed it meanwhile. A drop that
+         *     keeps a recovery window is also refused with 409 while another request drops a namespace above the table. After a 5xx
+         *     error the drop may still complete by itself.
          */
         post: operations["DropTable"];
         delete?: never;
@@ -4444,8 +4464,8 @@ export interface paths {
          *     the first response and writes nothing. The key is refused with 400 for any other request.
          *
          *     Refused with 400 when the body is not an Arrow IPC stream, when it lacks a column of the table or has another one,
-         *     and when a value cannot be cast; with 404 when the branch does not exist; and with 403 when the table does not, as
-         *     without the permission.
+         *     and when a value cannot be cast; and with 404 when the branch does not exist, and when the table does not or the
+         *     caller cannot see it (403 where the caller sees nothing above it).
          */
         post: operations["InsertIntoTable"];
         delete?: never;
@@ -4477,8 +4497,8 @@ export interface paths {
          *     the first response and writes nothing. The key is refused with 400 for any other request.
          *
          *     Refused with 400 when the body is not an Arrow IPC stream or a parameter is not valid, 404 when the branch does not
-         *     exist, 403 when the table does not, as without the permission, and 406 when `timeout` is sent, which is not
-         *     supported.
+         *     exist, and when the table does not or the caller cannot see it (403 where the caller sees nothing above it), and 406
+         *     when `timeout` is sent, which is not supported.
          */
         post: operations["MergeInsertIntoTable"];
         delete?: never;
@@ -4527,9 +4547,11 @@ export interface paths {
          * Register Table
          * @description Register a table that already exists in storage under a name.
          *
-         *     Requires `can_register_table` on the namespace; the caller becomes the table's owner. `location` is a path relative to
-         *     the storage root of the namespace. The data stays where it is, and from then on belongs to this table alone. A shallow
-         *     clone may be registered by a caller who may read and tag each table it was cloned from.
+         *     Requires `can_register_table` on the namespace, which a `modifier` holds, and on its warehouse, which a `registrar` or
+         *     a `modifier` of the warehouse holds, since the files may lie anywhere in its bucket. The caller becomes the table's
+         *     owner. `location` is a path relative to the storage root of the namespace. The data stays where it is, and from then
+         *     on belongs to this table alone. A shallow clone may be registered by a caller who may read and tag each table it was
+         *     cloned from.
          *
          *     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
          *     the first response. The key is refused with 400 for any other request.
@@ -4538,10 +4560,11 @@ export interface paths {
          *     another table, one in the trash included; when it is too long for a write credential to name, in which case the error
          *     says how many characters fit; or when the table there mixes data file versions, was created without stable row ids, or
          *     reads files from a location the catalog has not approved. It is refused with 403 when the table is a clone of one the
-         *     caller may not read or tag, or when the namespace does not exist, 406 when the table uses a Lance feature the catalog
-         *     does not support or the request sends `properties` or the mode `Overwrite`, and 409 when the name is taken, or (code
-         *     14) while another request is changing the table or the namespace; retry that one. A refused registration leaves
-         *     nothing behind. When undoing it fails, the error says so and the catalog finishes later.
+         *     caller may not read or tag, 404 when the namespace does not exist or the caller cannot see it (403 where the caller
+         *     sees nothing above it), 406 when the table uses a Lance feature the catalog does not support or the request sends
+         *     `properties` or the mode `Overwrite`, and 409 when the name is taken, or (code 14) while another request is changing
+         *     the table or the namespace; retry that one. A refused registration leaves nothing behind. When undoing it fails, the
+         *     error says so and the catalog finishes later.
          */
         post: operations["RegisterTable"];
         delete?: never;
@@ -4571,9 +4594,10 @@ export interface paths {
          *     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
          *     the first response. The key is refused with 400 for any other request, another destination included.
          *
-         *     Refused with 400 when the destination is in another warehouse, 403 when the table or the destination namespace does
-         *     not exist, as without the permission, and 409 when the new name is taken, while the table is protected, unless
-         *     `force=true`, or when another request is moving the table or dropping the destination.
+         *     Refused with 400 when the destination is in another warehouse, 404 when the table or the destination namespace does
+         *     not exist or the caller cannot see it (403 where the caller sees nothing above it), and 409 when the new name is
+         *     taken, while the table is protected, unless `force=true`, or when another request is moving the table or dropping the
+         *     destination.
          */
         post: operations["RenameTable"];
         delete?: never;
@@ -4602,8 +4626,8 @@ export interface paths {
          *     the first response. The key is refused with 400 for any other request, and with 409 when it is not known whether the
          *     first attempt finished: look at the table's versions, then use a new key.
          *
-         *     Refused with 404 when the branch or the version does not exist, and with 403 when the table does not, as without
-         *     the permission.
+         *     Refused with 404 when the branch or the version does not exist, and when the table does not or the caller cannot see
+         *     it (403 where the caller sees nothing above it).
          */
         post: operations["RestoreTable"];
         delete?: never;
@@ -4790,8 +4814,9 @@ export interface paths {
          *     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
          *     the first response and writes nothing. The key is refused with 400 for any other request.
          *
-         *     Refused with 400 when an expression is not valid, 404 when the branch does not exist, 403 when the table does not,
-         *     as without the permission, and 406 when `properties` are sent, which an update cannot keep.
+         *     Refused with 400 when an expression is not valid, 404 when the branch does not exist, and when the table does not or
+         *     the caller cannot see it (403 where the caller sees nothing above it), and 406 when `properties` are sent, which an
+         *     update cannot keep.
          */
         post: operations["UpdateTable"];
         delete?: never;
@@ -7348,6 +7373,8 @@ export interface components {
         DeleteWarehouseResponse: {
             /** Bucket */
             bucket: string;
+            /** Bucket Missing */
+            bucket_missing: boolean;
             /** Bucket Purged */
             bucket_purged: boolean;
             /** Id */

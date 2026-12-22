@@ -36,6 +36,7 @@ from catalog.core import native
 from catalog.core.config import Settings
 from catalog.core.table_objects import RESERVED_MARKER, delete_table_object, holds_a_version
 from catalog.services import object_endings, table_claims, table_rows
+from catalog.services.table_claims import ResolvedTable
 from catalog.services.tables import registering
 from catalog.services.tables.rename import RenameDetail
 from lakehouse.database import Database
@@ -141,9 +142,10 @@ async def _settle(settling: _Settling, row: TableRow) -> bool:
 
 
 async def _resolves_here(settling: _Settling, segments: list[str], row: TableRow) -> bool:
-    """Whether `__manifest` now gives the name `segments` to the location `row` holds."""
+    """Whether `__manifest` now gives the name `segments` to the location `row` holds. In a missing bucket it gives none."""
+    resolver = Resolver(settling.request, settling.settings)
     try:
-        resolved = await Resolver(settling.request, settling.settings).table_now(segments)
+        resolved = await resolver.unless_bucket_missing(segments, resolver.table_now(segments), absent=ResolvedTable(segments=segments))
     except TableNotFoundError, NamespaceNotFoundError:
         return False
     return resolved.location is not None and claimed_path(resolved.location) == row.path

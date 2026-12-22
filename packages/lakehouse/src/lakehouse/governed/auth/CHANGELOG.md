@@ -24,6 +24,20 @@ To check an estate, read the catalog's log and the root's `tuple_migration` tupl
 - `openfga_tuple_migration_step_skipped`: a migration lacked an input. `waiting` lists the ones held back behind it.
 - `openfga_tuple_migrations_current`: logged at each boot.
 
+## 2026-12-22: `RegisterTable` also asks a right on the warehouse, and `registrar` is its rung
+
+```text
+MODIFIES_TUPLES: FALSE
+ADDS_TUPLES:     FALSE
+```
+
+- **Added:** `registrar` and `registrar_effective` on `warehouse`, granted through `can_grant_registrar`. Every modifier
+  of the warehouse holds it. It lets nobody see, read or write anything by itself.
+- **Changed:** `can_register_table` on `warehouse` reads `registrar_effective`. `RegisterTable` asks it beside
+  `can_register_table` on the namespace, which still reads `modifier_effective`.
+- **Tuples:** none.
+- **To do:** who registers tables as a modifier of a namespace alone needs `registrar` on its warehouse.
+
 ## 2026-12-22: a role has owners
 
 ```text

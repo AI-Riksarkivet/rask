@@ -11,6 +11,7 @@ from lance_namespace import InternalError
 
 from catalog.api.read_actions import DATA_READ_ACTIONS, META_READ_ACTIONS
 from catalog.core import write_judge
+from lakehouse.governed import fga_ids
 
 
 __all__ = [
@@ -45,6 +46,7 @@ __all__ = [
     "action_relation",
     "create_parent_rung",
     "moves_namespace",
+    "register_warehouse_rung",
     "rename_landing_rung",
     "rename_relation",
     "resource_for",
@@ -334,7 +336,8 @@ SKIP_RECOVERY_WINDOW_RELATION: Final = "can_skip_recovery_window"
 #: another owner's.
 OVERRIDE_DESCENDANT_PROTECTION_RELATION: Final = "can_override_descendant_protection"
 
-#: What registering a table asks on its parent, more than a create does: it attaches bytes that are already in storage.
+#: What registering a table asks on its parent and on its warehouse, more than a create does: it attaches bytes that are
+#: already in storage.
 REGISTER_RELATION: Final = "can_register_table"
 
 
@@ -344,6 +347,11 @@ def create_parent_rung(resource: str, id_segments: list[str], *, suffix: str) ->
         return None
     relation = REGISTER_RELATION if resource == "table" and suffix == "register" else _CREATE_RELATIONS.get(resource, "can_create_table")
     return write_judge.Rung(relation=relation, on=write_judge.Named(kind="namespace", segments=tuple(id_segments[:-1])))
+
+
+def register_warehouse_rung(id_segments: list[str]) -> write_judge.Rung:
+    """What a register asks on its warehouse, beside `create_parent_rung`: the files may lie anywhere in its bucket."""
+    return write_judge.Rung(relation=REGISTER_RELATION, on=fga_ids.warehouse_object(id_segments[0]))
 
 
 TRANSACTION_SUFFIXES: Final = frozenset({"describe", "alter"})

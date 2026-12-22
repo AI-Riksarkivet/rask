@@ -198,7 +198,9 @@ class _BucketCatalogs:
     def __init__(self, base: Path) -> None:
         self._base = base
 
-    def connection(self, _settings: Settings, *, root: str | None = None, endpoint: str | None = None, plane: str = "metadata") -> LanceNamespace:
+    def connection(
+        self, _settings: Settings, *, root: str | None = None, endpoint: str | None = None, plane: str = "metadata", renewed: bool = False
+    ) -> LanceNamespace:
         assert root is not None and root.startswith("s3://"), f"the create opened {root!r}, not its bucket"
         return lance_namespace.connect("dir", {"root": str(self._base / root.removeprefix("s3://"))})
 

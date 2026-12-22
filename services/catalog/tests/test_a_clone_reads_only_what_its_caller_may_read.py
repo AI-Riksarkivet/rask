@@ -38,10 +38,12 @@ def _source_root(clone: Path) -> str:
 def cloned(governed_catalog: Any, tmp_path: Path) -> Any:  # noqa: ANN401 — the conftest's GovernedCatalog
     """alice's `db$src` with a shallow clone of it at `clone`, and a clone of an ungoverned dataset at `stray`.
 
-    carol, bob and dave may each register in `db2`. On `db`, carol holds nothing, bob reads, and dave only tags `src`.
+    alice, carol, bob and dave may each register in `db2`, and erin holds the warehouse's part of that right. On `db`, carol
+    holds nothing, bob reads, and dave only tags `src`.
     """
     catalog = governed_catalog
     alice = catalog.bearer("alice")
+    catalog.store.write(*((catalog.person(who), "registrar", catalog.ESTATE) for who in ("alice", "bob", "carol", "dave", "erin")))
     for namespace in ("db", "db2"):
         assert catalog.create_in_the_estate("alice", namespace).status_code == 200
     rows = pa.table({"id": pa.array([1, 2], pa.int64())})
@@ -92,27 +94,27 @@ def test_a_clone_is_registered_only_by_a_caller_who_may_read_and_tag_its_source(
     assert seeding.table_at(catalog_database.url, str(tmp_path / dataset)) is None, "the refused registration held the clone's location before it was asked"
 
 
-def test_registering_bytes_asks_the_modifiers_rung_where_a_create_asks_the_writers(cloned: Any) -> None:  # noqa: ANN401 — the conftest's GovernedCatalog
-    """A register attaches bytes that already stand, which a caller who may only add tables has no right to."""
-    alice = cloned.bearer("alice")
-    granted = cloned.client.post("/management/v1/namespace/lance_catalog$db2/access/grant", json={"user": "dex~erin", "relation": "writer"}, headers=alice)
-    assert granted.status_code == 200, granted.text
-    rows = encode_arrow_stream(pa.table({"id": pa.array([1], pa.int64())}))
+def test_registering_bytes_asks_the_namespaces_modifier_and_a_right_on_the_warehouse(cloned: Any) -> None:  # noqa: ANN401 — the conftest's GovernedCatalog
+    """A register attaches bytes that already lie anywhere in the warehouse's bucket. erin is a registrar of the warehouse
+    who may only write in the namespace, and mona a modifier of the namespace alone: neither registers, nor learns whether
+    anything lies at the location."""
 
-    made = cloned.client.post(
-        "/v1/table/lance_catalog$db2$made/create", content=rows, headers={**cloned.bearer("erin"), "Content-Type": ARROW_STREAM_MEDIA_TYPE}
-    )
-    refused = cloned.client.post("/v1/table/lance_catalog$db2$raw/register", json={"location": "raw"}, headers=cloned.bearer("erin"))
-    left = cloned.client.post("/v1/table/lance_catalog$db2$raw/describe", json={}, headers=alice).status_code
-    registered = cloned.client.post("/v1/table/lance_catalog$db2$raw/register", json={"location": "raw"}, headers=cloned.bearer("carol"))
+    def register(who: str, location: str) -> tuple[int, str | None]:
+        answer = cloned.client.post("/v1/table/lance_catalog$db2$raw/register", json={"location": location}, headers=cloned.bearer(who))
+        return answer.status_code, answer.json().get("detail")
 
-    assert (made.status_code, refused.status_code, refused.json().get("detail"), left) == (
-        200,
-        403,
-        "can_register_table required on namespace:lance_catalog$db2",
-        404,
-    ), refused.text
-    assert registered.status_code == 200, registered.text
+    for who, relation in (("erin", "writer"), ("mona", "modifier")):
+        cloned.ok("/management/v1/namespace/lance_catalog$db2/access/grant", "alice", json={"user": f"dex~{who}", "relation": relation})
+    cloned.create_table("erin", "lance_catalog$db2$made")
+
+    refused = {(who, location): register(who, location) for who in ("erin", "mona") for location in ("raw", "nothing-there")}
+
+    assert refused == {
+        **{("erin", location): (403, "can_register_table required on namespace:lance_catalog$db2") for location in ("raw", "nothing-there")},
+        **{("mona", location): (403, f"can_register_table required on {cloned.ESTATE}") for location in ("raw", "nothing-there")},
+    }
+    with cloned.holding((cloned.person("mona"), "registrar", cloned.ESTATE)):
+        assert register("mona", "raw") == (200, None)
 
 
 def test_a_clone_of_a_clone_is_refused_a_caller_who_holds_nothing_on_the_first_source(cloned: Any, tmp_path: Path) -> None:  # noqa: ANN401 — the conftest's GovernedCatalog

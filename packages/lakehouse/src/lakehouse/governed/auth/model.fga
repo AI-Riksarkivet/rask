@@ -21,7 +21,7 @@ model
 #   writer     writes rows
 #   reader     reads rows
 #   describer  sees metadata and listings, no row and no credential
-# Beside the ladder: creator, maintainer, classifier and tagger.
+# Beside the ladder: creator, registrar, maintainer, classifier and tagger.
 #
 # A `can_create_<child>` is asked on the parent, since the child has no object yet. A top-level namespace's parent is a
 # warehouse, so each one is declared on `warehouse` and on `namespace`: a check on a relation the type lacks is an error,
@@ -193,6 +193,10 @@ type warehouse
     # reaches no table it did not make.
     define creator: [user, role#assignee, user with non_expired_grant, role#assignee with non_expired_grant]
     define creator_effective: creator or writer_effective
+    # Takes in files that already lie in the bucket, for a modifier of a namespace here. It shows nothing by itself: it
+    # does nothing without that namespace's rung, which shows the warehouse.
+    define registrar: [user, role#assignee, user with non_expired_grant, role#assignee with non_expired_grant]
+    define registrar_effective: registrar or modifier_effective
     # The platform's own maintenance identity, which alone is vended the maintain storage tier. The catalog writes it for
     # `LANCE_FGA_MAINTAINERS`; no grant door hands it out.
     define maintenance: [user]
@@ -237,7 +241,8 @@ type warehouse
     define can_create_namespace: creator_effective
     define can_create_table: creator_effective
     # Registering attaches bytes that already exist, which the caller may have no right to, so it asks more than a create.
-    define can_register_table: modifier_effective
+    # The bytes may lie anywhere in the bucket, so a register asks this beside `namespace#can_register_table`.
+    define can_register_table: registrar_effective
     # `purge=true` where the warehouse keeps a recovery window, and `force=true` over a protected descendant. Both turn
     # off the warehouse's policy, so they stay its owner's: no modifier and no table's own owner holds them.
     define can_skip_recovery_window: owner_effective
@@ -257,6 +262,7 @@ type warehouse
     define can_grant_reader: manage_grants or (reader_effective and pass_grants)
     define can_grant_describer: manage_grants or (describer_effective and pass_grants)
     define can_grant_creator: manage_grants or (creator_effective and pass_grants)
+    define can_grant_registrar: manage_grants or (registrar_effective and pass_grants)
     define can_grant_maintainer: manage_grants or (maintainer_effective and pass_grants)
     define can_grant_tagger: manage_grants or (tagger_effective and pass_grants)
     define can_grant_classifier: manage_grants or (classifier_effective and pass_grants)

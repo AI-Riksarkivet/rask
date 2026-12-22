@@ -295,6 +295,7 @@ def test_a_keyed_resend_is_answered_as_its_door_declares_its_takeover(
         lance.write_dataset(
             pa.table({"id": [1]}), f"{location.removeprefix('file://').rsplit('/', 1)[0]}/held", data_storage_version="2.2", enable_stable_row_ids=True
         )
+        catalog.store.write((catalog.person("alice"), "registrar", catalog.ESTATE))
         table, body = "/v1/table/lance_catalog$db$held", {"location": "held"}
 
     async def lost(*_args: object, **_kwargs: object) -> None:
@@ -396,7 +397,8 @@ def test_a_keyed_resend_is_answered_as_its_door_declares_its_takeover(
         assert (twice.status_code, twice.json().get("code")) == (409, 14), f"a refusal of unknown outcome gives no claim back: {twice.text}"
     else:
         assert _seen(again) == _seen(_keyed(catalog, who, None, door, query, body, table=table)), "the refusal must be the one any missing name gets"
-        assert again.status_code == 403, again.text
+        sees_nothing_above = case in ("another-caller", "revoked")
+        assert again.status_code == (403 if sees_nothing_above else 404), again.text
 
 
 class TestARequestIsDigestedWithoutACopy:

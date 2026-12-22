@@ -439,6 +439,7 @@ type DeleteProjectResponse struct {
 // DeleteWarehouseResponse What the delete removed, step by step.
 type DeleteWarehouseResponse struct {
 	Bucket            string   `json:"bucket"`
+	BucketMissing     bool     `json:"bucket_missing"`
 	BucketPurged      bool     `json:"bucket_purged"`
 	Id                string   `json:"id"`
 	NamespacesDropped []string `json:"namespaces_dropped"`
@@ -1368,9 +1369,9 @@ type ClientInterface interface {
 	//
 	// Requires `can_read_assignments` on the namespace, or `can_declare_grants` on the estate, which the identity that
 	// applies git's declaration holds. `held` says whether the grant stands without a time limit, and `written` whether that
-	// identity made it: false where the subject already held it. Refused with 403 (code 15) for no such namespace, as
-	// without the permission (404 for the identity that applies git's declaration), 406 where authorization is off, and
-	// 503 when a store does not answer.
+	// identity made it: false where the subject already held it. Refused with 404 (code 1) for no such namespace or one the
+	// caller cannot see, or with 403 (code 15) where the caller sees nothing above it and is not that identity, 406 where
+	// authorization is off, and 503 when a store does not answer.
 	//
 	// Corresponds with GET /management/v1/namespace/{id}/access/declared (the `ListNamespaceDeclaredGrants` operationId).
 	ListNamespaceDeclaredGrants(ctx context.Context, id string, params *ListNamespaceDeclaredGrantsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -1385,9 +1386,9 @@ type ClientInterface interface {
 	// The identity that applies git's declaration needs `can_declare_grants` on the estate instead, and its grant is
 	// recorded as git's. Refused with 403 (code 15) for a relation that cannot be granted on a namespace and for a grant
 	// that would raise the caller's own access, 400 (code 13) for a subject of an unknown issuer or a role of another
-	// project, 403 (code 15) for no such namespace, as without the permission (404 for the identity that applies git's
-	// declaration), 406 where authorization is off, and 503 when the authorization service does not answer. A repeat
-	// answers `changed: false`. Announced as `grant_added`.
+	// project, 404 (code 1) for no such namespace or one the caller cannot see, or 403 (code 15) where the caller sees
+	// nothing above it and does not apply git's declaration, 406 where authorization is off, and 503 when the authorization
+	// service does not answer. A repeat answers `changed: false`. Announced as `grant_added`.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -1404,9 +1405,9 @@ type ClientInterface interface {
 	// The identity that applies git's declaration needs `can_declare_grants` on the estate instead, and its grant is
 	// recorded as git's. Refused with 403 (code 15) for a relation that cannot be granted on a namespace and for a grant
 	// that would raise the caller's own access, 400 (code 13) for a subject of an unknown issuer or a role of another
-	// project, 403 (code 15) for no such namespace, as without the permission (404 for the identity that applies git's
-	// declaration), 406 where authorization is off, and 503 when the authorization service does not answer. A repeat
-	// answers `changed: false`. Announced as `grant_added`.
+	// project, 404 (code 1) for no such namespace or one the caller cannot see, or 403 (code 15) where the caller sees
+	// nothing above it and does not apply git's declaration, 406 where authorization is off, and 503 when the authorization
+	// service does not answer. A repeat answers `changed: false`. Announced as `grant_added`.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -1424,9 +1425,10 @@ type ClientInterface interface {
 	// The identity that applies git's declaration needs `can_declare_grants` on the estate instead. It removes only a grant
 	// it made, on the namespace that has the name and on every dropped one that had it.
 	//
-	// Refused with 403 (code 15) for no such namespace, as without the permission (404 for the identity that applies git's
-	// declaration), 406 where authorization is off, and 503 when the authorization service does not answer. A revoke of a
-	// relation the subject does not hold answers `changed: false`. Announced as `grant_revoked`.
+	// Refused with 404 (code 1) for no such namespace or one the caller cannot see, or with 403 (code 15) where the caller
+	// sees nothing above it and does not apply git's declaration, 406 where authorization is off, and 503 when the
+	// authorization service does not answer. A revoke of a relation the subject does not hold answers `changed: false`.
+	// Announced as `grant_revoked`.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -1444,9 +1446,10 @@ type ClientInterface interface {
 	// The identity that applies git's declaration needs `can_declare_grants` on the estate instead. It removes only a grant
 	// it made, on the namespace that has the name and on every dropped one that had it.
 	//
-	// Refused with 403 (code 15) for no such namespace, as without the permission (404 for the identity that applies git's
-	// declaration), 406 where authorization is off, and 503 when the authorization service does not answer. A revoke of a
-	// relation the subject does not hold answers `changed: false`. Announced as `grant_revoked`.
+	// Refused with 404 (code 1) for no such namespace or one the caller cannot see, or with 403 (code 15) where the caller
+	// sees nothing above it and does not apply git's declaration, 406 where authorization is off, and 503 when the
+	// authorization service does not answer. A revoke of a relation the subject does not hold answers `changed: false`.
+	// Announced as `grant_revoked`.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -2114,14 +2117,24 @@ type ClientInterface interface {
 	// A warehouse that is managed by a declaration is deleted only by the identity that applies the declaration, and only when
 	// it is empty: these three options are refused with 400 for it.
 	//
+	// When the object store says that the warehouse's bucket does not exist, `cascade=true` removes the tables, grants and
+	// trash from the catalog's own records, and `bucket_missing` in the answer is true. Data of dropped tables that was still
+	// to be deleted is gone with the bucket and does not hold the delete. `purge_bucket=true` then finds nothing to delete, and
+	// frees the id and the bucket. While the store does not answer, or refuses the catalog, nothing is deleted.
+	//
+	// A table that the catalog records and the bucket no longer lists, as when the bucket was deleted and made again, is
+	// removed the same way with `cascade=true`. Without it the delete is refused with 409, and `holds` names the table, or
+	// only the namespaces that the bucket does list when there are any.
+	//
 	// Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
 	// the first response. The key is refused with 400 for any other request, and with 409 when it is not known whether the
 	// first attempt finished: look at the warehouse, then use a new key.
 	//
 	// Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 409 when it is protected
 	// or still holds something, which `holds` in the error lists: namespaces, tables, objects in the trash, or, without
-	// `purge_bucket`, data of dropped tables that is still to be deleted. A purge is refused with 409 when a clone outside the
-	// warehouse reads one of its tables. 409 with code 14 means that another request is creating, changing or deleting it.
+	// `purge_bucket`, data of dropped tables that is still to be deleted. A purge of a bucket that exists is refused with 409
+	// when a clone outside the warehouse reads one of its tables. 409 with code 14 means that another request is creating,
+	// changing or deleting it.
 	//
 	// A refusal changes nothing, unless another delete took this one over half way (code 14): that one then finishes it. A
 	// delete that fails half way is answered with 503, and the error lists what was removed (`namespaces_dropped`,
@@ -2218,9 +2231,9 @@ type ClientInterface interface {
 //
 // Requires `can_read_assignments` on the namespace, or `can_declare_grants` on the estate, which the identity that
 // applies git's declaration holds. `held` says whether the grant stands without a time limit, and `written` whether that
-// identity made it: false where the subject already held it. Refused with 403 (code 15) for no such namespace, as
-// without the permission (404 for the identity that applies git's declaration), 406 where authorization is off, and
-// 503 when a store does not answer.
+// identity made it: false where the subject already held it. Refused with 404 (code 1) for no such namespace or one the
+// caller cannot see, or with 403 (code 15) where the caller sees nothing above it and is not that identity, 406 where
+// authorization is off, and 503 when a store does not answer.
 //
 // Corresponds with GET /management/v1/namespace/{id}/access/declared (the `ListNamespaceDeclaredGrants` operationId).
 func (c *Client) ListNamespaceDeclaredGrants(ctx context.Context, id string, params *ListNamespaceDeclaredGrantsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -2245,9 +2258,9 @@ func (c *Client) ListNamespaceDeclaredGrants(ctx context.Context, id string, par
 // The identity that applies git's declaration needs `can_declare_grants` on the estate instead, and its grant is
 // recorded as git's. Refused with 403 (code 15) for a relation that cannot be granted on a namespace and for a grant
 // that would raise the caller's own access, 400 (code 13) for a subject of an unknown issuer or a role of another
-// project, 403 (code 15) for no such namespace, as without the permission (404 for the identity that applies git's
-// declaration), 406 where authorization is off, and 503 when the authorization service does not answer. A repeat
-// answers `changed: false`. Announced as `grant_added`.
+// project, 404 (code 1) for no such namespace or one the caller cannot see, or 403 (code 15) where the caller sees
+// nothing above it and does not apply git's declaration, 406 where authorization is off, and 503 when the authorization
+// service does not answer. A repeat answers `changed: false`. Announced as `grant_added`.
 //
 // Takes any type of body and a specified content type.
 //
@@ -2274,9 +2287,9 @@ func (c *Client) GrantNamespaceAccessWithBody(ctx context.Context, id string, pa
 // The identity that applies git's declaration needs `can_declare_grants` on the estate instead, and its grant is
 // recorded as git's. Refused with 403 (code 15) for a relation that cannot be granted on a namespace and for a grant
 // that would raise the caller's own access, 400 (code 13) for a subject of an unknown issuer or a role of another
-// project, 403 (code 15) for no such namespace, as without the permission (404 for the identity that applies git's
-// declaration), 406 where authorization is off, and 503 when the authorization service does not answer. A repeat
-// answers `changed: false`. Announced as `grant_added`.
+// project, 404 (code 1) for no such namespace or one the caller cannot see, or 403 (code 15) where the caller sees
+// nothing above it and does not apply git's declaration, 406 where authorization is off, and 503 when the authorization
+// service does not answer. A repeat answers `changed: false`. Announced as `grant_added`.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -2304,9 +2317,10 @@ func (c *Client) GrantNamespaceAccess(ctx context.Context, id string, params *Gr
 // The identity that applies git's declaration needs `can_declare_grants` on the estate instead. It removes only a grant
 // it made, on the namespace that has the name and on every dropped one that had it.
 //
-// Refused with 403 (code 15) for no such namespace, as without the permission (404 for the identity that applies git's
-// declaration), 406 where authorization is off, and 503 when the authorization service does not answer. A revoke of a
-// relation the subject does not hold answers `changed: false`. Announced as `grant_revoked`.
+// Refused with 404 (code 1) for no such namespace or one the caller cannot see, or with 403 (code 15) where the caller
+// sees nothing above it and does not apply git's declaration, 406 where authorization is off, and 503 when the
+// authorization service does not answer. A revoke of a relation the subject does not hold answers `changed: false`.
+// Announced as `grant_revoked`.
 //
 // Takes any type of body and a specified content type.
 //
@@ -2334,9 +2348,10 @@ func (c *Client) RevokeNamespaceAccessWithBody(ctx context.Context, id string, p
 // The identity that applies git's declaration needs `can_declare_grants` on the estate instead. It removes only a grant
 // it made, on the namespace that has the name and on every dropped one that had it.
 //
-// Refused with 403 (code 15) for no such namespace, as without the permission (404 for the identity that applies git's
-// declaration), 406 where authorization is off, and 503 when the authorization service does not answer. A revoke of a
-// relation the subject does not hold answers `changed: false`. Announced as `grant_revoked`.
+// Refused with 404 (code 1) for no such namespace or one the caller cannot see, or with 403 (code 15) where the caller
+// sees nothing above it and does not apply git's declaration, 406 where authorization is off, and 503 when the
+// authorization service does not answer. A revoke of a relation the subject does not hold answers `changed: false`.
+// Announced as `grant_revoked`.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -3414,14 +3429,24 @@ func (c *Client) CreateWarehouse(ctx context.Context, params *CreateWarehousePar
 // A warehouse that is managed by a declaration is deleted only by the identity that applies the declaration, and only when
 // it is empty: these three options are refused with 400 for it.
 //
+// When the object store says that the warehouse's bucket does not exist, `cascade=true` removes the tables, grants and
+// trash from the catalog's own records, and `bucket_missing` in the answer is true. Data of dropped tables that was still
+// to be deleted is gone with the bucket and does not hold the delete. `purge_bucket=true` then finds nothing to delete, and
+// frees the id and the bucket. While the store does not answer, or refuses the catalog, nothing is deleted.
+//
+// A table that the catalog records and the bucket no longer lists, as when the bucket was deleted and made again, is
+// removed the same way with `cascade=true`. Without it the delete is refused with 409, and `holds` names the table, or
+// only the namespaces that the bucket does list when there are any.
+//
 // Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
 // the first response. The key is refused with 400 for any other request, and with 409 when it is not known whether the
 // first attempt finished: look at the warehouse, then use a new key.
 //
 // Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 409 when it is protected
 // or still holds something, which `holds` in the error lists: namespaces, tables, objects in the trash, or, without
-// `purge_bucket`, data of dropped tables that is still to be deleted. A purge is refused with 409 when a clone outside the
-// warehouse reads one of its tables. 409 with code 14 means that another request is creating, changing or deleting it.
+// `purge_bucket`, data of dropped tables that is still to be deleted. A purge of a bucket that exists is refused with 409
+// when a clone outside the warehouse reads one of its tables. 409 with code 14 means that another request is creating,
+// changing or deleting it.
 //
 // A refusal changes nothing, unless another delete took this one over half way (code 14): that one then finishes it. A
 // delete that fails half way is answered with 503, and the error lists what was removed (`namespaces_dropped`,
@@ -6098,9 +6123,9 @@ type ClientWithResponsesInterface interface {
 	//
 	// Requires `can_read_assignments` on the namespace, or `can_declare_grants` on the estate, which the identity that
 	// applies git's declaration holds. `held` says whether the grant stands without a time limit, and `written` whether that
-	// identity made it: false where the subject already held it. Refused with 403 (code 15) for no such namespace, as
-	// without the permission (404 for the identity that applies git's declaration), 406 where authorization is off, and
-	// 503 when a store does not answer.
+	// identity made it: false where the subject already held it. Refused with 404 (code 1) for no such namespace or one the
+	// caller cannot see, or with 403 (code 15) where the caller sees nothing above it and is not that identity, 406 where
+	// authorization is off, and 503 when a store does not answer.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -6117,9 +6142,9 @@ type ClientWithResponsesInterface interface {
 	// The identity that applies git's declaration needs `can_declare_grants` on the estate instead, and its grant is
 	// recorded as git's. Refused with 403 (code 15) for a relation that cannot be granted on a namespace and for a grant
 	// that would raise the caller's own access, 400 (code 13) for a subject of an unknown issuer or a role of another
-	// project, 403 (code 15) for no such namespace, as without the permission (404 for the identity that applies git's
-	// declaration), 406 where authorization is off, and 503 when the authorization service does not answer. A repeat
-	// answers `changed: false`. Announced as `grant_added`.
+	// project, 404 (code 1) for no such namespace or one the caller cannot see, or 403 (code 15) where the caller sees
+	// nothing above it and does not apply git's declaration, 406 where authorization is off, and 503 when the authorization
+	// service does not answer. A repeat answers `changed: false`. Announced as `grant_added`.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -6136,9 +6161,9 @@ type ClientWithResponsesInterface interface {
 	// The identity that applies git's declaration needs `can_declare_grants` on the estate instead, and its grant is
 	// recorded as git's. Refused with 403 (code 15) for a relation that cannot be granted on a namespace and for a grant
 	// that would raise the caller's own access, 400 (code 13) for a subject of an unknown issuer or a role of another
-	// project, 403 (code 15) for no such namespace, as without the permission (404 for the identity that applies git's
-	// declaration), 406 where authorization is off, and 503 when the authorization service does not answer. A repeat
-	// answers `changed: false`. Announced as `grant_added`.
+	// project, 404 (code 1) for no such namespace or one the caller cannot see, or 403 (code 15) where the caller sees
+	// nothing above it and does not apply git's declaration, 406 where authorization is off, and 503 when the authorization
+	// service does not answer. A repeat answers `changed: false`. Announced as `grant_added`.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -6156,9 +6181,10 @@ type ClientWithResponsesInterface interface {
 	// The identity that applies git's declaration needs `can_declare_grants` on the estate instead. It removes only a grant
 	// it made, on the namespace that has the name and on every dropped one that had it.
 	//
-	// Refused with 403 (code 15) for no such namespace, as without the permission (404 for the identity that applies git's
-	// declaration), 406 where authorization is off, and 503 when the authorization service does not answer. A revoke of a
-	// relation the subject does not hold answers `changed: false`. Announced as `grant_revoked`.
+	// Refused with 404 (code 1) for no such namespace or one the caller cannot see, or with 403 (code 15) where the caller
+	// sees nothing above it and does not apply git's declaration, 406 where authorization is off, and 503 when the
+	// authorization service does not answer. A revoke of a relation the subject does not hold answers `changed: false`.
+	// Announced as `grant_revoked`.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -6176,9 +6202,10 @@ type ClientWithResponsesInterface interface {
 	// The identity that applies git's declaration needs `can_declare_grants` on the estate instead. It removes only a grant
 	// it made, on the namespace that has the name and on every dropped one that had it.
 	//
-	// Refused with 403 (code 15) for no such namespace, as without the permission (404 for the identity that applies git's
-	// declaration), 406 where authorization is off, and 503 when the authorization service does not answer. A revoke of a
-	// relation the subject does not hold answers `changed: false`. Announced as `grant_revoked`.
+	// Refused with 404 (code 1) for no such namespace or one the caller cannot see, or with 403 (code 15) where the caller
+	// sees nothing above it and does not apply git's declaration, 406 where authorization is off, and 503 when the
+	// authorization service does not answer. A revoke of a relation the subject does not hold answers `changed: false`.
+	// Announced as `grant_revoked`.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -6870,14 +6897,24 @@ type ClientWithResponsesInterface interface {
 	// A warehouse that is managed by a declaration is deleted only by the identity that applies the declaration, and only when
 	// it is empty: these three options are refused with 400 for it.
 	//
+	// When the object store says that the warehouse's bucket does not exist, `cascade=true` removes the tables, grants and
+	// trash from the catalog's own records, and `bucket_missing` in the answer is true. Data of dropped tables that was still
+	// to be deleted is gone with the bucket and does not hold the delete. `purge_bucket=true` then finds nothing to delete, and
+	// frees the id and the bucket. While the store does not answer, or refuses the catalog, nothing is deleted.
+	//
+	// A table that the catalog records and the bucket no longer lists, as when the bucket was deleted and made again, is
+	// removed the same way with `cascade=true`. Without it the delete is refused with 409, and `holds` names the table, or
+	// only the namespaces that the bucket does list when there are any.
+	//
 	// Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
 	// the first response. The key is refused with 400 for any other request, and with 409 when it is not known whether the
 	// first attempt finished: look at the warehouse, then use a new key.
 	//
 	// Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 409 when it is protected
 	// or still holds something, which `holds` in the error lists: namespaces, tables, objects in the trash, or, without
-	// `purge_bucket`, data of dropped tables that is still to be deleted. A purge is refused with 409 when a clone outside the
-	// warehouse reads one of its tables. 409 with code 14 means that another request is creating, changing or deleting it.
+	// `purge_bucket`, data of dropped tables that is still to be deleted. A purge of a bucket that exists is refused with 409
+	// when a clone outside the warehouse reads one of its tables. 409 with code 14 means that another request is creating,
+	// changing or deleting it.
 	//
 	// A refusal changes nothing, unless another delete took this one over half way (code 14): that one then finishes it. A
 	// delete that fails half way is answered with 503, and the error lists what was removed (`namespaces_dropped`,
@@ -9406,9 +9443,9 @@ func (r ReleaseWarehouseAnswer) ContentType() string {
 //
 // Requires `can_read_assignments` on the namespace, or `can_declare_grants` on the estate, which the identity that
 // applies git's declaration holds. `held` says whether the grant stands without a time limit, and `written` whether that
-// identity made it: false where the subject already held it. Refused with 403 (code 15) for no such namespace, as
-// without the permission (404 for the identity that applies git's declaration), 406 where authorization is off, and
-// 503 when a store does not answer.
+// identity made it: false where the subject already held it. Refused with 404 (code 1) for no such namespace or one the
+// caller cannot see, or with 403 (code 15) where the caller sees nothing above it and is not that identity, 406 where
+// authorization is off, and 503 when a store does not answer.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -9431,9 +9468,9 @@ func (c *ClientWithResponses) ListNamespaceDeclaredGrantsWithResponse(ctx contex
 // The identity that applies git's declaration needs `can_declare_grants` on the estate instead, and its grant is
 // recorded as git's. Refused with 403 (code 15) for a relation that cannot be granted on a namespace and for a grant
 // that would raise the caller's own access, 400 (code 13) for a subject of an unknown issuer or a role of another
-// project, 403 (code 15) for no such namespace, as without the permission (404 for the identity that applies git's
-// declaration), 406 where authorization is off, and 503 when the authorization service does not answer. A repeat
-// answers `changed: false`. Announced as `grant_added`.
+// project, 404 (code 1) for no such namespace or one the caller cannot see, or 403 (code 15) where the caller sees
+// nothing above it and does not apply git's declaration, 406 where authorization is off, and 503 when the authorization
+// service does not answer. A repeat answers `changed: false`. Announced as `grant_added`.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -9456,9 +9493,9 @@ func (c *ClientWithResponses) GrantNamespaceAccessWithBodyWithResponse(ctx conte
 // The identity that applies git's declaration needs `can_declare_grants` on the estate instead, and its grant is
 // recorded as git's. Refused with 403 (code 15) for a relation that cannot be granted on a namespace and for a grant
 // that would raise the caller's own access, 400 (code 13) for a subject of an unknown issuer or a role of another
-// project, 403 (code 15) for no such namespace, as without the permission (404 for the identity that applies git's
-// declaration), 406 where authorization is off, and 503 when the authorization service does not answer. A repeat
-// answers `changed: false`. Announced as `grant_added`.
+// project, 404 (code 1) for no such namespace or one the caller cannot see, or 403 (code 15) where the caller sees
+// nothing above it and does not apply git's declaration, 406 where authorization is off, and 503 when the authorization
+// service does not answer. A repeat answers `changed: false`. Announced as `grant_added`.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -9482,9 +9519,10 @@ func (c *ClientWithResponses) GrantNamespaceAccessWithResponse(ctx context.Conte
 // The identity that applies git's declaration needs `can_declare_grants` on the estate instead. It removes only a grant
 // it made, on the namespace that has the name and on every dropped one that had it.
 //
-// Refused with 403 (code 15) for no such namespace, as without the permission (404 for the identity that applies git's
-// declaration), 406 where authorization is off, and 503 when the authorization service does not answer. A revoke of a
-// relation the subject does not hold answers `changed: false`. Announced as `grant_revoked`.
+// Refused with 404 (code 1) for no such namespace or one the caller cannot see, or with 403 (code 15) where the caller
+// sees nothing above it and does not apply git's declaration, 406 where authorization is off, and 503 when the
+// authorization service does not answer. A revoke of a relation the subject does not hold answers `changed: false`.
+// Announced as `grant_revoked`.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -9508,9 +9546,10 @@ func (c *ClientWithResponses) RevokeNamespaceAccessWithBodyWithResponse(ctx cont
 // The identity that applies git's declaration needs `can_declare_grants` on the estate instead. It removes only a grant
 // it made, on the namespace that has the name and on every dropped one that had it.
 //
-// Refused with 403 (code 15) for no such namespace, as without the permission (404 for the identity that applies git's
-// declaration), 406 where authorization is off, and 503 when the authorization service does not answer. A revoke of a
-// relation the subject does not hold answers `changed: false`. Announced as `grant_revoked`.
+// Refused with 404 (code 1) for no such namespace or one the caller cannot see, or with 403 (code 15) where the caller
+// sees nothing above it and does not apply git's declaration, 406 where authorization is off, and 503 when the
+// authorization service does not answer. A revoke of a relation the subject does not hold answers `changed: false`.
+// Announced as `grant_revoked`.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -10448,14 +10487,24 @@ func (c *ClientWithResponses) CreateWarehouseWithResponse(ctx context.Context, p
 // A warehouse that is managed by a declaration is deleted only by the identity that applies the declaration, and only when
 // it is empty: these three options are refused with 400 for it.
 //
+// When the object store says that the warehouse's bucket does not exist, `cascade=true` removes the tables, grants and
+// trash from the catalog's own records, and `bucket_missing` in the answer is true. Data of dropped tables that was still
+// to be deleted is gone with the bucket and does not hold the delete. `purge_bucket=true` then finds nothing to delete, and
+// frees the id and the bucket. While the store does not answer, or refuses the catalog, nothing is deleted.
+//
+// A table that the catalog records and the bucket no longer lists, as when the bucket was deleted and made again, is
+// removed the same way with `cascade=true`. Without it the delete is refused with 409, and `holds` names the table, or
+// only the namespaces that the bucket does list when there are any.
+//
 // Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
 // the first response. The key is refused with 400 for any other request, and with 409 when it is not known whether the
 // first attempt finished: look at the warehouse, then use a new key.
 //
 // Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 409 when it is protected
 // or still holds something, which `holds` in the error lists: namespaces, tables, objects in the trash, or, without
-// `purge_bucket`, data of dropped tables that is still to be deleted. A purge is refused with 409 when a clone outside the
-// warehouse reads one of its tables. 409 with code 14 means that another request is creating, changing or deleting it.
+// `purge_bucket`, data of dropped tables that is still to be deleted. A purge of a bucket that exists is refused with 409
+// when a clone outside the warehouse reads one of its tables. 409 with code 14 means that another request is creating,
+// changing or deleting it.
 //
 // A refusal changes nothing, unless another delete took this one over half way (code 14): that one then finishes it. A
 // delete that fails half way is answered with 503, and the error lists what was removed (`namespaces_dropped`,

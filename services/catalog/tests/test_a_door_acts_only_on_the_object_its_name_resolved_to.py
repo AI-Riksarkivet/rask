@@ -138,6 +138,7 @@ def estate(governed_catalog: Any, tmp_path: Path, rival: str) -> Any:  # noqa: A
     if rival == "re-register":
         location = str(tmp_path / _HELD)
         lance.write_dataset(pa.ipc.open_stream(_ROWS).read_all(), location, data_storage_version="2.2", enable_stable_row_ids=True)
+        governed_catalog.store.write((governed_catalog.person("alice"), "registrar", governed_catalog.ESTATE))
         _ok(governed_catalog, f"{_TABLE}/register", json={"location": _HELD})
     else:
         location = str(_ok(governed_catalog, f"{_TABLE}/create", content=_ROWS, headers=_ARROW)["location"])

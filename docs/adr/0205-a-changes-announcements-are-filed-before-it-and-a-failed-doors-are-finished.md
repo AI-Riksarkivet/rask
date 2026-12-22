@@ -24,7 +24,9 @@ OpenFGA holds the tuple.
    an earlier request filed under that request's id. So a retry, the attempt it retries and the relay send one event, and its
    reader keeps the first copy.
 5. **A name alone is no evidence that a table was retired**, since a rename frees a name with the table alive. The doors that
-   retire a table file that its uuid is registered under no name.
+   retire a table file its uuid, and the table's row says whether it was retired: it is gone, or kept only until the bytes are deleted.
+6. **In a bucket the store itself says does not exist, no name leads to anything.** A filed end that is judged by a name or a ref is
+   landed there, and a filed create or change is not, so a filing never waits for a bucket that is gone.
 
 ## Consequences
 

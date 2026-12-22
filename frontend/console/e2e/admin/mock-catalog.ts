@@ -183,6 +183,7 @@ Bun.serve({
 					'reader',
 					'describer',
 					'creator',
+					'registrar',
 					'maintainer',
 					'classifier',
 					'tagger',

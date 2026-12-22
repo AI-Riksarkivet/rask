@@ -200,6 +200,8 @@ scenario whose namespaces are named bronze/silver/gold, with ingestion/data_engi
 ### Rungs beside the ladder
 
 `creator`, on a warehouse or a namespace, creates tables and namespaces there and reads no table it did not make.
+`registrar`, on a warehouse, registers files that already lie in its bucket as tables, in a namespace its holder may
+modify; alone it shows and does nothing.
 `tagger` creates and moves a table's tags (`can_create_tag`, `can_update_tag`), which a modifier may also do. What the
 console shows each caller is in [`AUTHZ.md`](AUTHZ.md).
 

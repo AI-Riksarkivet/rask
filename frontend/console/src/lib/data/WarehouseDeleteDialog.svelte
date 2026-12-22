@@ -19,7 +19,7 @@
 	import { onDestroy } from 'svelte';
 	import { toast } from '@ui-kit/core/toast';
 	import type { Warehouse } from './catalog';
-	import { deleteWarehouse } from './remote/warehouses.api';
+	import { deleteWarehouse, type DeletedWarehouse } from './remote/warehouses.api';
 
 	let {
 		open = $bindable(false),
@@ -84,9 +84,7 @@
 						? `removed ${plural(r.tables_removed.length, 'table')}`
 						: 'no tables removed',
 					`revoked ${plural(r.tuples_revoked, 'grant')}`,
-					r.bucket_purged
-						? `purged bucket ${r.bucket} and the ${plural(r.objects_purged, 'object version')} in it`
-						: `bucket ${r.bucket} kept`,
+					bucketInWords(r),
 				];
 				toast.success(`Deleted warehouse ${r.id}: ${parts.join('; ')}.`);
 				if (!closed) close();
@@ -111,9 +109,15 @@
 		}
 	}
 
+	function bucketInWords(r: DeletedWarehouse): string {
+		if (r.bucket_missing) return `bucket ${r.bucket} no longer existed`;
+		return r.bucket_purged
+			? `purged bucket ${r.bucket} and the ${plural(r.objects_purged, 'object version')} in it`
+			: `bucket ${r.bucket} kept`;
+	}
+
 	function heldInWords({ kind, names }: Hold): string {
-		if (kind === 'children')
-			return `Not deleted: this warehouse still holds ${plural(names.length, 'namespace')}.`;
+		if (kind === 'children') return 'Not deleted: this warehouse is not empty.';
 		if (kind === 'trash') {
 			// The catalog names two dropped objects of one name once, so no number is said.
 			return 'Not deleted: this warehouse’s trash holds dropped objects that can still be restored.';
@@ -154,7 +158,7 @@
 						{#if hold.kind === 'children'}
 							<label class={CHECK}>
 								<Checkbox bind:checked={cascade} />
-								<span>Also remove these namespaces and everything in them</span>
+								<span>Also remove these and everything in them</span>
 							</label>
 						{:else if hold.kind === 'trash'}
 							<label class={CHECK}>

@@ -376,8 +376,9 @@ Context or the `rask.*` transaction properties of its commit is the announcement
   `announcement_intents.LEASE`, the catalog's request lease `request_lease.LEASE`), on the relay's next tick, as the events the door built:
   a marker's run id and a control event's `event_id` are the ones the door would have sent, so a copy that did go out
   lands one row; the namespace and warehouse cascades file theirs the same way. A filing whose change did not land is
-  deleted unsent. A filing whose table's location the store does not answer at (its bucket deleted, a scope revoked)
-  stands, judged again on each tick, and the relay judges the filings after it. A drop's or a deregister's announcement is sent once the table is registered under no name, and the store
+  deleted unsent. A filing whose table's location the store does not answer at (an outage, a scope revoked)
+  stands, judged again on each tick, and the relay judges the filings after it. In a bucket the store itself says does not
+  exist, a filed end is judged landed and a filed create or change is not. A drop's or a deregister's announcement is sent once the table's row is gone or kept only until its bytes are deleted, and the store
   cannot tell who retired it: when such a door died and another request then deregistered or destroyed the same table,
   both announcements go out, under different ids, and the dead door's names its own verb. A ref's delete is the same: a
   dead door's tag or branch delete is announced when another request deleted that ref since. A follower that must not miss

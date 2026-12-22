@@ -123,7 +123,8 @@ def named(governed_catalog: Any, tmp_path: Path) -> Any:
     catalog.ok("/v1/namespace/lance_catalog$db$inner/create", "alice", json={})
     catalog.create_table("alice", "lance_catalog$db$t")
     lance.write_dataset(_ROWS, str(tmp_path / "ext" / "reg"), data_storage_version="2.2", enable_stable_row_ids=True)
-    catalog.ok("/v1/table/lance_catalog$db$reg/register", "alice", json={"location": "ext/reg"})
+    with catalog.holding((catalog.person("alice"), "registrar", catalog.ESTATE)):
+        catalog.ok("/v1/table/lance_catalog$db$reg/register", "alice", json={"location": "ext/reg"})
     for door, user in (("post", "bob"), ("post", "carol"), ("delete", "carol")):
         grant = {"user": catalog.person(user), "relation": "reader", "object": "table:lance_catalog$db$t"}
         answered = catalog.client.request(door.upper(), TUPLES, json=grant, headers=catalog.bearer("root"))

@@ -36,7 +36,7 @@ const WarehouseSchema = mirrors<Wire['WarehouseResponse']>()(
 );
 
 /** What the delete did, which may be less than was asked. `bucket` is named when it was kept too; `bucket_purged`
- *  says whether its bytes are gone. */
+ *  says whether its bytes are gone, and `bucket_missing` that the bucket no longer existed, whatever was asked. */
 const DeleteWarehouseSchema = mirrors<Wire['DeleteWarehouseResponse']>()(
 	v.object({
 		id: v.string(),
@@ -44,10 +44,12 @@ const DeleteWarehouseSchema = mirrors<Wire['DeleteWarehouseResponse']>()(
 		namespaces_dropped: v.array(v.string()),
 		tables_removed: v.array(v.string()),
 		tuples_revoked: v.number(),
+		bucket_missing: v.boolean(),
 		bucket_purged: v.boolean(),
 		objects_purged: v.number(),
 	}),
 );
+export type DeletedWarehouse = v.InferOutput<typeof DeleteWarehouseSchema>;
 
 /** Every registered warehouse the caller may see. */
 export const fetchWarehouses = query(async (): Promise<ApiResult<Warehouse[]>> => {

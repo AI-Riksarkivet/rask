@@ -28,7 +28,7 @@ from catalog.api import announcing, events_relay, owed_steps, table_create
 from catalog.api.announcing import Filing
 from catalog.api.v1.endpoints import projects as project_doors
 from catalog.core.config import get_settings
-from catalog.services import announcement_intents, role_grants
+from catalog.services import announcement_intents, role_grants, warehouses
 from catalog.services.owed_control import OwedControlEmitter
 from catalog.services.tables import refs
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
@@ -146,8 +146,8 @@ def estate(  # noqa: PLR0913 — the root conftest's fixtures
     catalog_database: PostgresDatabase,
     control_events: str,
 ) -> Iterator[_Estate]:
-    """alice's project acme with carol its member, alice's namespace, and maintenance as `reclaimer`, which a trash release
-    needs. What the bus took while this was set up is cleared."""
+    """alice's project acme with carol its member, alice's namespace in a warehouse she is registrar of, and maintenance as
+    `reclaimer`, which a trash release needs. What the bus took while this was set up is cleared."""
     from catalog import main
 
     bus = BusDouble()
@@ -170,7 +170,7 @@ def estate(  # noqa: PLR0913 — the root conftest's fixtures
         assert made.status_code == 200, made.text
         made = catalog.create_in_the_estate(ADMIN, "db")
         assert made.status_code == 200, made.text
-        catalog.store.write((catalog.person(MEMBER), "member", "project:acme"))
+        catalog.store.write((catalog.person(MEMBER), "member", "project:acme"), (catalog.person(ADMIN), "registrar", catalog.ESTATE))
         bus.sent.clear()
         yield _Estate(catalog, bus, catalog_database, monkeypatch)
 
@@ -995,43 +995,70 @@ def test_a_namespace_whose_child_edge_openfga_refused_is_linked_by_the_relay_and
     assert (announced(), warehouses_carol_sees(), estate.filed()) == (told, ["lance_catalog"], [])
 
 
-def test_a_filing_whose_tables_bucket_is_gone_stands_and_the_relay_judges_the_filings_after_it(
-    estate: _Estate, monkeypatch: pytest.MonkeyPatch, moto_url: str
-) -> None:
-    """A deleted bucket answers `NoSuchBucket`, which does not say whether the change landed, so that filing is neither told
-    nor deleted."""
+#: Doors that stop after their change in `wh-a`, by the action each announces.
+_STOPPED_IN_A_WAREHOUSE: dict[str, tuple[str, dict[str, Any] | bytes]] = {
+    "namespace_created": ("/v1/namespace/wh-a$new/create", {}),
+    "namespace_dropped": ("/v1/namespace/wh-a$gone/drop", {}),
+    "table_created": ("/v1/table/wh-a$db$made/create", ROWS),
+    "table_renamed": ("/v1/table/wh-a$db$named/rename", {"new_table_name": "renamed"}),
+    "table_deregistered": ("/v1/table/wh-a$db$ended/deregister", {}),
+    "table_tag_created": ("/v1/table/wh-a$db$t/tags/create", {"tag": "ready", "version": 1}),
+    "table_tag_deleted": ("/v1/table/wh-a$db$t/tags/delete", {"tag": "old"}),
+    "table_branch_deleted": ("/v1/table/wh-a$db$t/branches/delete", {"name": "work"}),
+}
+
+
+def test_filings_in_a_bucket_that_does_not_exist_are_settled_once_the_store_says_so(estate: _Estate, monkeypatch: pytest.MonkeyPatch, moto_url: str) -> None:
+    """What ended an object is told and what made one is not, since nobody can open it. While the store does not say that
+    the bucket is gone, those filings stand and the relay judges the ones after them."""
     import boto3
 
     catalog = estate.catalog
     s3 = boto3.client("s3", endpoint_url=moto_url, region_name="us-east-1", aws_access_key_id="moto", aws_secret_access_key="moto")  # noqa: TID251 — a test removing moto's bucket
     before = {bucket["Name"] for bucket in s3.list_buckets()["Buckets"]}
+
+    def sent(path: str, body: dict[str, Any] | bytes) -> int:
+        if isinstance(body, bytes):
+            return catalog.client.post(path, content=body, headers={**catalog.bearer(ADMIN), "Content-Type": ARROW_STREAM_MEDIA_TYPE}).status_code
+        return catalog.client.post(path, json=body, headers=catalog.bearer(ADMIN)).status_code
+
     _in_a_warehouse(catalog)
     [bucket] = {bucket["Name"] for bucket in s3.list_buckets()["Buckets"]} - before
+    arranged = [
+        sent("/v1/namespace/wh-a$gone/create", {}),
+        *(sent(f"/v1/table/wh-a$db${name}/create", ROWS) for name in ("named", "ended")),
+        sent("/v1/table/wh-a$db$t/tags/create", {"tag": "old", "version": 1}),
+        sent("/v1/table/wh-a$db$t/branches/create", {"name": "work"}),
+    ]
+    assert set(arranged) == {200}, arranged
     estate.bus.sent.clear()
     with monkeypatch.context() as during:
         _stopped_at_its_send(during)
-        stopped = [
-            catalog.client.post("/v1/table/wh-a$db$t/tags/create", json={"tag": "ready", "version": 1}, headers=catalog.bearer(ADMIN)).status_code,
-            catalog.client.post(
-                "/v1/table/lance_catalog$db$t/create", content=ROWS, headers={**catalog.bearer(ADMIN), "Content-Type": ARROW_STREAM_MEDIA_TYPE}
-            ).status_code,
-        ]
-    older = {event_id for event_id, _, evidence in estate.filed() if "wh-a" in str(evidence)}
+        stopped = {action: sent(*door) for action, door in _STOPPED_IN_A_WAREHOUSE.items()}
+        assert (set(stopped.values()), sent("/v1/table/lance_catalog$db$t/create", ROWS)) == ({500}, 500), stopped
     for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket):
         for held in page.get("Contents", []):
             s3.delete_object(Bucket=bucket, Key=held["Key"])
     s3.delete_bucket(Bucket=bucket)
     estate.age()
 
-    passes = [estate.judged(), estate.judged()]
-    told = [(action, event["object_name"]) for action, _, event in estate.told()]
-    assert (stopped, passes, told, {event_id for event_id, _, _ in estate.filed()}) == (
-        [500, 500],
-        [(1, 1, 0, 1), (0, 0, 0, 1)],
-        [("table_created", "lance_catalog$db$t")],
-        older,
-    )
-    assert older, "the create in wh-a filed nothing"
+    def told() -> set[tuple[str, str]]:
+        return {(action, event["object_name"]) for action, _, event in estate.told()}
+
+    def _no_answer(*_args: object) -> bool:
+        raise ServiceUnavailableError("the store did not answer")
+
+    with monkeypatch.context() as outage:
+        outage.setattr(warehouses, "bucket_is_missing", _no_answer)
+        unsaid = estate.judged()
+    # A deregister is judged by the table's row, which the store has no part in.
+    apart = {("table_created", "lance_catalog$db$t"), ("table_deregistered", "wh-a$db$ended")}
+    assert (unsaid[-1], told()) == (len(_STOPPED_IN_A_WAREHOUSE) - 1, apart)
+
+    settled = estate.judged()
+
+    assert (settled[-1], estate.filed()) == (0, [])
+    assert told() - apart == {("namespace_dropped", "wh-a$gone"), ("table_tag_deleted", "wh-a$db$t"), ("table_branch_deleted", "wh-a$db$t")}
 
 
 def test_a_deregister_whose_revoke_failed_has_told_lineage_before_it_answers(estate: _Estate, monkeypatch: pytest.MonkeyPatch) -> None:

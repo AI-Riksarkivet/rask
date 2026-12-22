@@ -40,6 +40,12 @@ from tests.postgres_server import PostgresDatabase
 from tests.unit.no_uuids import NO_OBJECT_UUIDS
 
 
+@pytest.fixture(autouse=True)
+def _the_bucket_stands(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The delete asks the store whether the bucket exists, and there is no store here."""
+    monkeypatch.setattr(warehouses, "bucket_is_missing", lambda _bucket, _storage_options: False)
+
+
 def _settings(tmp_path: Any) -> Settings:
     return catalog_settings(control_root=f"file://{tmp_path}")
 
@@ -85,7 +91,9 @@ class _Connections:
         self._root_uri = root_uri
         self._ns = ns
 
-    def connection(self, _settings: Settings, *, root: str | None = None, endpoint: str | None = None, plane: str = "metadata") -> _FakeNamespace:
+    def connection(
+        self, _settings: Settings, *, root: str | None = None, endpoint: str | None = None, plane: str = "metadata", renewed: bool = False
+    ) -> _FakeNamespace:
         assert (root, endpoint) == (self._root_uri, None), f"the delete reached {root!r} at {endpoint!r}, not its warehouse's root"
         return self._ns
 

@@ -24,18 +24,20 @@ from lance_namespace import ConcurrentModificationError, LanceNamespace, Namespa
 from openfga_sdk import OpenFgaClient
 from openfga_sdk.client.models import ClientWriteRequest
 
-from catalog.api import owed_steps
+from catalog.api import events_relay, owed_steps
 from catalog.api.dependencies import get_control_emitter
 from catalog.api.owed_steps import OwedStepsTick
 from catalog.api.ticks import Tick
 from catalog.core import native
 from catalog.core.config import get_settings
-from catalog.services import clone_ending_records, request_lease, table_claims
+from catalog.core.namespace import NamespaceConnections
+from catalog.services import clone_ending_records, request_lease, table_claims, warehouse_removal, warehouses
 from catalog.services.owed_lineage import BusEmitter, LineageWiring
 from catalog.services.owed_publisher import OwedPublisher
 from catalog.services.request_lease import LEASE
 from catalog.services.tables import rename
 from lakehouse.arrow_ipc import ARROW_STREAM_MEDIA_TYPE
+from lakehouse.events.lineage_events import dataset_uuids
 from lakehouse.governed.audit import AUDIT_LOGGER, AuditAction, AuditOutcome
 from lakehouse.governed.fga_ids import user_object
 from lakehouse.naming import UUID_PROPERTY
@@ -44,6 +46,7 @@ from lakehouse.records import base_registry, clone_sources, data_directories
 from lakehouse.records.trash import TrashKind
 from lakehouse.storage.client import S3Client
 from lakehouse.storage.options import StorageOptions
+from services.catalog.tests.announcement_filings import age_filings
 from tests import seeding
 from tests.app_state import app_of
 from tests.bus_double import BusDouble
@@ -52,6 +55,7 @@ from tests.control_emitter_double import ControlEmitterDouble
 from tests.governed_catalog import ROWS, GovernedCatalog, StoreTuples
 from tests.integration.openfga_grants import principal_key
 from tests.postgres_server import PostgresDatabase
+from tests.store_answers import answered
 
 
 PROJECT = "acme"
@@ -204,6 +208,10 @@ class _Tenant:
         """The tables announced as dropped, in order."""
         return [str(event["dataset"]["name"]) for event in self.bus.events if _lifecycle(event) == "DROP"]
 
+    def announced_drop_uuids(self) -> list[str]:
+        """The uuid of each table announced as dropped, sorted."""
+        return sorted(str(dataset_uuids(event["dataset"]).table_uuid) for event in self.bus.events if _lifecycle(event) == "DROP")
+
     def bucket_exists(self) -> bool:
         try:
             self.s3.head_bucket(Bucket=self.bucket)
@@ -272,11 +280,22 @@ def tenant(moto_url: str, monkeypatch: pytest.MonkeyPatch, openfga_store: Any, d
     get_settings.cache_clear()
 
 
-def test_a_cascade_removes_every_table_and_namespace_then_revokes_their_grants(tenant: _Tenant) -> None:
+def test_a_cascade_removes_every_table_and_namespace_then_revokes_their_grants(tenant: _Tenant, moto_url: str) -> None:
     """The trash of the warehouse goes too, with the grants, policies and records an undrop would have needed.
 
     A table listed in the store that the catalog has no row for is removed as well: there is nothing else to end for it.
+    The bucket was lost and made again before, so `raw$a` names two tables: a lost one, and the one the bucket lists.
     """
+    tenant.create_namespace("acme-wh$raw")
+    for table in ("acme-wh$raw$a", "acme-wh$raw$old"):
+        tenant.create_table(table)
+    lost = tenant.fga(["table:acme-wh$raw$a", "table:acme-wh$raw$old"])
+    _lose_the_bucket(tenant)
+    # A connection from before the loss fails on every read until it is too old to serve.
+    tenant.monkeypatch.setattr(app_of(tenant.client).state, "connections", NamespaceConnections())
+    for warehouse, bucket in ((tenant.warehouse, tenant.bucket), ("other-wh", f"{tenant.bucket}-other")):
+        posted = tenant.client.post("/management/v1/warehouses", json={"id": warehouse, "project": PROJECT, "bucket": bucket})
+        assert posted.status_code == 200, posted.text
     tenant.create_namespace("acme-wh$raw")
     for table in ("acme-wh$raw$a", "acme-wh$raw$b", "acme-wh$raw$unidentified"):
         tenant.create_table(table)
@@ -317,6 +336,14 @@ def test_a_cascade_removes_every_table_and_namespace_then_revokes_their_grants(t
         for table in ("acme-wh$raw$a", "acme-wh$raw$b", "acme-wh$raw$inner$c")
     }
     assert tenant.base_recorded([unidentified_at]) == [unidentified_at], "the unidentified table kept no base record, so its end would pass vacuously"
+    key = {"aws_endpoint": moto_url, "aws_access_key_id": "test", "aws_secret_access_key": "test", "aws_region": "us-east-1", "aws_allow_http": "true"}
+    source = lance.dataset(detached["acme-wh$raw$a"], storage_options=key)
+    source.shallow_clone(f"s3://{tenant.bucket}-other/clone", source.version, storage_options=key)
+    tenant.create_namespace("other-wh$n")
+    assert tenant.client.post("/v1/table/other-wh$n$clone/register", json={"location": "clone"}).status_code == 200
+    read_outside = tenant.delete_warehouse()
+    assert (read_outside.status_code, read_outside.json().get("code")) == (409, 19), read_outside.text
+    assert tenant.client.post("/v1/table/other-wh$n$clone/deregister", json={}).status_code == 200
     held = len(tenant.store.tuples)
     tenant.bus.sent.clear()
     control = ControlEmitterDouble()
@@ -334,7 +361,8 @@ def test_a_cascade_removes_every_table_and_namespace_then_revokes_their_grants(t
     assert (tenant.trashed(trash_held), tenant.has_policy("acme-wh$cleaned$s")) == ([], False), "the warehouse's trash outlived it"
     assert tenant.base_recorded(locations) == [], "a trashed table's base record outlived its warehouse"
     assert body["tuples_revoked"] == held - len(tenant.store.tuples), "the door reported a count the store did not lose"
-    assert sorted(tenant.announced_drops()) == ["acme-wh$raw$a", "acme-wh$raw$b", "acme-wh$raw$inner$c"]
+    ended = [*lost, *tenant.fga([f"table:{table}" for table in detached])]
+    assert tenant.announced_drop_uuids() == sorted(obj.removeprefix("table:") for obj in ended), "a table's end was not told once"
     assert not tenant.bucket_exists()
     # The table without a row is announced by its name, and its base record goes when the bucket is purged.
     assert "acme-wh$raw$unidentified" in body["tables_removed"]
@@ -433,6 +461,147 @@ def test_a_cascade_that_fails_part_way_says_what_landed_keeps_the_rest_governed_
     assert tenant.store.naming(tenant.fga([*governed, *kept])) == {}, "the re-issue left a grant on an object it removed"
     assert (tenant.bucket_exists(), seeding.read_warehouse(tenant.database.url, tenant.warehouse)) == (False, None), "the re-issue left the bucket or its row"
     assert seeding.read_policy(tenant.database.url, "namespace", raw) is None, "the re-issue left a record the catalog kept for a namespace it removed"
+
+
+def _lose_the_bucket(tenant: _Tenant) -> None:
+    """Delete the warehouse's bucket behind the catalog's back."""
+    for page in tenant.s3.get_paginator("list_objects_v2").paginate(Bucket=tenant.bucket):
+        for held in page.get("Contents", []):
+            tenant.s3.delete_object(Bucket=tenant.bucket, Key=held["Key"])
+    tenant.s3.delete_bucket(Bucket=tenant.bucket)
+
+
+class _NoAnswer:
+    """An S3 client of a store that answers no call."""
+
+    def __getattr__(self, name: str) -> Callable[..., object]:
+        def _call(**_kwargs: object) -> object:
+            raise answered(503, "ServiceUnavailable", operation=name)
+
+        return _call
+
+
+def _the_relay_settles_what_was_left(tenant: _Tenant) -> tuple[int, int]:
+    """Run the relay once, after the lease of every request that stopped: the filings it judged, and those it left."""
+    age_filings(tenant.database.url)
+    assert tenant.client.portal is not None
+    report = tenant.client.portal.call(events_relay.tick, Tick(app_of(tenant.client), get_settings()))
+    return report.judged, report.left
+
+
+@pytest.mark.parametrize(
+    "made_again",
+    [pytest.param(False, id="the-bucket-does-not-exist"), pytest.param(True, id="the-bucket-was-made-again-empty")],
+)
+def test_a_warehouse_whose_bucket_was_lost_is_deleted_from_the_catalogs_own_records(tenant: _Tenant, moto_url: str, *, made_again: bool) -> None:
+    """The bucket lists none of the tables any more, so they are found from the catalog's rows and the permission store.
+
+    Every refusal of an ordinary cascade still holds, and a store that does not answer deletes nothing. A delete that
+    stops half way is finished by sending it again, also once the lease of what it filed has passed.
+    """
+    source, _clone, key = _registered_clone(tenant, moto_url)
+    for table in ("acme-wh$raw$a", "acme-wh$raw$leaving", "acme-wh$raw$trashed", "acme-wh$raw$destroyed", "acme-wh$raw$renaming"):
+        tenant.create_table(table)
+    tenant.set_policy("acme-wh$raw$src")
+    tenant.create_namespace("acme-wh$raw$empty")
+    tenant.drop("table", "acme-wh$raw$trashed")
+    assert tenant.client.post("/v1/table/acme-wh$raw$destroyed/drop?purge=true", json={}).status_code == 200
+    renaming = tenant.objects["table:acme-wh$raw$renaming"].partition(":")[2]
+    seeding.owe_table_step(tenant.database.url, renaming, step="rename", by="a-request-that-stopped")
+    empty = tenant.objects["namespace:acme-wh$raw$empty"].partition(":")[2]
+    seeding.put_protection(tenant.database.url, empty, kind="namespace", armed_by="dex~alice")
+    other = {"id": "other-wh", "project": PROJECT, "bucket": f"{tenant.bucket}-other"}
+    assert tenant.client.post("/management/v1/warehouses", json=other).status_code == 200
+    tenant.create_namespace("other-wh$n")
+    for clone in ("clone", "copy"):
+        source.shallow_clone(f"s3://{other['bucket']}/{clone}", source.version, storage_options=key)
+        assert tenant.client.post(f"/v1/table/other-wh$n${clone}/register", json={"location": clone}).status_code == 200
+    # The table being renamed is the catalog's timer's to end, so the delete neither names nor ends it.
+    tables = ["acme-wh$raw$a", "acme-wh$raw$cleaned", "acme-wh$raw$src"]
+    governed = tenant.fga([name for name in tenant.objects if "acme-wh" in name])
+    _lose_the_bucket(tenant)
+    app = app_of(tenant.client)
+    tenant.monkeypatch.setattr(app.state, "bus", tenant.bus)
+    # A table whose deregister a request left owed would refuse the delete for as long as the timer cannot settle it.
+    leaving = tenant.objects["table:acme-wh$raw$leaving"].partition(":")[2]
+    seeding.owe_table_step(tenant.database.url, leaving, step="deregister", by="a-request-that-stopped")
+    _the_catalogs_timer_settles(tenant, leaving)
+    tenant.monkeypatch.setattr(app.state, "fga", tenant.store)
+    assert "acme-wh$raw$leaving" not in [row.name for row in seeding.tables(tenant.database.url)]
+    if made_again:
+        tenant.s3.create_bucket(Bucket=tenant.bucket)
+    tuples, rows = tenant.store.tuples, seeding.tables(tenant.database.url)
+
+    def _delete(**params: str) -> tuple[int, dict[str, Any]]:
+        answer = tenant.client.delete(f"/management/v1/warehouses/{tenant.warehouse}", params={**params, "purge_bucket": str(made_again).lower()})
+        return answer.status_code, answer.json()
+
+    def _left() -> list[str]:
+        return sorted(row.name for row in seeding.tables(tenant.database.url) if row.name.startswith("acme-wh$"))
+
+    with pytest.MonkeyPatch.context() as outage:
+        outage.setattr(warehouses, "object_client", lambda *_args, **_kwargs: _NoAnswer())
+        unanswered, _ = _delete(cascade="true", force="true")
+    plain, held = _delete()
+    protected, armed = _delete(cascade="true")
+
+    refused = (unanswered, plain, held.get("holds"), protected, armed["type"].rpartition("/")[2])
+    assert refused == (503, 409, tables, 409, "protectedcontainererror"), (held, armed)
+    warehouse = seeding.read_warehouse(tenant.database.url, tenant.warehouse)
+    assert (tenant.store.tuples, seeding.tables(tenant.database.url)) == (tuples, rows), "a refused delete changed something"
+    assert warehouse is not None and warehouse.deleting_by is None, "a refused delete left the warehouse marked"
+    tenant.bus.sent.clear()
+
+    with pytest.MonkeyPatch.context() as during:
+        during.setattr(clone_sources, "delete_tag", _a_store_that_will_not_delete_a_tag)
+        half, partial = _delete(cascade="true", force="true")
+    assert (half, partial.get("tables_removed"), _left()) == (503, tables[:1], ["acme-wh$raw$cleaned", "acme-wh$raw$renaming", "acme-wh$raw$src"]), partial
+    settled = _the_relay_settles_what_was_left(tenant)
+    assert (settled, tenant.announced_drops()) == ((1, 0), tables[:1]), "the relay told of a table that was not ended, or left the filing"
+
+    tenant.store.stop_after_one(tenant.objects["table:acme-wh$raw$src"])
+    stopped, partial = _delete(cascade="true", force="true")
+    tenant.store.down = None
+    age_filings(tenant.database.url)
+    finished, body = _delete(cascade="true", force="true")
+
+    assert (stopped, partial.get("tables_removed"), finished) == (503, tables[1:], 200), (partial, body)
+    assert (body["bucket_missing"], body["bucket_purged"], _left()) == (not made_again, made_again, ["acme-wh$raw$renaming"])
+    _the_catalogs_timer_settles(tenant, renaming)
+    assert tenant.store.naming(governed) == {}, "a grant outlived its object"
+    assert (_left(), tenant.has_policy("acme-wh$raw$src")) == ([], False), "a record outlived its table"
+    assert [row["dropped_as"] for row in seeding.trashed(tenant.database.url)] == []
+    assert sorted(tenant.announced_drops()) == tables
+    ended = [tenant.client.post(f"/v1/table/other-wh$n${door}", json={}).status_code for door in ("clone/deregister", "copy/drop?purge=true")]
+    assert (ended, seeding.clone_endings(tenant.database.url)) == ([200, 200], []), "a clone of a lost table could not be ended"
+    if not made_again:
+        answer = tenant.client.delete(f"/management/v1/warehouses/{tenant.warehouse}", params={"purge_bucket": "true"})
+        assert (answer.status_code, answer.json().get("objects_purged")) == (200, 0), answer.text
+    assert (seeding.read_warehouse(tenant.database.url, tenant.warehouse), tenant.bucket_exists()) == (None, False)
+
+
+def test_a_table_lost_after_the_delete_was_planned_keeps_the_warehouse_until_the_delete_sent_again(tenant: _Tenant, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Once the warehouse's row has ended, nothing would find the table's row and grants."""
+    tenant.create_namespace("acme-wh$raw")
+    tenant.create_table("acme-wh$raw$t")
+    _lose_the_bucket(tenant)
+    tenant.s3.create_bucket(Bucket=tenant.bucket)
+
+    async def _none_yet(*_args: object, **_kwargs: object) -> list[object]:
+        return []
+
+    def _delete() -> httpx2.Response:
+        return tenant.client.delete(f"/management/v1/warehouses/{tenant.warehouse}", params={"cascade": "true"})
+
+    with monkeypatch.context() as during:
+        during.setattr(warehouse_removal, "lost_tables", _none_yet)
+        refused = _delete()
+    kept = [row.name for row in seeding.tables(tenant.database.url)]
+    finished = _delete()
+
+    assert (refused.status_code, refused.json().get("code"), kept) == (503, 17, ["acme-wh$raw$t"]), refused.text
+    assert (finished.status_code, finished.json()["tables_removed"], seeding.tables(tenant.database.url)) == (200, ["acme-wh$raw$t"], []), finished.text
+    assert (tenant.store.naming(tenant.fga(["namespace:acme-wh$raw", "table:acme-wh$raw$t"])), tenant.bucket_exists()) == ({}, True)
 
 
 def _a_rename_that_stops_at(tenant: _Tenant, module: ModuleType, function: str, *, into: str = "raw") -> str:

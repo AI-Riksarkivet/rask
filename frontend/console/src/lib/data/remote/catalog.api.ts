@@ -214,7 +214,7 @@ export const fetchVersionProvenance = query(
 );
 
 /** Recovers a dropped table from the trash. After the recovery window the catalog answers 409, and once the table has left
- * the trash 403, or 404 where another table has the name. */
+ * the trash 404, or 403 where the caller sees nothing above it. */
 export const undropTable = command(
 	({ table }) => `Undrop table ${table}`,
 	// Give the `uuid` where several dropped tables held the name: without it the catalog answers 409.

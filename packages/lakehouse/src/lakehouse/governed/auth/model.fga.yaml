@@ -2293,6 +2293,10 @@ tests:
       - { user: user:nsmona, relation: modifier, object: namespace:crt_ns }
       - { user: user:tmona, relation: modifier, object: table:crt_sibling }
       - { user: user:whowen, relation: owner, object: warehouse:crt_wh }
+      - { user: user:whreg, relation: registrar, object: warehouse:crt_wh }
+      - { user: user:whreg, relation: pass_grants, object: warehouse:crt_wh }
+      - { user: user:whmona, relation: modifier, object: warehouse:crt_wh }
+      - { user: user:whwade, relation: writer, object: warehouse:crt_wh }
       - { user: user:cpasser, relation: creator, object: namespace:crt_ns }
       - { user: user:cpasser, relation: pass_grants, object: namespace:crt_ns }
       - { user: user:crt_admin, relation: admin, object: estate:crt }
@@ -2331,7 +2335,33 @@ tests:
       - user: user:whcora
         object: table:crt_sibling
         assertions: { can_get_metadata: false, can_read_data: false }
-      # Registering existing storage asks a modifier, where creating asks a creator.
+      # Registering existing storage asks a modifier of the namespace, where creating asks a creator, and a registrar of the
+      # warehouse beside it. A warehouse's modifier holds both.
+      - user: user:whreg
+        object: warehouse:crt_wh
+        assertions:
+          registrar: true
+          can_register_table: true
+          can_get_metadata: false
+          can_create_table: false
+          can_create_namespace: false
+          can_grant_registrar: true
+          can_grant_creator: false
+      - user: user:whreg
+        object: namespace:crt_ns
+        assertions: { can_register_table: false, can_get_metadata: false }
+      - user: user:nsmona
+        object: warehouse:crt_wh
+        assertions: { can_get_metadata: true, can_register_table: false, can_grant_registrar: false }
+      - user: user:whmona
+        object: warehouse:crt_wh
+        assertions: { registrar: false, can_register_table: true, can_grant_registrar: false }
+      - user: user:whmona
+        object: namespace:crt_ns
+        assertions: { can_register_table: true }
+      - user: user:whwade
+        object: warehouse:crt_wh
+        assertions: { can_create_table: true, can_register_table: false }
       - user: user:nswade
         object: namespace:crt_ns
         assertions: { writer: true, creator_effective: true, can_create_table: true, can_register_table: false }

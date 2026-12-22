@@ -28,7 +28,7 @@ from catalog.core.config import Settings, shared_lance_session
 from catalog.core.lineage_emit import EmitFields, LineageEmitter, UnsignedMarkerError
 from catalog.core.version_retention import recorded_branch
 from catalog.schemas import RoleRecord
-from catalog.services import announcement_intents, events_owed, principals, projects, request_lease, roles, subject_tuples
+from catalog.services import announcement_intents, events_owed, principals, projects, request_lease, roles, subject_tuples, warehouses
 from catalog.services.announcement_intents import (
     Announcement,
     ControlMessage,
@@ -52,6 +52,7 @@ from catalog.services.announcement_intents import (
 from catalog.services.events_owed import FiledEvent, FilingCursor, OwedEvent
 from catalog.services.owed_control import CatalogControl, ControlEventUnsignedError
 from catalog.services.owed_publisher import OwedPublisher, bounded
+from catalog.services.table_claims import ResolvedTable
 from catalog.services.tables import versions
 from lakehouse.database import Database
 from lakehouse.events.cloud_events import CloudEvent
@@ -64,6 +65,7 @@ from lakehouse.governed.signing_key import SigningKeyUnavailableError
 from lakehouse.lancekit.absence import reads_as_absent
 from lakehouse.lancekit.lance_session import open_dataset
 from lakehouse.records import table_rows, trash, warehouse_records
+from lakehouse.storage.options import StorageOptions
 
 
 log = logging.getLogger(__name__)
@@ -445,6 +447,13 @@ class Announcer:
         For a new namespace this also writes its missing `child` edge. `told` is the event filed with the evidence, which
         names the condition of a conditional grant.
 
+        Where the store says that the object's bucket does not exist, no name in it leads anywhere and no dataset is there.
+        What ended an object (a drop, a deregister, a deleted tag or branch) is then judged landed, unless a row says that
+        the table stands, and what made or changed one (a create, a register, a rename, an undrop, a tag set) not landed,
+        although it may have been. Its event would send a reader to an object that nobody can open, and waiting shows no
+        more: a filing that cannot be judged would hold the delete that ends the object, for good. An outage or a refusal
+        says nothing of the bucket and is raised.
+
         Raises:
             ServiceUnavailableError: The store, OpenFGA or the database did not answer.
             DropAtWorkError: It cannot be told yet, because a request is still changing the object.
@@ -464,7 +473,7 @@ class Announcer:
             case NamespaceResolves():
                 if evidence.held:
                     return await self._namespace_restored(evidence)
-                return await self._resolver.namespace_uuid(evidence.segments) != evidence.uuid
+                return await self._namespace_uuid(evidence.segments) != evidence.uuid
             case NamespaceCreated():
                 return await self._namespace_created(evidence)
             case RefAt():
@@ -496,7 +505,13 @@ class Announcer:
             record = await trash.get(session, evidence.uuid, kind="namespace")
         if record is not None and record.owed_step in _UNDONE_BY_THE_CATALOG:
             raise DropAtWorkError(f"a door owes the {record.owed_step} of namespace {evidence.uuid}")
-        return await self._resolver.namespace_uuid(evidence.segments) == evidence.uuid
+        return await self._namespace_uuid(evidence.segments) == evidence.uuid
+
+    async def _namespace_uuid(self, segments: list[str]) -> str | None:
+        return await self._resolver.unless_bucket_missing(segments, self._resolver.namespace_uuid(segments), absent=None)
+
+    async def _table(self, segments: list[str], read: Awaitable[ResolvedTable]) -> ResolvedTable:
+        return await self._resolver.unless_bucket_missing(segments, read, absent=ResolvedTable(segments=segments))
 
     async def _resolves(self, evidence: NameResolves) -> bool:
         """Whether the name resolves to the table, and, for a create with rows, whether this create wrote it.
@@ -510,10 +525,10 @@ class Announcer:
         if row is not None and row.owed_step in _UNDONE_BY_THE_CATALOG:
             raise DropAtWorkError(f"a door owes the {row.owed_step} of table {evidence.uuid}")
         if not evidence.written:
-            resolved = await self._resolver.table(evidence.segments)
+            resolved = await self._table(evidence.segments, self._resolver.table(evidence.segments))
             return resolved.location is not None and resolved.uuid == evidence.uuid
         # Not from the request's cache, which may be older than the write being judged.
-        resolved = await self._resolver.table_now(evidence.segments)
+        resolved = await self._table(evidence.segments, self._resolver.table_now(evidence.segments))
         if resolved.location is None or resolved.uuid != evidence.uuid:
             return False
         return await run_in_threadpool(self._written_by, resolved.location, evidence.attempt)
@@ -528,11 +543,11 @@ class Announcer:
             LocationUnreadError: The store did not answer.
         """
         so = self._settings.storage_options(plane="data")
-        if not _read_or_absent(partial(table_objects.holds_a_version, location, so), absent=False, reading=location):
+        if not _read_or_absent(partial(table_objects.holds_a_version, location, so), absent=False, reading=location, so=so):
             return False
         if attempt is None:
             return True
-        return _read_or_absent(partial(table_objects.written_by_create, location, so, attempt), absent=None, reading=location) is not None
+        return _read_or_absent(partial(table_objects.written_by_create, location, so, attempt), absent=None, reading=location, so=so) is not None
 
     async def _namespace_created(self, evidence: NamespaceCreated) -> bool:
         """Whether the namespace exists under its name and parent. If so, its missing `child` edge is written first.
@@ -540,7 +555,8 @@ class Announcer:
         Raises:
             ServiceUnavailableError: The store or OpenFGA did not answer.
         """
-        if await self._resolver.namespace_uuid_now(evidence.segments) != evidence.uuid:
+        now = self._resolver.namespace_uuid_now(evidence.segments)
+        if await self._resolver.unless_bucket_missing(evidence.segments, now, absent=None) != evidence.uuid:
             return False
         if await objects.parent_now(self._resolver, self._settings, evidence.segments) != evidence.parent:
             return False
@@ -562,12 +578,13 @@ class Announcer:
         Raises:
             ServiceUnavailableError: The store did not answer.
         """
+        so = self._settings.storage_options(plane="data")
 
         def refs() -> Mapping[str, Mapping[str, object]] | None:
-            dataset = open_dataset(evidence.location, storage_options=self._settings.storage_options(plane="data").in_clear(), session=shared_lance_session())
+            dataset = open_dataset(evidence.location, storage_options=so.in_clear(), session=shared_lance_session())
             return dataset.tags.list() if evidence.ref == "tag" else dataset.branches.list()
 
-        listed = _read_or_absent(refs, absent=None, reading=evidence.location)
+        listed = _read_or_absent(refs, absent=None, reading=evidence.location, so=so)
         if listed is None:
             return evidence.gone
         entry = listed.get(evidence.name)
@@ -583,9 +600,10 @@ class Announcer:
         return evidence.since is None or _updated_since(entry, evidence.since)
 
     async def _unregistered(self, evidence: Unregistered) -> bool:
-        """Whether the table was destroyed or deregistered: no name leads to it, and it is not recoverable from the trash.
+        """Whether the table was destroyed or deregistered: it has no row, or only one that waits for its bytes to be deleted.
 
-        The row is read before and after the names. A row that changed in between means a request is at work.
+        The row alone says so. A name leads to a uuid only through that uuid's row, and a table whose name went while its
+        row stands was lost by its bucket, not deregistered.
 
         Raises:
             DropAtWorkError: A request is changing the table, or its drop is unfinished.
@@ -593,22 +611,10 @@ class Announcer:
         """
         if evidence.uuid is None:
             return await self._unidentified_gone(evidence)
-        first = await self._row(evidence.uuid)
-        if first is not None and first.owed_step not in (None, "drop"):
-            raise DropAtWorkError(f"a door owes the {first.owed_step} of table {evidence.uuid}")
-        names = [evidence.segments]
-        if first is not None and not first.dropped and first.segments != evidence.segments:
-            names.append(first.segments)
-        for name in names:
-            resolved = await self._resolver.table_now(name)
-            if resolved.location is not None and resolved.uuid == evidence.uuid:
-                return False
-        second = await self._row(evidence.uuid)
-        if (first.revision if first else None) != (second.revision if second else None):
-            raise DropAtWorkError(f"a door is at work on table {evidence.uuid}")
-        if second is not None and second.owed_step == "drop":
-            raise DropAtWorkError(f"the drop of table {evidence.uuid} is still to be completed")
-        return second is None or not second.dropped or second.residue
+        row = await self._row(evidence.uuid)
+        if row is not None and row.owed_step is not None:
+            raise DropAtWorkError(f"the {row.owed_step} of table {evidence.uuid} is still to be completed")
+        return row is None or row.residue
 
     async def _unidentified_gone(self, evidence: Unregistered) -> bool:
         """Whether a table that had no row was deregistered: no row holds its location and its name does not lead there.
@@ -622,7 +628,7 @@ class Announcer:
             raise DropAtWorkError(f"a deregister of the table at {evidence.location} is still to be completed")
         if held is not None:
             return False
-        return (await self._resolver.table_now(evidence.segments)).location != evidence.location
+        return (await self._table(evidence.segments, self._resolver.table_now(evidence.segments))).location != evidence.location
 
     async def _row(self, uuid: str) -> table_rows.TableRow | None:
         async with self._database.reading() as session:
@@ -989,8 +995,8 @@ async def get_announcer(
 AnnouncerDep = Annotated[Announcer, Depends(get_announcer)]
 
 
-def _read_or_absent[T](read: Callable[[], T], *, absent: T, reading: str) -> T:
-    """The answer of `read`, or `absent` when the store says that nothing is there.
+def _read_or_absent[T](read: Callable[[], T], *, absent: T, reading: str, so: StorageOptions) -> T:
+    """The answer of `read`, or `absent` when the store says that nothing is at `reading`, or that its bucket does not exist.
 
     Raises:
         LocationUnreadError: The store did not answer.
@@ -998,7 +1004,7 @@ def _read_or_absent[T](read: Callable[[], T], *, absent: T, reading: str) -> T:
     try:
         return read()
     except (OSError, ValueError) as exc:
-        if reads_as_absent(exc):
+        if reads_as_absent(exc) or warehouses.is_in_a_missing_bucket(reading, so):
             return absent
         raise LocationUnreadError(f"the store did not answer reading {reading}; it is judged again") from exc
 

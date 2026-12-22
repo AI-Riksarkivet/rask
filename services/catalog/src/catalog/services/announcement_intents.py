@@ -70,11 +70,11 @@ class NameResolves(_Evidence):
 
 
 class Unregistered(_Evidence):
-    """A destroying drop or a deregister landed: the table `uuid` has no name any more and is not in the trash.
+    """A destroying drop or a deregister landed: the table `uuid` has no row any more, or one that waits for its bytes to go.
 
-    Both `segments` and the name the row of `location` holds now are looked up, since a rename since the filing moves the
-    name and leaves the table registered. If the door died and somebody else then removed the table, the evidence holds
-    too, and this door's event is sent beside theirs: a `table_deregistered` for a table that was in fact dropped.
+    The row is what is asked, not `segments`: a rename since the filing moves the name and leaves the table registered. If
+    the door died and somebody else then removed the table, the evidence holds too, and this door's event is sent beside
+    theirs: a `table_deregistered` for a table that was in fact dropped.
     """
 
     kind: Literal["unregistered"] = "unregistered"

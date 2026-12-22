@@ -1,6 +1,6 @@
 # Comparison with Lakekeeper
 
-**Have we missed something? Yes: 107 things. 83 are fixed and 24 are open.** None of the 24 loses committed data or
+**Have we missed something? Yes: 109 things. 85 are fixed and 24 are open.** None of the 24 loses committed data or
 gives a caller data they were not granted. The one that matters most: every credential handed to a client costs a call
 to the store's token service.
 
@@ -148,7 +148,7 @@ The Iceberg REST catalog. rask's counterpart is the Lance Namespace doors.
 | Skip the recovery window with a right of its own | `server/mod.rs:123` | `can_skip_recovery_window` in `L/governed/auth/model.fga` | Same | Both take it from the warehouse, so the right to drop a table is not enough |
 | Refuse to drop a namespace that holds only dropped tables | `lakekeeper-storage-postgres/src/namespace.rs:1291` | `C/api/v1/endpoints/namespaces.py` | Was missing, fixed | The drop succeeded and ended their recovery |
 | Tables: create, register, load, list, drop, exists | `server/tables.rs:220,322,644,810` | `C/api/v1/endpoints/tables.py` | Same | |
-| Take in files that already lie in the bucket | `server/tabular.rs:38` | `can_register_table` in `L/governed/auth/model.fga` | Different on purpose | Lakekeeper asks for a right on the warehouse as well as on the namespace. rask asks for the modifier's right on the namespace (ADR 0227), so a modifier of one namespace can take in any files of the warehouse's bucket that no table holds and the catalog did not lay out |
+| Take in files that already lie in the bucket | `server/tabular.rs:38` | `can_register_table` in `L/governed/auth/model.fga` | Was missing, fixed | Both ask for a right on the warehouse as well as on the namespace. rask asked the namespace alone, so a modifier of one namespace could take in any files of the bucket that no table held. The warehouse's `registrar` or `modifier` holds the right now (ADR 0227) |
 | Say in a listing which tables are protected | `api/iceberg/v1/tables.rs:68` | `C/services/table_search.py` | Was missing, fixed | A field of the search door's answer. Whoever sees a table sees whether it is protected |
 | Undo a failed create without touching what another request wrote | `server/tables/create_table.rs:93` | `C/api/v1/endpoints/tables.py`, `C/services/tables/creation.py` | Was missing, fixed | A failed declare could drop a table another caller had filled meanwhile, and a failed create into a declared table could leave one that nobody could drop |
 | Finish what a stopped request left behind | `server/io.rs:41`, best effort | `C/api/{owed_steps,name_steps}.py` | Different on purpose | rask writes what a request still owes as a row, and a timer finishes it (ADR 0230) |
@@ -196,7 +196,7 @@ Files `service/authz/*`, `requested_objects/*` and `identifier/*`.
 | What it does | Lakekeeper (file) | rask (file or door) | Verdict | Why, or what came of it |
 | --- | --- | --- | --- | --- |
 | Actions per level, batch checks, an outage that is never read as "no" | `service/authz/mod.rs:2739` and its siblings | `C/api/authz/{rungs,decisions,route_guard}.py`, `L/governed/fga_resilience.py` | Same | |
-| Hide what the caller may not see: 404 or 403 | `service/authz/hiding_rules.rs:24` | `C/api/authz/{decisions,door_gates}.py` | Same | |
+| Hide what the caller may not see: 404 or 403 | `service/authz/hiding_rules.rs:24` | `C/api/authz/{decisions,door_gates}.py` | Was missing, fixed | rask answered 404 on reads only, so a standard client's "drop if exists" failed on a missing table. Every door that names a table or a namespace now answers a missing and a hidden one alike: 404 where the caller sees something above it, else 403 |
 | A rename answers alike for a missing and a hidden target | `hidden_parent.rs:845` (test) | `C/api/v1/endpoints/tables.py` | Was missing, fixed | The two answers differed, so a rename told which names exist |
 | Load an object once and decide on what was loaded | `service/requested_objects/mod.rs` | `C/api/dependencies.py`, `C/api/authz/objects.py` | Same | Another shape for the same rule |
 | Instance administrators from configuration, who bypass the authorizer | `service/authz/instance_admin.rs:88` | the estate rung in `L/governed/auth/model.fga` | Different on purpose | An administrator is a grant like any other, so it can be listed, audited and revoked |

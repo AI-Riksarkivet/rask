@@ -40,8 +40,8 @@ def test_a_creator_makes_and_owns_its_tables_and_neither_sees_nor_reads_nor_writ
 
     assert (made.status_code, nested.status_code, container.status_code, own.text) == (200, 200, 200, "1"), (made.text, nested.text, container.text)
     refusals = [(answer.status_code, answer.json().get("code")) for answer in (seen, read, written, regrant)]
-    # A table's read doors answer a caller who may not see it as they answer an absent name.
-    assert refusals == [*[(404, TABLE_NOT_FOUND)] * 2, *[(403, PERMISSION_DENIED)] * 2], [answer.text for answer in (seen, read, written, regrant)]
+    # A table pat may not see is answered as an absent name is; the namespace, which pat sees, names what is missing.
+    assert refusals == [*[(404, TABLE_NOT_FOUND)] * 3, (403, PERMISSION_DENIED)], [answer.text for answer in (seen, read, written, regrant)]
     after = catalog.client.post("/v1/table/lance_catalog$db$t/count_rows", json={}, headers=alice)
     assert after.text == "1", "the refused insert must have written nothing"
 

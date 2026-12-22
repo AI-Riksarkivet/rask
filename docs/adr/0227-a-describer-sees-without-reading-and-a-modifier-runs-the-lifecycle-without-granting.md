@@ -19,8 +19,12 @@ The ladder is **owner > modifier > writer > reader > describer**. Each rung hold
 
 Beside it, a warehouse and a namespace have a **`creator`** rung, which every writer holds. A creator creates tables and namespaces
 there and beneath, and sees those containers. The rung alone reads, writes and shows no table. The catalog makes a person the owner
-of what they create; a machine owns nothing it creates, and the project's admins own it through the parent. Registering existing
-storage is not creating: `RegisterTable` asks `modifier` on the parent (`can_register_table`).
+of what they create; a machine owns nothing it creates, and the project's admins own it through the parent.
+
+Registering existing storage is not creating: the files may lie anywhere in the warehouse's bucket, so a right on one namespace does
+not cover them. `RegisterTable` asks `can_register_table` twice: on the parent, which its `modifier` holds, and on the warehouse,
+which a **`registrar`** of the warehouse or a `modifier` of it holds. `registrar` is stored on a warehouse only, shows nothing and
+does nothing by itself. A refusal on either never tells whether files lie at the location.
 
 1. **`describer` sees.** `can_get_metadata` reads it on a table, a namespace and a warehouse, and listings filter on it. A describer
    gets the describe answer everyone gets, the storage path included, and no credential. Reading a row, a blob or a change feed, and
@@ -45,8 +49,9 @@ storage is not creating: `RegisterTable` asks `modifier` on the parent (`can_reg
 
 ## Consequences
 
-- "Hands out nothing" is about grants, not bytes. A modifier of a table who is also a modifier of a namespace can deregister the
-  table and register the same location there as a table it owns. The new table has a new uuid and none of the old one's grants.
+- "Hands out nothing" is about grants, not bytes. A modifier of a table who is also a modifier of a namespace and a registrar of its
+  warehouse can deregister the table and register the same location there as a table it owns. The new table has a new uuid and none
+  of the old one's grants.
 - A new `can_*` that means "sees" reads `describer_effective`, one that means "lifecycle" reads `modifier_effective`, and none reads
   a bare rung.
 
