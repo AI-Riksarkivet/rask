@@ -7,13 +7,8 @@ import { catalogJSON, parsed } from '#lib/doors.ts';
 import { principalKey } from '#lib/access/principal.ts';
 import { principalWords } from './principal-names.svelte.ts';
 
-// A project's people as the catalog answers them: its members (`GET /management/v1/projects/{id}/members`)
-// and its roles (`GET /management/v1/projects/{id}/roles`, and one role with its assignees at
-// `/roles/{role_id}`). Each subject is the FGA user string the catalog stores (`user:<principal>`, or
-// `role:<id>#assignee` for a role), which the access doors take back verbatim. Beside them the writes
-// the Members and Roles pages make through the same doors (a rung granted and revoked, a role created,
-// filled, emptied and ended), and the principal directory a granter searches
-// (`principals/search`).
+// A project's members and roles, and the search for people. A member or assignee is a `user:<principal>` or, for a role,
+// `role:<id>#assignee`; the catalog takes both back as they are.
 
 type Wire = components['schemas'];
 
@@ -72,7 +67,6 @@ export type FoundPrincipal = v.InferOutput<typeof PrincipalPageSchema>['principa
 export type Rung = (typeof RUNGS)[number];
 export { RUNGS };
 
-/** The project's members, each with the tenancy rung it holds. */
 export const fetchProjectMembers = query(
 	v.string(),
 	async (project): Promise<ApiResult<ProjectMember[]>> => {
@@ -84,7 +78,7 @@ export const fetchProjectMembers = query(
 	},
 );
 
-/** The project's roles, without their assignees (a listing leaves them out). */
+/** The listing leaves out the assignees; `fetchProjectRole` answers them. */
 export const fetchProjectRoles = query(
 	v.string(),
 	async (project): Promise<ApiResult<ProjectRole[]>> => {
@@ -96,7 +90,7 @@ export const fetchProjectRoles = query(
 	},
 );
 
-/** One role with its direct assignees: the hop from a role to who holds it. */
+/** A role with its direct assignees. */
 export const fetchProjectRole = query(
 	v.object({ project: v.string(), role: v.string() }),
 	async ({ project, role }): Promise<ApiResult<ProjectRole>> =>
@@ -106,22 +100,19 @@ export const fetchProjectRole = query(
 		),
 );
 
-/** The FGA user string that names a role's assignees, which a check and a grant take. */
 export const roleSubject = (role: Pick<ProjectRole, 'id'>): string => `role:${role.id}#assignee`;
 
-/** The role id a `role:<id>#assignee` subject names, or `null` for any other subject. */
+/** `null` when the subject is no role. */
 export function roleIdOf(subject: string): string | null {
 	const m = /^role:([^#]+)#assignee$/.exec(subject);
 	return m?.[1] ?? null;
 }
 
-/** Whether git declares a member or a role: its doors refuse anyone but the declaring identity, so a
- *  page offers no write on it. */
+/** The catalog refuses every change that a person makes to what git declares. */
 export const managedByGit = (record: { managed_by?: string | undefined }): boolean =>
 	record.managed_by === 'git';
 
-/** The first page of principals the search text finds: a granter's directory (`can_administer_authz`,
- *  a project's `can_revoke_grant`, or `can_grant_describer` somewhere); anyone else is refused 403. */
+/** The first page of the people found. The catalog answers 403 to someone who may not grant anywhere. */
 export const searchPrincipals = query(
 	v.pipe(v.string(), v.minLength(1), v.maxLength(512)),
 	async (search): Promise<ApiResult<FoundPrincipal[]>> => {
@@ -142,10 +133,8 @@ const MemberChange = v.object({
 	relation: v.picklist(RUNGS),
 });
 
-/** A principal's name for the activity log, from the user string a door takes. */
 const who = (user: string): string => principalWords(principalKey(user));
 
-/** A members write: one rung granted or revoked, the listing re-read in the same flight. */
 async function changeMember(
 	method: 'PUT' | 'DELETE',
 	{ project, user, relation }: v.InferOutput<typeof MemberChange>,
@@ -161,7 +150,7 @@ async function changeMember(
 	return result.ok ? { ok: true, data: result.data.members } : result;
 }
 
-/** Grant a tenancy rung (`can_grant_<rung>`): a principal key, a stored `user:<id>`, or a role's userset. */
+/** Needs `can_grant_<relation>`. `user` may also be a bare principal key. */
 export const grantMember = command(
 	({ project, user, relation }: v.InferInput<typeof MemberChange>) => ({
 		text: `Make ${who(user)} ${relation} of project ${project}`,
@@ -171,7 +160,7 @@ export const grantMember = command(
 	(change) => changeMember('PUT', change),
 );
 
-/** Revoke a tenancy rung, gated as granting it; the catalog refuses the project's last admin. */
+/** Needs `can_grant_<relation>`. The catalog refuses to remove the project's last admin. */
 export const revokeMember = command(
 	({ project, user, relation }: v.InferInput<typeof MemberChange>) => ({
 		text: `Remove ${who(user)} as ${relation} of project ${project}`,
@@ -187,7 +176,7 @@ const RoleCreate = v.object({
 	description: v.optional(v.pipe(v.string(), v.maxLength(1024))),
 });
 
-/** Mint a role in the project (`can_create_role`); it starts with no assignee. */
+/** Needs `can_create_role` on the project. */
 export const createRole = command(
 	({ project, name }: v.InferInput<typeof RoleCreate>) =>
 		`Create role ${name} in project ${project}`,
@@ -207,7 +196,7 @@ export const createRole = command(
 
 const RoleTarget = v.object({ project: v.string(), role: v.string(), name: v.string() });
 
-/** End a role: every tuple on it and naming it, and its row (the project's security admin). */
+/** Also revokes every grant made to the role. */
 export const deleteRole = command(
 	({ project, name }: v.InferInput<typeof RoleTarget>) =>
 		`Delete role ${name} of project ${project}`,
@@ -226,7 +215,6 @@ export const deleteRole = command(
 
 const Assignee = v.object({ ...RoleTarget.entries, user: v.string() });
 
-/** One assignment written or removed, the role re-read in the same flight. */
 async function changeAssignee(
 	method: 'PUT' | 'DELETE',
 	{ project, role, user }: v.InferOutput<typeof Assignee>,
@@ -242,7 +230,7 @@ async function changeAssignee(
 	return result;
 }
 
-/** Assign a principal, or another role of the project, to the role (`can_manage_assignees`). */
+/** Needs `can_manage_assignees` on the role. `user` may be another role of the project. */
 export const assignRole = command(
 	({ name, user }: v.InferInput<typeof Assignee>) => ({
 		text: `Add ${who(user)} to role ${name}`,
@@ -252,7 +240,7 @@ export const assignRole = command(
 	(change) => changeAssignee('PUT', change),
 );
 
-/** Remove one assignee from the role, gated as an assignment is. */
+/** Needs `can_manage_assignees` on the role. */
 export const unassignRole = command(
 	({ name, user }: v.InferInput<typeof Assignee>) => ({
 		text: `Remove ${who(user)} from role ${name}`,

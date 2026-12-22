@@ -1,11 +1,6 @@
 <script lang="ts">
-	// The one query surface. Three shapes, not three tabs: the shape switches the FIELDS, never the
-	// view — the canvas underneath stays mounted and gets highlighted, which is the whole point of
-	// replacing the old tab strip.
-	//
-	// Every field is a datalist-backed input driven by the compiled model, so a relation that does not
-	// exist on the chosen type cannot be typed by accident. The old workbench took free text and
-	// learned about a phantom relation only from the catalog's 400, one round trip later.
+	// Asks one of the access view's three questions. Each field takes free text and suggests what the model and
+	// the graph hold.
 	import { Button } from '@ui-kit/core/button';
 	import * as Field from '@ui-kit/core/field';
 	import { Input } from '@ui-kit/core/input';
@@ -20,11 +15,13 @@
 		objectType: string;
 		depth: number;
 		busy: boolean;
-		/** Model-derived suggestions — types, and the relations defined on the type in play. */
+		/** These four are the fields' suggestions. */
 		types: readonly string[];
 		relations: readonly string[];
 		subjects: readonly string[];
 		objects: readonly string[];
+		/** What the object suggestions leave out. */
+		objectsNote: string | null;
 		onrun: (next: {
 			kind: QueryKind;
 			user: string;
@@ -47,6 +44,7 @@
 		relations,
 		subjects,
 		objects,
+		objectsNote,
 		onrun,
 	}: Props = $props();
 
@@ -86,7 +84,6 @@
 		<span class="text-muted-foreground ml-1 text-[0.8125rem]">{hint}</span>
 	</div>
 
-	<!-- Each field is labelled on screen; its placeholder is only an example value. -->
 	<div class="flex flex-wrap items-end gap-2">
 		{#if kind === 'what' || kind === 'why'}
 			<Field.Root label="Subject" class="w-56">
@@ -161,8 +158,10 @@
 		</Button>
 	</div>
 
-	<!-- Model-driven suggestions. Native datalist keeps the input free-text (a userset is not in any
-	     list) while still making the legal values one keystroke away. -->
+	{#if objectsNote !== null && kind !== 'what'}
+		<p class="text-muted-foreground text-[0.8125rem]">{objectsNote}</p>
+	{/if}
+
 	<datalist id="access-types">
 		{#each types as t (t)}<option value={t}></option>{/each}
 	</datalist>

@@ -5,37 +5,26 @@ import { auth, initAuth, login, sessionToUser } from '#lib/auth.svelte.ts';
 import { CATALOG_API } from '#lib/upstreams.ts';
 import type { LayoutLoad } from './$types';
 
-// A single-page app: every route renders in the browser, from the static `index.html` fallback.
 export const ssr = false;
 export const prerender = false;
 
-/**
- * The layout contract every page reads: the signed-in identity, whether this stack signs people in,
- * the active project, and the RESOLVED `/management/v1/me` — so the navbar renders its final entry set.
- *
- * SIGN-IN FIRST. On a stack that signs people in, a signed-out visit to any page goes to the issuer,
- * and comes back to the page it asked for. `/auth/login` and `/auth/callback` are the round trip itself;
- * any other address under `/auth/` is a page like every other, so it signs in before it says it is none.
- *
- * `me` is null for BOTH "signed out" and "signed in but /management/v1/me was unreachable / 401 /
- * drifted", and those are opposite situations to a user, so `hasSession` rides beside it. On a stack
- * that signs nobody in, the catalog is asked anyway, with no bearer: an auth-off catalog answers for
- * its anonymous caller, and the console renders what it says.
- *
- * Every request here goes through `load`'s own `fetch`, as SvelteKit asks of a load function: in this
- * browser-only app it is the browser's fetch, and it records `/config.json` and `/management/v1/me` as
- * this load's dependencies, so `invalidate()` on either re-runs it.
- */
-/** The two pages of the sign-in round trip, with or without a query. */
+/** The pages that a signed-out visitor may open. */
 const ROUND_TRIP = /^\/auth\/(login|callback)(\?|$)/;
 
+/**
+ * Sends a signed-out visitor to the issuer, which returns them to the page they asked for.
+ *
+ * `me` is `null` when nobody is signed in and also when the catalog did not answer; `hasSession` tells the two apart.
+ * Use `load`'s own `fetch` for every request, so that `invalidate()` on `/config.json` or `/management/v1/me` runs this
+ * again.
+ */
 export const load: LayoutLoad = async ({ fetch, url, untrack }) => {
 	await initAuth(fetch);
 	if (auth.configError) error(503, `Sign-in is not configured: ${auth.configError}`);
 	const path = untrack(() => url.pathname + url.search);
 	if (auth.enabled && !auth.session && !ROUND_TRIP.test(path)) {
 		await login(path);
-		// The browser is leaving for the issuer; render nothing meanwhile.
+		// Never resolves, so that no page shows while the browser leaves.
 		await new Promise<never>(() => {});
 	}
 	return {
@@ -52,7 +41,7 @@ export const load: LayoutLoad = async ({ fetch, url, untrack }) => {
 	};
 };
 
-/** `/management/v1/me` without a bearer, for a stack that signs nobody in; null on any failure. */
+/** With sign-in off the catalog answers for an anonymous caller. `null` on any failure. */
 async function anonymousMe(fetch: typeof globalThis.fetch): Promise<Me | null> {
 	const res = await upstreamJSON({
 		fetch,

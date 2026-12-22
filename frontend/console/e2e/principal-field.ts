@@ -1,7 +1,6 @@
 import { expect, type Locator, type Page } from '@playwright/test';
 
-/** Gives the console's person picker (`#lib/people/PrincipalField.svelte`, the design system's
- *  combobox) a pasted id: opens it, types the id, and takes the row that offers it as itself. */
+/** Types an id into the person picker (`#lib/people/PrincipalField.svelte`) and picks its "Use …" row. */
 export async function pasteSubject(
 	page: Page,
 	scope: Page | Locator,

@@ -1,6 +1,4 @@
-// The FGA access surface's e2e fixtures, shared by `access.spec.ts` and `../mock-catalog.ts`: they feed
-// the mock catalog behind `/api/catalog`, and the spec asserts what the surface sent through
-// `/__mock/access`.
+// The grants that `../mock-catalog.ts` answers and `access.spec.ts` expects.
 
 export type FixtureTuple = {
 	user: string;
@@ -10,8 +8,8 @@ export type FixtureTuple = {
 	name?: string | null;
 };
 
-// OpenFGA holds a table and a namespace by the uuid the catalog minted (`table:<uuid>`), and the catalog's
-// access doors resolve a name to it and answer each object's current name beside it, as the mock does here.
+// OpenFGA knows a table or a namespace by its uuid. The catalog takes a name as well, and answers the uuid with the
+// current name beside it.
 export const TABLE = 'table:6f0c2f3e-1b7a-4c41-9d3e-0a6f2b8c1d01';
 export const OTHER_TABLE = 'table:6f0c2f3e-1b7a-4c41-9d3e-0a6f2b8c1d02';
 const NAMESPACE = 'namespace:6f0c2f3e-1b7a-4c41-9d3e-0a6f2b8c1d03';
@@ -21,14 +19,14 @@ export const NAMES: Readonly<Record<string, string>> = {
 	[NAMESPACE]: 'db1',
 };
 
-/** The object a caller named, as the catalog holds it: `table:db1$t` is `TABLE`; anything else as written. */
+/** `TABLE` for `table:db1$t`. An object without a uuid here stays as it is written. */
 export const held = (obj: string): string => {
 	const type = obj.slice(0, obj.indexOf(':'));
 	const id = obj.slice(obj.indexOf(':') + 1);
 	return Object.keys(NAMES).find((o) => o.startsWith(`${type}:`) && NAMES[o] === id) ?? obj;
 };
 
-/** A tuple as the catalog answers it: its object held by uuid, with that object's name beside it. */
+/** The tuple as the catalog answers it, with the object's name added. */
 export const answered = (t: FixtureTuple): FixtureTuple => {
 	const object = held(t.object);
 	return { ...t, user: held(t.user), object, name: NAMES[object] ?? null };
@@ -38,8 +36,7 @@ export const TUPLES: FixtureTuple[] = [
 	{ user: 'user:alice', relation: 'owner', object: TABLE },
 	{ user: 'user:bob', relation: 'reader', object: TABLE },
 	{ user: NAMESPACE, relation: 'parent', object: TABLE },
-	// A TIME-BOXED grant. Present in the fixture so the canvas has a conditional edge to draw
-	// differently — a permanent-only fixture would let the dashed-edge assertion pass vacuously.
+	// A grant that expires, which the graph draws as a dashed line.
 	{
 		user: 'user:contractor',
 		relation: 'reader',
@@ -98,9 +95,8 @@ const node = (name: string, over: Record<string, unknown> = {}) => ({
 	...over,
 });
 
-// The shape `fga_reads.expand_tree` returns at depth>1: a `tuple_to_userset` leaf whose `expanded` child is
-// the PARENT object's own tree. This is the thing a single Expand cannot give and a tuple table can
-// never show — the spec exists to prove it reaches the screen.
+// The catalog's answer at a depth of 2 or more: the `expanded` child of a `tuple_to_userset` leaf is the tree of the parent
+// object.
 export const EXPAND_TREE = node(`${TABLE}#can_read_data`, {
 	union: [
 		node('from-parent', {

@@ -1,5 +1,4 @@
-/** Why a create form's submit is disabled: the required fields still empty, named, or `null` when
- *  every one is filled. A disabled button that does not say why reads as broken. */
+/** Why a form's submit is disabled: the required fields still empty, or `null` when all are filled. */
 export function missingFieldsHint(
 	action: string,
 	fields: readonly (readonly [label: string, value: string])[],

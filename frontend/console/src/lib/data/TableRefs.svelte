@@ -1,9 +1,6 @@
 <script lang="ts">
-	// A table's refs as Lance has them, under its commit log (#113): its branches and its tags, read first. Creating
-	// a branch or a tag, and moving a tag, are actions that open one dialog (`RefDialog`); deleting either asks for
-	// its name, typed. Under the branches it lists the deleted ones the catalog still keeps (ADR 0229), each with a
-	// restore. A landed write asks the page to read its aggregate again, which is where the tags and branches come
-	// from.
+	// A table's branches and tags, with the controls to create, move and delete them, and the deleted branches that can
+	// still be restored.
 	import * as Alert from '@ui-kit/core/alert';
 	import { Badge } from '@ui-kit/core/badge';
 	import { Button } from '@ui-kit/core/button';
@@ -30,8 +27,8 @@
 		table: string;
 		tags: [string, { version?: number; branch?: string | null }][];
 		branches: [string, { createAt?: number; manifestSize?: number | null }][];
-		/** The versions a branch may start from or a tag may name, as select options. */
 		versionOptions: { value: string; label: string }[];
+		/** After a write; the caller must read the table again, for its branches and tags. */
 		onchange: () => void;
 	} = $props();
 
@@ -43,7 +40,7 @@
 	let dialogOpen = $state(false);
 	let dialogMode = $state<RefDialogMode>({ kind: 'branch' });
 
-	// A read that fails shows no list: the branches above are the page's, and this one is extra.
+	// A read that fails shows no list and says nothing.
 	const deletedRead = $derived(fetchDeletedBranches(table));
 	const deleted = $derived(deletedRead.current?.ok ? deletedRead.current.data : []);
 
@@ -90,13 +87,13 @@
 		if (refBusy) return;
 		refBusy = true;
 		refError = null;
-		// The read of the table the write was for: the page may show another by the time it is answered.
+		// The page may show another table by the time this write is answered.
 		const kept = deletedRead;
 		try {
 			const res = await fn();
 			if (res.ok) onchange();
 			else refError = refusal(res.status, res.detail);
-			// A refused restore (already restored, or past its deadline) changes what is kept too.
+			// A restore refused with 404 or 409 means that the list shown is out of date.
 			if (res.ok || res.status === 404 || res.status === 409) void kept.refresh();
 		} finally {
 			refBusy = false;

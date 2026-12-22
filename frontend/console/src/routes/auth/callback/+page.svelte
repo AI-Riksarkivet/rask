@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { match, resolve } from '$app/paths';
-	// `/auth/callback` — where the issuer sends the browser back with a code. The code is exchanged
-	// here, with the PKCE verifier this browser kept, and the person lands on the page they asked for.
+	// The issuer sends the browser back here. The page completes the sign-in and opens the page first asked for.
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import * as Alert from '@ui-kit/core/alert';
@@ -12,9 +11,8 @@
 
 	onMount(async () => {
 		try {
-			// The return path rode the OIDC state from `/auth/login?redirect=`; `completeLogin` keeps it
-			// only when it is a same-origin path. `goto` rejects a URL that names no route, so a return
-			// path that names none lands on the estate home rather than failing a completed sign-in.
+			// `completeLogin` returns only a path on this origin. `goto` rejects one that no route matches, which would
+			// make a completed sign-in look failed.
 			const returnTo = await completeLogin();
 			const known = (await match(new URL(returnTo, location.origin))) !== null;
 			// eslint-disable-next-line svelte/no-navigation-without-resolve -- a return path read from the OIDC state, already a resolved pathname

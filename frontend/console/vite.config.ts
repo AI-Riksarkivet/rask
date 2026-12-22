@@ -9,10 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { defineConfig, type Connect, type Plugin, type ProxyOptions } from 'vite';
 import { APPEARANCE } from './src/lib/appearance-options.ts';
 
-// The dev server's runtime config: `CONSOLE_CONFIG_FILE` when set, else the committed `dev/config.json`,
-// which names the k3s estate's Dex at :8080 and the console's own public client. The preview server
-// serves the built app as the image does, so it reads `CONSOLE_CONFIG_FILE` alone. Either way a config
-// the console cannot use fails closed; sign-in is off only where the file says `{"signIn": false}`.
+// The dev server's `/config.json` when `CONSOLE_CONFIG_FILE` is unset. The preview server reads
+// `CONSOLE_CONFIG_FILE` alone, as the image does.
 const DEV_CONFIG = fileURLToPath(new URL('./dev/config.json', import.meta.url));
 
 /** The issuer's origin, when the config names an absolute issuer. */
@@ -25,7 +23,7 @@ function issuerOrigin(file: string): string | null {
 	}
 }
 
-/** `connect-src` widened by exactly one origin, every other directive as SvelteKit wrote it. */
+/** `policy` with `origin` added to its `connect-src`. */
 function allowConnect(policy: string, origin: string): string {
 	return policy
 		.split(';')
@@ -44,10 +42,8 @@ function consoleConfig(): Plugin {
 			res.setHeader('cache-control', 'no-store');
 			res.end(readFileSync(file));
 		};
-	// Under `vite dev` SvelteKit sends the plugin's `csp` as a response HEADER (measured on kit 3.1.1: the page
-	// answers `connect-src 'self'`), which would block the browser's discovery and token requests to
-	// a cross-origin issuer. The page's policy gains that issuer's origin in `connect-src`, as `serve.ts`
-	// does for the image; the built app's own policy is untouched.
+	// Under `vite dev` SvelteKit (3.1.1) sends `csp` as a response header, whose `connect-src 'self'`
+	// would block the discovery and token requests to a cross-origin issuer.
 	const allowIssuer =
 		(file: string): Connect.NextHandleFunction =>
 		(_req, res, next) => {
@@ -75,29 +71,24 @@ function consoleConfig(): Plugin {
 	};
 }
 
-// Every `/api/*` call is same-origin. The dev server forwards them to the Gateway at `RASK_EDGE_URL`
-// (`make dev-k3s` port-forwards k3s Traefik to :8080, which also serves the dev issuer at `/dex`) —
-// the same routes a deployed console takes. (The Playwright suite runs the built app behind
-// `e2e/edge.ts` instead.)
+// The Gateway that `/api/*` is forwarded to. `make dev-k3s` port-forwards the cluster's to :8080, where it
+// also serves the dev issuer at `/dex`.
 const EDGE = process.env.RASK_EDGE_URL ?? 'http://localhost:8080';
 const proxy: Record<string, ProxyOptions> = { '/api': { target: EDGE, changeOrigin: true } };
 
 export default defineConfig({
 	plugins: [
 		consoleConfig(),
-		// The appearance boot script (`/appearance-boot.js`, which `app.html` loads before the app) with
-		// the console's options baked in, so a first visit paints in the default theme and mode.
+		// Emits `/appearance-boot.js`, which `app.html` loads before the app.
 		uiKit(APPEARANCE),
 		tailwindcss(),
 		sveltekit({
 			preprocess: vitePreprocess(),
 			compilerOptions: { experimental: { async: true } },
-			// A single-page app with no backend of its own: every route renders in the browser from
-			// `index.html`, which `serve.ts` (and any static server) answers for an unknown path.
+			// `serve.ts` answers `index.html` for an unknown path, and the browser routes it.
 			adapter: adapter({ fallback: 'index.html' }),
-			// The content security policy travels with the app. `hash` puts the SHA-256 of SvelteKit's
-			// inline bootstrap script into the page's own CSP meta tag; `serve.ts` sends the same policy as
-			// a header, adding the issuer's origin to `connect-src` when Dex is served from another origin.
+			// `hash` admits SvelteKit's inline bootstrap script by its SHA-256. The build writes the policy
+			// into a meta tag, and `serve.ts` sends it as a header.
 			csp: {
 				mode: 'hash',
 				directives: {

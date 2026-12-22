@@ -1,8 +1,5 @@
 <script lang="ts">
-	// Who is in one role (`GET /management/v1/projects/{id}/roles/{role_id}`), each by name with its key
-	// to copy, a nested role by its name; and, for a reader who may manage the role's assignees and on a
-	// role git does not declare, a remove per assignee and an add of a principal or another role of the
-	// project. Read when it is shown, one role at a time.
+	// Who is in a role, with controls to add and remove a principal or another role of the project.
 	import { Trash2 } from '@lucide/svelte';
 	import { Button } from '@ui-kit/core/button';
 	import { Select } from '@ui-kit/core/select';
@@ -30,9 +27,9 @@
 	}: {
 		project: string;
 		role: ProjectRole;
-		/** The project's roles, to name a nested one and to offer as an assignee. */
+		/** Every role of the project. */
 		roles: readonly ProjectRole[];
-		/** Whether this reader may change who is in the role, and git does not declare it. */
+		/** Whether to show the controls. */
 		writable: boolean;
 	} = $props();
 
@@ -46,7 +43,6 @@
 	let typed = $state('');
 	let busy = $state(false);
 	let message = $state<{ ok: boolean; text: string } | null>(null);
-	// Another role of the project may be nested in this one; the role itself may not.
 	const roleOptions = $derived([
 		{ value: OTHER, label: 'a principal…' },
 		...roles

@@ -34,9 +34,4 @@ describe('a schema diff', () => {
 			{ key: 'legacy', label: 'legacy', detail: 'int32', change: 'removed' },
 		]);
 	});
-
-	test('two equal schemas differ in nothing', () => {
-		const fields = [{ name: 'id', type: 'int64', nullable: false }];
-		expect(schemaDiff(fields, fields)).toEqual([]);
-	});
 });

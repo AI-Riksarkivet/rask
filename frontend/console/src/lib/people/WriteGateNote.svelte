@@ -1,7 +1,5 @@
 <script lang="ts">
-	// The one line a page prints where its write controls would be when the catalog did not answer what
-	// the reader may do there: no control is offered on a verdict nobody read, and the reader is told
-	// why, rather than shown a page that looks read-only by design.
+	// Says why a page's write controls are missing when the catalog did not answer what the reader may do.
 	import * as Alert from '@ui-kit/core/alert';
 	import type { Gate } from '#lib/remote/my-permissions.svelte.ts';
 

@@ -1,12 +1,8 @@
 <script lang="ts">
 	/**
-	 * The Labels section of a project's page (ADR 0211): every label the project defines (its kind,
-	 * the kinds of object it applies to, its allowed values and description), a form that defines one
-	 * or evolves the definition its name holds, and a delete per definition. Defining and deleting are
-	 * the project admin's: like the page's other admin actions, the controls are offered to whoever
-	 * reads the project and the catalog's refusal is said in plain words. An evolution may only grow a
-	 * label's scope and allowed values and never change its kind, so every label already attached stays
-	 * valid; the catalog refuses anything else (400) and a delete while any object carries it (409).
+	 * The labels a project defines, with the controls to define, change and delete one, which only its admin may use.
+	 * A change can only add to a label's scope and allowed values (400 otherwise), and a label that an object carries
+	 * cannot be deleted (409).
 	 */
 	import { Trash2 } from '@lucide/svelte';
 	import { Button } from '@ui-kit/core/button';
@@ -40,7 +36,7 @@
 	let onNamespaces = $state(false);
 	let onTables = $state(true);
 	let allowed = $state('');
-	/** The definition the form evolves, when it was opened from one: its kind is fixed. */
+	/** The definition the form was opened from; `null` for a new label. */
 	let evolving = $state<LabelDefinition | null>(null);
 	let busy = $state(false);
 	let message = $state<{ ok: boolean; text: string } | null>(null);
@@ -150,8 +146,8 @@
 <section class="mb-6" aria-labelledby="project-labels-heading" data-testid="project-labels">
 	<h2 id="project-labels-heading" class="mb-2 text-sm">Labels</h2>
 	<p class="text-muted-foreground mb-2 max-w-[78ch] text-[0.8125rem]">
-		Labels this project defines, which an owner attaches to a table or a namespace in it to describe
-		it and find it by. A label grants and refuses nothing.
+		Labels this project defines. Anyone with modifier access to a table or a namespace in it can
+		attach them, to describe it and to find it by. A label grants and refuses nothing.
 	</p>
 
 	{#if definitions === undefined}

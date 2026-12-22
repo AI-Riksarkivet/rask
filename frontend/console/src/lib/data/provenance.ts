@@ -1,9 +1,3 @@
-/**
- * A VERSION'S RUN (ADR 0231): the commit the catalog recorded behind one version of a table, as its
- * `provenance` door answers the reader: who made it, under which job and run, when, and the tables it
- * declared it read, each at the version and on the branch it read. An input the reader may not see is
- * left out by the catalog, which then answers `complete: false`.
- */
 import * as v from 'valibot';
 import type { components } from '#lib/api/generated/catalog.ts';
 import { mirrors } from '#lib/api/mirrors.ts';
@@ -18,6 +12,8 @@ const ProvenanceInputSchema = mirrors<components['schemas']['ProvenanceInput']>(
 	}),
 );
 
+/** The commit behind one version of a table, and the tables it says it read. An input the reader may not see is
+ *  left out, and `complete` is then false. */
 export const VersionProvenanceSchema = mirrors<components['schemas']['VersionProvenance']>()(
 	v.object({
 		table: v.string(),
@@ -35,17 +31,14 @@ export const VersionProvenanceSchema = mirrors<components['schemas']['VersionPro
 );
 export type VersionProvenance = v.InferOutput<typeof VersionProvenanceSchema>;
 
-/** The problem the door answers for a version it recorded no commit of: one written before the catalog
- *  kept provenance, or through no door that records it. */
+/** The problem type of a version whose commit the catalog did not record. */
 const NO_RECORDED_COMMIT = 'https://lance.org/problems/tableversionnotfounderror';
 
-/** Whether a failed provenance read means the catalog recorded no commit of that version. */
 export function noRecordedCommit(failure: { status: number; type?: string }): boolean {
 	return failure.status === 404 && failure.type === NO_RECORDED_COMMIT;
 }
 
-/** The search (after its `?`) that opens a table's page on its Versions tab with `version` (on
- *  `branch`, absent for main) selected: the commit log reads its selection from these parameters. */
+/** The query, without its `?`, that opens a table's page with `version` selected; leave `branch` out for main. */
 export function versionSearch(version: number, branch?: string | null): string {
 	const params = new URLSearchParams({ tab: 'versions', version: String(version) });
 	if (branch) params.set('branch', branch);

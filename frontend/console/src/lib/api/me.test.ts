@@ -1,8 +1,3 @@
-/**
- * Unit tests for `fetchMe` — the single fetch of the frozen `GET /management/v1/me` contract. The
- * navbar identity flows through this one helper, so its degrade-to-null posture (no token, 401,
- * outage, timeout, schema drift) is pinned here.
- */
 import { describe, expect, test } from 'vitest';
 import { fetchMe, type Me } from './me';
 

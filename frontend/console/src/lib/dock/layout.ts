@@ -1,11 +1,4 @@
-/**
- * The workbench's layout: which panels exist, the arrangement a first visit opens with, and the
- * edits the dock's own controls make to a `LayoutConfig` (close a panel, open one, read a stored one).
- *
- * Pure functions over plain objects, so the arrangement a person saves is the arrangement they get
- * back: `horizon-layout` takes the whole layout as ONE bindable value, and everything here returns a
- * new value rather than reaching into the library's state.
- */
+/** The workbench's panels and the changes its controls make to a layout. Each function returns a new layout. */
 import {
 	parseLayoutConfig,
 	validateConfig,
@@ -16,7 +9,7 @@ import {
 	type TabGroupConfig,
 } from 'horizon-layout';
 
-/** Every panel the workbench can show, in the order the panel picker lists them. */
+/** In the order the panel picker lists them. */
 export const PANELS = [
 	{ id: 'tables', title: 'Tables', keywords: ['tables', 'catalog', 'registry', 'namespace'] },
 	{ id: 'events', title: 'Events', keywords: ['events', 'feed', 'commits', 'log'] },
@@ -30,7 +23,6 @@ export function isPanelId(id: string): id is PanelId {
 	return PANEL_IDS.has(id);
 }
 
-/** The arrangement a first visit opens with: Tables beside Events, half and half. */
 export function defaultLayout(): LayoutConfig {
 	return {
 		root: {
@@ -51,19 +43,17 @@ function tabsOf(node: NodeConfig | undefined): Id[] {
 	return isSplit(node) ? node.views.flatMap((v) => tabsOf(v)) : [...node.tabs];
 }
 
-/** Every panel on screen: docked in a group, popped out, or maximized. */
+/** Every panel that is docked or in a window of its own. */
 export function openPanels(config: LayoutConfig): Set<Id> {
 	return new Set([...tabsOf(config.root), ...(config.popouts ?? [])]);
 }
 
-/** The panels the picker offers: every known panel not on screen. */
 export function closedPanels(config: LayoutConfig): PanelId[] {
 	const open = openPanels(config);
 	return PANELS.map((p) => p.id).filter((id) => !open.has(id));
 }
 
-/** `node` without `id`, or undefined when nothing is left of it; a split left with one child is
- *  replaced by that child, as the library does when a drag empties a group. */
+/** `node` without `id`, or undefined when nothing is left of it. A split left with one child becomes that child. */
 function withoutTab(node: NodeConfig, id: Id): NodeConfig | undefined {
 	if (!isSplit(node)) {
 		const index = node.tabs.indexOf(id);
@@ -84,8 +74,7 @@ function withoutTab(node: NodeConfig, id: Id): NodeConfig | undefined {
 	});
 	if (kept.length === 0) return undefined;
 	if (kept.length === 1) return kept[0]!.node;
-	// The removed pane's share is spread over the rest in proportion, so the survivors keep their
-	// relative sizes.
+	// The panes that are left keep their relative sizes.
 	const total = kept.reduce((sum, k) => sum + k.size, 0);
 	const points: number[] = [];
 	let edge = 0;
@@ -100,7 +89,6 @@ function withoutTab(node: NodeConfig, id: Id): NodeConfig | undefined {
 	};
 }
 
-/** Close a panel wherever it is: docked, popped out or maximized. */
 export function closePanel(config: LayoutConfig, id: Id): LayoutConfig {
 	const root = config.root === undefined ? undefined : withoutTab(config.root, id);
 	const popouts = (config.popouts ?? []).filter((p) => p !== id);
@@ -113,7 +101,7 @@ export function closePanel(config: LayoutConfig, id: Id): LayoutConfig {
 	};
 }
 
-/** The tab group holding `id`, or the first group when none does. */
+/** The tab group that holds `id`, or the first group when `id` is undefined. */
 function groupOf(node: NodeConfig, id: Id | undefined): TabGroupConfig | undefined {
 	if (!isSplit(node)) return id === undefined || node.tabs.includes(id) ? node : undefined;
 	for (const child of node.views) {
@@ -128,10 +116,7 @@ function mapGroups(node: NodeConfig, fn: (group: TabGroupConfig) => TabGroupConf
 	return { ...node, views: node.views.map((v) => mapGroups(v, fn)) as SplitConfig['views'] };
 }
 
-/**
- * Open a closed panel as the active tab of the group that holds `beside` (the group whose control
- * was used), or of the first group; an empty dock gets a group of its own.
- */
+/** Opens a closed panel as the active tab of the group that holds `beside`, or else of the first group. */
 export function openPanel(config: LayoutConfig, id: Id, beside?: Id): LayoutConfig {
 	if (openPanels(config).has(id)) return config;
 	const { root } = config;
@@ -147,14 +132,12 @@ export function openPanel(config: LayoutConfig, id: Id, beside?: Id): LayoutConf
 	};
 }
 
-/** Pop a docked panel out into a window of its own. */
 export function popOut(config: LayoutConfig, id: Id): LayoutConfig {
 	const docked = closePanel(config, id);
 	return { ...docked, popouts: [...(docked.popouts ?? []), id] };
 }
 
-/** The three outcomes of reading a stored layout. `unreadable` means one exists and could not be
- *  read: it is reported and never replaced by the default, so no save overwrites it. */
+/** `unreadable` means that one is stored but could not be read; it must not be overwritten. */
 export type LayoutRead =
 	| { readonly status: 'ok'; readonly layout: LayoutConfig }
 	| { readonly status: 'absent' }
@@ -162,13 +145,11 @@ export type LayoutRead =
 
 const KNOWN: ReadonlyMap<Id, true> = new Map(PANELS.map((p) => [p.id, true] as const));
 
-/** A stored value as a layout this workbench can show: parsed, then validated against its panels. */
 export function readStoredLayout(raw: unknown): LayoutRead {
 	try {
 		const layout = parseLayoutConfig(raw);
 		validateConfig(layout, KNOWN);
-		// A popout's window closes with the page that opened it, so a stored popout is docked again:
-		// left in `popouts`, it would count as open with no window to show it in.
+		// The windows closed with the page that opened them, so a panel stored as popped out is docked again.
 		let docked: LayoutConfig = { ...layout };
 		delete docked.popouts;
 		for (const id of layout.popouts ?? []) docked = openPanel(docked, id);

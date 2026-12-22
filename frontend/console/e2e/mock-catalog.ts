@@ -1,18 +1,12 @@
-// A tiny in-memory stand-in for the CATALOG the estate pages call (`/management/v1/me`, the project
-// registry and its warehouse writes, the `/management/v1/access` surface, the control-event feed and
-// the commit feed), served at `/api/catalog` behind the e2e edge (`edge.ts`).
+// The mock catalog of the tests in `projects`, `settings`, `activity` and `home`. A test sets answers with `/__mock/seed`
+// and reads the writes it made at `/__mock/calls`. The access pages have a small tuple store: `/__mock/access` returns the
+// requests received, and `/__mock/access/tuple` adds a tuple.
 //
-// The mechanism is GENERIC and per-BEARER: `__mock/seed` stores exact responses under "METHOD /path"
-// (with-query tried first, then without) and `__mock/calls` returns every mutating request that bearer
-// made, so a spec seeds precisely the JSON it wants and reads back the wire bodies. The settings suite
-// needs more than seeds: the FGA canvas reads a STORE it also writes to, so its assertions are about what
-// the surface RECEIVED (`__mock/access`) and about a tuple landing from elsewhere (`__mock/access/tuple`).
-//
-// EVERYTHING is keyed by the BEARER, never by shared server state: the suite is fullyParallel, and
-// session.ts signs each test in with its own token, so nothing is shared.
+// The tests run in parallel against this one server, so all state is kept per bearer.
 
 import { contractDoor } from './mock-contracts';
 import { labelDoor } from './mock-labels';
+import { TABLES_PATH, tablesDoor } from './mock-tables';
 import { MOCK_CATALOG_PORT } from './ports';
 import {
 	answered,
@@ -39,7 +33,7 @@ type ControlEvent = {
 	extra: Record<string, unknown>;
 };
 
-/** What one test's access surface did — request shapes recorded per bearer. */
+/** The access requests received. */
 type AccessState = {
 	extraTuples: FixtureTuple[];
 	written: Body[];
@@ -48,8 +42,7 @@ type AccessState = {
 	listUsersBodies: Body[];
 	listObjectsBody: Body | null;
 	simulateBodies: Body[];
-	/** Set via `__mock/access/config`: the next write 403s — the denied-form lever (a failed write must
-	 *  be NAMED, never rolled into a fake success). */
+	/** Set through `/__mock/access/config`: every write is then refused with 403. */
 	failWrites: boolean;
 };
 
@@ -75,8 +68,6 @@ const accessStateOf = (bearer: string): AccessState => {
 const sameTuple = (a: FixtureTuple, b: FixtureTuple): boolean =>
 	a.user === b.user && a.relation === b.relation && a.object === b.object;
 
-/** Control events, per bearer like everything mutable here — a spec that moves ITS cursor must never
- *  appear in a parallel spec's feed. */
 const eventsByBearer = new Map<string, ControlEvent[]>();
 const eventsOf = (bearer: string): ControlEvent[] => {
 	let list = eventsByBearer.get(bearer);
@@ -86,15 +77,13 @@ const eventsOf = (bearer: string): ControlEvent[] => {
 	}
 	return list;
 };
-/** How many times each bearer's server has polled `/management/v1/events`. The live-update spec waits for >=1
- *  before injecting its event: the control cursor SWALLOWS whatever its first successful probe sees
- *  (that read is the baseline, not a move — feeds.api.ts), so an event injected before the first
- *  probe lands would be absorbed and the spec would time out flakily instead of testing the tick. */
+/** How often each bearer has read the events. The page takes its first read as the starting point, so a test must wait for
+ *  it before it adds an event. */
 const probesByBearer = new Map<string, number>();
 
-/** Exact responses a spec seeded for ITS bearer, keyed "METHOD /path" (query included or not). */
+/** The answers set through `/__mock/seed`, by "METHOD /path". A key with the query wins over one without it. */
 const seededByBearer = new Map<string, Map<string, unknown>>();
-/** Every non-GET that bearer's app server made — the ledger a spec reads back to pin wire bodies. */
+/** Every request except GET, by bearer. */
 const callsByBearer = new Map<string, Body[]>();
 
 const seededOf = (bearer: string): Map<string, unknown> => {
@@ -118,7 +107,7 @@ const callsOf = (bearer: string): Body[] => {
 const json = (data: unknown, status = 200): Response =>
 	new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
 
-/** How many tuples the mock's tuples door answers at a time. */
+/** Small, so that a page which reads only the first part of a listing fails its test. */
 const TUPLES_PER_PAGE = 3;
 
 Bun.serve({
@@ -127,7 +116,6 @@ Bun.serve({
 		const url = new URL(req.url);
 		const bearer = (req.headers.get('authorization') ?? '').replace(/^Bearer /, '');
 
-		// ── test control plane ──
 		if (url.pathname === '/__mock/seed' && req.method === 'POST') {
 			const body = (await req.json()) as { bearer: string; routes: Record<string, unknown> };
 			const seeded = seededOf(body.bearer);
@@ -137,10 +125,6 @@ Bun.serve({
 		if (url.pathname === '/__mock/calls' && req.method === 'GET') {
 			return json({ calls: callsOf(bearer) });
 		}
-		// No `__mock/reset`: a bearer is minted per TEST, so
-		// every bucket here is already single-use and a reset would have no state to clear. An endpoint
-		// no spec drives is test infrastructure nothing verifies.
-
 		if (url.pathname === '/__mock/access' && req.method === 'GET') {
 			return json({ ...accessStateOf(bearer), eventProbes: probesByBearer.get(bearer) ?? 0 });
 		}
@@ -149,10 +133,8 @@ Bun.serve({
 			accessStateOf(body.bearer).failWrites = body.failWrites ?? false;
 			return json({ ok: true });
 		}
-		// A tuple landing from ELSEWHERE (another admin, the grant API, a bootstrap job): visible only to
-		// the given bearer's reads, so a parallel test's canvas cannot inherit it. Pair with `__mock/add`
-		// to move the control cursor — landing a grant AND announcing it is exactly what the real catalog
-		// does (access_admin emits `grant_added` on every raw-tuple write).
+		// Adds a tuple as if someone else had written it. The catalog also sends an event for such a write; add it with
+		// `/__mock/add`.
 		if (url.pathname === '/__mock/access/tuple' && req.method === 'POST') {
 			const body = (await req.json()) as { bearer: string; tuple: FixtureTuple };
 			accessStateOf(body.bearer).extraTuples.push(answered(body.tuple));
@@ -175,12 +157,7 @@ Bun.serve({
 			return json({ ok: true, cursor: list.length });
 		}
 
-		// ── the control-plane cursor + the audit gate probe ──
-		// `since=N` is a cursor == "events already seen"; hand back everything after it plus the new head
-		// (== count), as the catalog reads its control stream. `feeds.api.ts`'s generator polls with
-		// the signed-in session's bearer, which selects the bucket. The audit trail's estate-admin gate
-		// probes the SAME endpoint with a past-any-head cursor, so an unknown bearer must 403 here or the
-		// gate would default open.
+		// `since` counts the events already read, and so does the cursor in the answer.
 		if (url.pathname === '/management/v1/events') {
 			if (!bearer) return json({ detail: 'not authenticated' }, 401);
 			probesByBearer.set(bearer, (probesByBearer.get(bearer) ?? 0) + 1);
@@ -189,16 +166,12 @@ Bun.serve({
 			return json({ events: list.slice(since), cursor: list.length, reset: false });
 		}
 
-		// ── the /management/v1/access surface (the FGA workbench's data functions land here) ──
-		// A seed for the same path still wins — it is checked below, and a seeding spec owns its bearer's
-		// world — but these defaults are what let the workbench spec assert a WORKFLOW rather than
-		// re-state the catalog on every test.
+		// An answer that a test set wins over the defaults below.
 		const seededHere = seededOf(bearer);
 		const isSeeded =
 			seededHere.has(`${req.method} ${url.pathname}${url.search}`) ||
 			seededHere.has(`${req.method} ${url.pathname}`);
-		// The commit feed: a stream holding nothing, so the live commit cursor settles at its head and
-		// stays there; a seed for it wins.
+		// No commits.
 		if (!isSeeded && url.pathname === '/management/v1/commit-events' && req.method === 'GET') {
 			return json({ events: [], cursor: 0, reset: false });
 		}
@@ -214,14 +187,10 @@ Bun.serve({
 						.map(answered)
 						.filter((t) => !state.deleted.some((d) => sameTuple(d, t)));
 					if (object) tuples = tuples.filter((t) => t.object === held(object));
-					// The catalog's Read with a subject: `user` exactly, on objects of `object_type`.
 					const user = url.searchParams.get('user');
 					const objectType = url.searchParams.get('object_type');
 					if (user) tuples = tuples.filter((t) => t.user === user);
 					if (objectType) tuples = tuples.filter((t) => t.object.startsWith(`${objectType}:`));
-					// PAGED, as the catalog's door is (it answers at most `page_size` tuples and a continuation):
-					// three to a page here, so every read of more than three spans pages, and a reader that
-					// stopped at the first would show part of the store as all of it.
 					const from = Number(url.searchParams.get('continuation') ?? 0);
 					const to = from + TUPLES_PER_PAGE;
 					return json({
@@ -233,7 +202,7 @@ Bun.serve({
 				const body = (await req.json()) as FixtureTuple;
 				if (req.method === 'POST') state.written.push(body as unknown as Body);
 				if (req.method === 'DELETE') state.deleted.push(body);
-				// A write is stored on the uuid object a name resolves to; a delete names the stored tuple.
+				// The catalog stores a write that names a table on the table's uuid object. A delete names the stored tuple.
 				return json(req.method === 'POST' ? answered(body) : body);
 			}
 			if (url.pathname === '/management/v1/access/check' && req.method === 'POST') {
@@ -241,8 +210,7 @@ Bun.serve({
 				const user = String(body.user ?? '');
 				const object = held(String(body.object ?? ''));
 				const subject = user.includes(':') ? user : `user:${user}`;
-				// Answered from the store by the object the name resolved to, as the catalog's check is: a check naming
-				// a table by its name answers what the store holds on that table's uuid object.
+				// A check that names a table looks at the tuples on the table's uuid object.
 				const holds = [...TUPLES, ...state.extraTuples]
 					.map(answered)
 					.some((t) => t.object === object && t.user === subject);
@@ -269,7 +237,7 @@ Bun.serve({
 			if (url.pathname === '/management/v1/access/list-users' && req.method === 'POST') {
 				state.listUsersBodies.push((await req.json()) as Body);
 				return json({
-					users: ['user:alice', 'user:bob', 'role:validators#assignee'],
+					users: ['alice', 'bob'],
 					object: TABLE,
 					name: NAMES[TABLE],
 					relation: 'reader',
@@ -298,13 +266,11 @@ Bun.serve({
 				});
 			}
 		}
-		// The catalog registry the workbench offers as one-click graph seeds. A spec that cares seeds it;
-		// this keeps an unseeded read from rendering the honest-but-irrelevant "registry unavailable".
-		if (!isSeeded && url.pathname === '/v1/table' && req.method === 'GET') {
-			return json({ tables: ['db1$t'] });
+		if (url.pathname === TABLES_PATH && req.method === 'GET') {
+			const estate = seededOf(bearer).get(`GET ${TABLES_PATH}`) ?? { tables: ['db1$t'] };
+			return tablesDoor(url, estate, bearer);
 		}
 
-		// The label doors, in memory per bearer (`mock-labels.ts`); a seed for the same path wins.
 		if (!isSeeded) {
 			const labelled = await labelDoor(req, url, bearer);
 			if (labelled) return labelled;
@@ -312,9 +278,7 @@ Bun.serve({
 			if (contract) return contract;
 		}
 
-		// ── the seeded surface ──
-		// Recorded BEFORE the lookup, hit or miss: "no tuple was ever written" is only a real assertion
-		// if a write the spec never seeded would still show up in the ledger.
+		// Recorded even without a set answer, so that a test can check that a write was not made.
 		if (req.method !== 'GET') {
 			const body = (await req.json().catch(() => null)) as Body | null;
 			callsOf(bearer).push({ method: req.method, path: url.pathname + url.search, body });
@@ -324,16 +288,13 @@ Bun.serve({
 			seeded.get(`${req.method} ${url.pathname}${url.search}`) ??
 			seeded.get(`${req.method} ${url.pathname}`);
 		if (hit === undefined) {
-			// An unseeded identity is the catalog's own answer to an unknown bearer, and the app must
-			// degrade on it (navbar signed-out, gallery told nothing) rather than 500.
+			// The catalog's answer to a bearer it does not know.
 			return url.pathname === '/management/v1/me'
 				? json({ detail: 'not authenticated' }, 401)
 				: json({ detail: `unstubbed ${req.method} ${url.pathname}` }, 404);
 		}
 		const shaped = hit as { status?: unknown; body?: unknown };
-		// NUMERIC status only — an upstream payload carries its own `status` field (a warehouse record
-		// answers `status: "active"`, Prometheus answers `status: "success"`), and a STRING one must pass
-		// through as a plain body. Keying on the key's presence made `"active"` the HTTP status.
+		// Only a number is an HTTP status: a warehouse's body has `status: "active"` of its own.
 		return shaped && typeof shaped === 'object' && typeof shaped.status === 'number'
 			? json(shaped.body ?? {}, shaped.status)
 			: json(hit);

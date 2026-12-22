@@ -16,13 +16,8 @@
 	import { readReachable } from '#lib/projects.ts';
 	import { projectHref } from '#lib/scope.ts';
 
-	// Home (#901): the product's wordmark, what needs the reader's attention, and the tables they
-	// recently changed, with the projects they can reach to open. It opens no project by itself: which
-	// project is open is the URL alone (ADR 0236), and the reader picks one here, in the switcher or on
-	// the picker. The projects are named only once every listing they rely on answered: while they are
-	// out it says so, and a listing that failed is said with its reason and a retry, never read as "no
-	// project". Anyone the answered listings place in no project is told so, with the principal key to
-	// hand to whoever administers one.
+	// Home: what needs the reader's attention, the tables that changed last, and the projects they can open. A project
+	// list that failed or is still loading is shown as such and must not read as "no project".
 	const me = $derived(page.data.me ?? null);
 	const hasSession = $derived(page.data.hasSession ?? false);
 	const reach = $derived(me === null ? null : readReachable(me));
@@ -38,8 +33,7 @@
 
 <div class="flex w-full min-w-0 flex-col gap-6 px-6 py-6">
 	{#if !noProject}<h1 class="sr-only">Home</h1>{/if}
-	<!-- The wordmark alone. `isolate` gives the dot field a stacking context of its own, so the
-	     decoration cannot paint over anything outside this panel. -->
+	<!-- `isolate` keeps the dots from painting over anything outside the panel. -->
 	<section class="border-border bg-card relative isolate overflow-hidden rounded-xl border">
 		<DotPattern
 			glow
@@ -50,8 +44,7 @@
 		/>
 		<div class="relative flex flex-col items-center px-6 py-8 text-center">
 			<p class="text-5xl tracking-tight sm:text-6xl" data-slot="home-wordmark">
-				<!-- alt is EMPTY on purpose: the image is a flourish inside a wordmark, and any alt text
-				     would land in the middle of the wordmark's text. -->
+				<!-- The `alt` is empty because a screen reader would say it in the middle of the word. -->
 				<MediaBetweenText
 					firstText="LA"
 					secondText="GOM"

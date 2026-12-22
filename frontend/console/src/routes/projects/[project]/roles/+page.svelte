@@ -1,7 +1,5 @@
 <script lang="ts">
-	// A project's Roles: each role, what it is for and who is in it, and, for whoever the catalog lets
-	// do so, create a role, add and remove who is in it, and delete it, through the role doors. A role
-	// is granted like a person, on the project's Members and on any object's Access.
+	// The roles of a project and who is in them.
 	import { IdCard } from '@lucide/svelte';
 	import { page } from '$app/state';
 	import { PROJECT_PAGE_NAMES } from '#lib/catalog-trail.ts';

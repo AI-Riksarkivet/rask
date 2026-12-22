@@ -1,9 +1,7 @@
 <script lang="ts">
 	import Link from '#lib/Link.svelte';
-	// The top of the sidebar: which project is open, and the projects the reader can reach to switch to
-	// (`#lib/projects.ts`). Which project is open is the URL alone (ADR 0236): picking one navigates
-	// there, and nothing about the choice is kept in a cookie or storage, so a reload, a shared link and
-	// Back all agree with the address.
+	// Shows the open project and links to the others the reader can reach. Only the address says which project is open;
+	// do not store it anywhere else.
 	import { Check, ChevronsUpDown, FolderKanban } from '@lucide/svelte';
 	import * as DropdownMenu from '@ui-kit/core/dropdown-menu';
 	import * as Sidebar from '@ui-kit/core/sidebar';
@@ -14,8 +12,6 @@
 
 	let { me, project }: { me: Me | null; project: string | null } = $props();
 
-	// Read only for a resolved identity: an unresolved one is refused by both doors. The answer is the
-	// one `/` and the picker read, so the three never disagree.
 	const reach = $derived(me === null ? null : readReachable(me));
 	const state = $derived(reach?.state ?? null);
 	const projects = $derived(state?.kind === 'read' ? state.projects.map((p) => p.project) : []);

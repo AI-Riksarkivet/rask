@@ -1,11 +1,8 @@
 <script lang="ts">
 	import Link from '#lib/Link.svelte';
-	// A project's namespaces (the Namespaces tab of its Overview) on the design system's DataTable: one
-	// sortable/searchable row per namespace, from each warehouse's own listing (the spec's
-	// ListNamespaces on the warehouse's name) and from the table registry's ids, with the labels each
-	// namespace carries (ADR 0211) and a filter by one, the #85 drop action (AlertDialog confirm;
-	// Restrict by default, Cascade opt-in) and the create: the spec's CreateNamespace on
-	// `<warehouse>$<name>`.
+	// A project's namespaces, with the controls to create and drop one. The rows come from two reads: each warehouse's
+	// listing, which has the empty namespaces but only its first level, and its tables, which has the nested ones
+	// that hold a table.
 	import {
 		createSvelteTable,
 		DataTable,
@@ -28,10 +25,9 @@
 	import { fetchTables } from './remote/catalog.api';
 	import NamespaceCreateForm, { type Banner } from './NamespaceCreateForm.svelte';
 	import NamespaceDropDialog from './NamespaceDropDialog.svelte';
-	import { listEstateNamespaces, type EstateNamespaces } from './estate-namespaces.ts';
-	import { projectOf, readFailure } from './project-of.ts';
+	import { joinTables, listNamespaces, type WarehouseNamespaces } from './warehouse-lists.ts';
 	import { namespaceHref, warehouseHref } from '#lib/scope.ts';
-	import { ProjectIndexRead } from './project-index.svelte.ts';
+	import { VisibleProjects } from './project-index.svelte.ts';
 	import RowDrawer from './RowDrawer.svelte';
 	import { LabelIndexRead } from './label-index.svelte.ts';
 	import LabelChips from './LabelChips.svelte';
@@ -47,121 +43,91 @@
 	import WriteGateNote from '#lib/people/WriteGateNote.svelte';
 
 	let tables = $state<string[] | null>(null);
-	// Each warehouse's own listing — the same listing a warehouse delete reads for what it still holds.
-	// Without it this page would list only namespaces that already hold a table, so an EMPTY one would
-	// be invisible: exactly the object someone came here to find and drop (#66). A listing that failed
-	// is its own state, said in the banner below, never collapsed into "none".
-	let listing = $state.raw<EstateNamespaces | null>(null);
-	let listingFailure = $state<string | null>(null);
+	let listing = $state.raw<WarehouseNamespaces | null>(null);
 	let lastStatus = $state(0);
 	let settled = $state(false);
 	let busy = $state(false);
 	let banner = $state<Banner | null>(null);
 
-	/** The project whose namespaces are listed: a view over the rows the catalog answered within the
-	 *  reader's grants, never a boundary. */
 	let {
 		project,
+		warehouses,
 		label: labelFilter,
 		onlabelchange,
 	}: {
 		project: string;
-		/** The label the rows are filtered to (`''`: any label); the page keeps it in its URL. */
+		/** The project's warehouses, by id. */
+		warehouses: readonly string[];
+		/** The label the rows are filtered to; `''` for any. */
 		label: string;
 		onlabelchange: (label: string) => void;
 	} = $props();
 
-	// Each row's project, its warehouse's (the first segment of its id).
-	const projects = new ProjectIndexRead();
+	const visible = new VisibleProjects();
 
 	const unauthorized = $derived(tables === null && lastStatus === 401);
 	const offline = $derived(tables === null && settled && lastStatus !== 401);
 
 	async function load(): Promise<void> {
-		// Independent reads, so they go together: the table registry supplies COUNTS, the warehouses'
-		// listings supply what EXISTS.
-		const [res, listed] = await Promise.all([
-			fetchTables(),
-			listEstateNamespaces(),
-			projects.load(),
+		const asked = warehouses;
+		const [answers, listed] = await Promise.all([
+			Promise.all(asked.map((warehouse) => fetchTables({ warehouse }))),
+			listNamespaces(asked),
+			visible.load(),
 		]);
+		// The project got or lost a warehouse meanwhile, and another reading is under way.
+		if (asked.join() !== warehouses.join()) return;
+		const res = joinTables(answers);
+		if (res === undefined) return;
 		settled = true;
-		void labels.load(projects.visible.state);
+		void labels.load(visible.state);
 		if (res.ok) {
-			tables = [...res.data.tables].sort();
+			tables = res.data.tables.map((t) => t.name);
 			lastStatus = 200;
 		} else {
 			lastStatus = res.status;
 		}
-		listing = listed.ok ? listed.data : null;
-		listingFailure = listed.ok ? null : readFailure('warehouses', listed);
+		listing = listed;
 	}
 
-	/** The labels each namespace carries, read per project the caller can see (ADR 0211). */
 	const labels = new LabelIndexRead();
 
-	// The table registry it folds and the namespace listings advance on one shared cursor, so the two
-	// cannot disagree for longer than a tick about what exists.
-	liveRead(commitTick, () => load());
+	liveRead(
+		commitTick,
+		() => load(),
+		() => warehouses.join(),
+	);
 
-	// Group by the table's PARENT namespace — every segment but the LAST, via `parentNamespace`
-	// (`#lib/api/identifiers.ts`). A bare name with no delimiter is its own root, which is this view's
-	// rule and not the backend's: `parent_namespace_id` returns None there, so a root-level table
-	// gets a row here rather than vanishing. That divergence is safe because this answer is only a
-	// grouping key; anywhere it would become an FGA object id, `parentNamespaceOrNull` is the one to use.
-	//
-	// The split is at the LAST `$`, never the first: namespaces NEST, so `acme$bronze$pages` belongs to
-	// `acme$bronze`, and folding it under `acme` would file it beneath an object that is not its parent.
 	type Row = {
 		ns: string;
 		count: number;
 		labels: Labels;
 		warehouse: string;
-		project: string | null;
 	};
 
 	const allRows = $derived.by((): Row[] => {
 		const m = new Map<string, number>();
-		// Seed with every LISTED namespace at zero, so one holding no tables still gets a row. A listing
-		// that failed seeds nothing and the banner below says so — never silently "none".
+		// Listed namespaces go in first, so that an empty one has a row.
 		for (const ns of listing?.namespaces ?? []) m.set(ns, 0);
 		for (const t of tables ?? []) {
 			const ns = parentNamespace(t);
 			m.set(ns, (m.get(ns) ?? 0) + 1);
 		}
-		return (
-			[...m.entries()]
-				// The warehouse is the first segment of the id; one with no registry record (the estate's
-				// own) has no project, and shows a dash there.
-				.map(([ns, count]): Row => ({
-					ns,
-					count,
-					labels: labels.of('namespace', ns),
-					warehouse: warehouseOf(ns),
-					project: projects.index ? projectOf(projects.index, ns) : null,
-				}))
-				.sort((a, b) => a.ns.localeCompare(b.ns))
-		);
+		return [...m.entries()]
+			.map(([ns, count]): Row => ({
+				ns,
+				count,
+				labels: labels.of('namespace', ns),
+				warehouse: warehouseOf(ns),
+			}))
+			.sort((a, b) => a.ns.localeCompare(b.ns));
 	});
-	// The project's rows are known once each row's project is: while the index loads the list is
-	// loading, and when it failed the list says why.
-	const indexFailure = $derived(projects.state.kind === 'failed' ? projects.state.reason : null);
-	const rows = $derived(
-		allRows.filter((r) => (!labelFilter || labelFilter in r.labels) && r.project === project),
-	);
-	/** The project's warehouses among those listed, which a new namespace may be created in. */
-	const ownWarehouses = $derived.by(() => {
-		const index = projects.index;
-		if (index === null) return [];
-		return (listing?.warehouses ?? []).filter((w) => projectOf(index, w) === project);
-	});
+	const rows = $derived(allRows.filter((r) => !labelFilter || labelFilter in r.labels));
 
-	// The drop's confirm, mounted once per opening (`dropOpening` counts them), so its cascade choice
-	// and its recovery read belong to that opening alone.
 	let dropOpen = $state(false);
 	let dropTarget = $state<string | null>(null);
+	/** Counts the openings; the dialog's key. */
 	let dropOpening = $state(0);
-	// Tables inside the namespace queued for drop — sizes the Cascade choice honestly.
 	const targetCount = $derived(
 		dropTarget === null ? 0 : (rows.find((r) => r.ns === dropTarget)?.count ?? 0),
 	);
@@ -173,15 +139,12 @@
 		dropOpen = true;
 	}
 
-	// The create, a dialog the header's button opens, as the tables page's declare is.
 	let creating = $state(false);
 
 	let sorting = $state<SortingState>([]);
 	let globalFilter = $state('');
 	let pagination = $state<PaginationState>({ pageIndex: 0, pageSize: 10 });
 
-	// Goal cond 8: a row click opens the record drawer; a click on a link or a button in a cell is that
-	// control's (the data table leaves a click on a control to the control).
 	let drawerOpen = $state(false);
 	let drawerRow = $state<Row | null>(null);
 	function openDrawer(row: Row): void {
@@ -214,7 +177,6 @@
 			meta: { headerClass: 'w-40' },
 		},
 		{
-			// WHICH WAREHOUSE HOLDS THIS: the first segment of the namespace's id, read off the id itself.
 			id: 'warehouse',
 			accessorKey: 'warehouse',
 			header: ({ column }) =>
@@ -270,22 +232,20 @@
 		getPaginationRowModel: getPaginationRowModel(),
 	});
 
-	// Each row's drop renders only where the reader may delete that namespace, and New namespace only
-	// where they may create one in one of the project's warehouses (the create door asks the parent's
-	// `can_create_namespace`): the rows on screen and the warehouses are judged together, one batch
-	// self-view a page, and what was judged before is not asked again.
+	// Creating a namespace is a permission on its warehouse, dropping one is a permission on the namespace.
 	const DROP = 'can_delete';
 	const CREATE = 'can_create_namespace';
 	const shown = $derived(table.getRowModel().rows.map((r) => r.original.ns));
 	$effect(() => {
+		// Asked once the rows are known, so that a page is one question.
+		if (tables === null) return;
 		judge([
-			...ownWarehouses.map((id) => ({ kind: 'warehouse' as const, id, relations: [CREATE] })),
+			...warehouses.map((id) => ({ kind: 'warehouse' as const, id, relations: [CREATE] })),
 			...shown.map((id) => ({ kind: 'namespace' as const, id, relations: [DROP] })),
 		]);
 	});
-	const createGates = $derived(ownWarehouses.map((id) => gateOf('warehouse', id, [CREATE])));
-	/** The project's warehouses the reader may create a namespace in: what the create form offers. */
-	const creatable = $derived(ownWarehouses.filter((_, i) => createGates[i]?.state === 'allowed'));
+	const createGates = $derived(warehouses.map((id) => gateOf('warehouse', id, [CREATE])));
+	const creatable = $derived(warehouses.filter((_, i) => createGates[i]?.state === 'allowed'));
 	const writeGates = $derived([
 		...createGates,
 		...shown.map((id) => gateOf('namespace', id, [DROP])),
@@ -293,8 +253,6 @@
 </script>
 
 {#snippet nsCell(row: Row)}
-	<!-- The path inside the warehouse: the warehouse column names the warehouse, so each cell says its
-	     thing once. Search and sort read the full id (`accessorKey: 'ns'`). -->
 	<Link
 		class="text-foreground font-mono no-underline hover:underline"
 		href={namespaceHref(project, row.ns)}>{pathInWarehouse(row.ns)}</Link
@@ -304,7 +262,6 @@
 	<LabelChips labels={row.labels} />
 {/snippet}
 {#snippet warehouseCell(row: Row)}
-	<!-- A link, because the warehouse has a detail page, the estate's own included. -->
 	<Link
 		class="text-foreground no-underline hover:underline"
 		href={warehouseHref(project, row.warehouse)}
@@ -347,24 +304,14 @@
 		onchanged={load}
 	/>
 
-	<!-- #86: a listing that failed is its own state. Collapsing it into "no namespaces" is the #66
-	     defect — an empty namespace invisible with nothing said. A warning, not a failure: it says a
-	     read this page depends on is unavailable, not that an action the reader took failed. -->
-	{#if settled && !unauthorized && !offline && (listingFailure || (listing?.unread.length ?? 0) > 0)}
+	{#if settled && !unauthorized && !offline && listing !== null && listing.unread.length > 0}
 		<Alert.Root variant="warning" size="sm" class="mb-3 text-sm" data-testid="namespaces-partial">
-			{#if listingFailure}
-				<Alert.Title>
-					The warehouses could not be listed ({listingFailure}), so this list shows only namespaces
-					that hold a table: an empty one may be missing.
-				</Alert.Title>
-			{:else}
-				{#each listing?.unread ?? [] as u (u.warehouse)}
-					<Alert.Description>
-						The namespaces of warehouse <span class="font-mono">{u.warehouse}</span> could not be
-						listed ({u.reason}), so an empty namespace in it may be missing here.
-					</Alert.Description>
-				{/each}
-			{/if}
+			{#each listing.unread as u (u.warehouse)}
+				<Alert.Description>
+					The namespaces of warehouse <span class="font-mono">{u.warehouse}</span> could not be
+					listed ({u.reason}), so an empty namespace in it may be missing here.
+				</Alert.Description>
+			{/each}
 		</Alert.Root>
 	{/if}
 	{#if banner}
@@ -403,29 +350,14 @@
 		{#if labels.state.kind === 'ready'}
 			<LabelIndexNotice failures={labels.state.failures} filtering={labelFilter !== ''} />
 		{/if}
-		{#if indexFailure !== null}
-			<Alert.Root
-				variant="destructive"
-				size="sm"
-				class="text-sm"
-				data-testid="project-index-failed"
-			>
-				<Alert.Title
-					>The namespaces could not be placed in their projects: {indexFailure}.</Alert.Title
-				>
-			</Alert.Root>
-		{:else}
-			<DataTable
-				{table}
-				loading={tables === null ||
-					projects.state.kind === 'loading' ||
-					(labelFilter !== '' && labels.state.kind === 'loading')}
-				emptyMessage={labelFilter
-					? `No namespace you can see carries the label ${labelFilter}.`
-					: 'No namespaces visible to you in this project. The list holds only the namespaces you have access to: ask a project admin for access, or create one in a warehouse you can write to.'}
-				onrowclick={openDrawer}
-			/>
-		{/if}
+		<DataTable
+			{table}
+			loading={tables === null || (labelFilter !== '' && labels.state.kind === 'loading')}
+			emptyMessage={labelFilter
+				? `No namespace you can see carries the label ${labelFilter}.`
+				: 'No namespaces visible to you in this project. The list holds only the namespaces you have access to: ask a project admin for access, or create one in a warehouse you can write to.'}
+			onrowclick={openDrawer}
+		/>
 	{/if}
 </div>
 
@@ -459,6 +391,7 @@
 	{#key dropOpening}
 		<NamespaceDropDialog
 			bind:open={dropOpen}
+			{project}
 			ns={dropTarget}
 			count={targetCount}
 			bind:busy

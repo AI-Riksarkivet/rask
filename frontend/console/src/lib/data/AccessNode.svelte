@@ -26,7 +26,6 @@
 
 	let { data }: NodeProps<AccessNodeType> = $props();
 
-	// An icon per FGA type.
 	const ICONS: Record<string, typeof User> = {
 		user: User,
 		role: ShieldCheck,
@@ -39,8 +38,6 @@
 	const kind = $derived(
 		['user', 'role'].includes(data.fgaType) ? 'subject' : data.focus ? 'focus' : 'container',
 	);
-	// The border carries the kind, from the tokens so it follows every theme: a subject (who) the
-	// primary, the focus object the warning tone, a container the muted ink.
 	const BORDER: Record<string, string> = {
 		subject: 'border-primary',
 		focus: 'border-2 border-warning',
@@ -59,7 +56,6 @@
 	<Handle type="target" position={Position.Left} />
 	<Icon size={13} />
 	<div class="min-w-0">
-		<!-- #87: node labels carry raw OIDC subs; Subject keeps the full value on `title`. -->
 		<div class="truncate text-xs"><Subject value={data.label} /></div>
 		<div class="text-muted-foreground text-[0.6875rem] tracking-[0.05em] uppercase">
 			{data.fgaType}

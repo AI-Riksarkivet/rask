@@ -1,48 +1,50 @@
-// The maintenance-policy wire contracts + the form's draft→body builder (#65).
-//
-// The schemas live here, beside `catalog.ts`, and the `*.api.ts` modules parse with them.
-// Types come from the generated OpenAPI client; the valibot schemas are the RUNTIME half — a wire
-// shape that drifted from the contract must become an `{ok:false}` the page renders honestly, not a
-// cast that renders a lie.
+// The maintenance policy's wire schemas, and a policy form's draft made into a request body.
 import * as v from 'valibot';
 import type { components } from '#lib/api/generated/catalog.ts';
 import { mirrors } from '#lib/api/mirrors.ts';
+import { catalogPath } from '#lib/catalog-trail.ts';
 
-/** `PolicyRequest` — the catalog's full set body, from the generated client. */
-export type PolicyRequest = components['schemas']['PolicyRequest'];
+/** The body of a `policy/set`, for a table, a namespace or a project. The catalog keeps the stored value of a
+ *  field that is left out, erases a number sent as `null` and refuses a switch sent as `null`, so none has a
+ *  default here and only a number may be `null`. */
+export const PolicySetSchema = v.object({
+	compact_enabled: v.optional(v.boolean()),
+	cleanup_enabled: v.optional(v.boolean()),
+	optimize_indices_enabled: v.optional(v.boolean()),
+	compact_interval_hours: v.optional(v.nullable(v.number())),
+	retain_versions: v.optional(v.nullable(v.number())),
+	retention_days: v.optional(v.nullable(v.number())),
+	target_rows_per_fragment: v.optional(v.nullable(v.number())),
+});
+export type PolicySetBody = v.InferOutput<typeof PolicySetSchema>;
 
-/** The knobs THIS form owns. The per-table tuning the catalog also accepts (`scan_batch_size`) is
- *  deliberately absent: it is sized against a specific table's row shape — a page-image row is
- *  ~1.8 MB and a feature row is not — so a tenant-wide value is a guess, and it belongs on the
- *  table/namespace cards that know the data. Omitting it from the body is what leaves an existing
- *  value standing. */
-type FormKnob =
-	| 'compact_enabled'
-	| 'cleanup_enabled'
-	| 'optimize_indices_enabled'
-	| 'compact_interval_hours'
-	| 'retain_versions'
-	| 'retention_days'
-	| 'target_rows_per_fragment';
-
-/** The wire body the form posts — keyed off the generated `PolicyRequest`, so a field the catalog
- *  renames is a type error here rather than a silently ignored knob, and with `null` EXCLUDED from
- *  every value type. That exclusion is the invariant, stated in the type: `put_policy` overwrites the
- *  whole record, so a null is an explicit erase and only an ABSENT key means inherit. */
-export type PolicySetBody = { [K in FormKnob]?: Exclude<PolicyRequest[K], null> };
-
-/** The three rungs a maintenance policy is kept on. */
 const PolicyKindSchema = v.picklist(['table', 'namespace', 'project']);
 
-/** One stored policy record, as a describe, a set and the project's listing answer it: the one parser of
- *  that answer for the table, namespace and project pages. The nullable fields are ABSENT rather than
- *  null on the wire (the routes serialize with `response_model_exclude_none`), so every one is
- *  `optional` AND `nullable`. */
+/** What maintenance applies to a table now, the estate's default standing in for what its policy leaves out,
+ *  except for the days where the policy sets only `retain_versions`. */
+const EffectivePolicySchema = mirrors<components['schemas']['EffectivePolicy']>()(
+	v.object({
+		/** Whose policy it is; absent when only the estate's defaults apply. */
+		kind: v.optional(v.nullable(PolicyKindSchema)),
+		id: v.optional(v.nullable(v.string())),
+		/** Absent when only `retain_versions` bounds the versions. */
+		retention_days: v.optional(v.nullable(v.number())),
+		retain_versions: v.optional(v.nullable(v.number())),
+		compact_enabled: v.optional(v.boolean(), true),
+		compact_interval_hours: v.optional(v.nullable(v.number())),
+		target_rows_per_fragment: v.optional(v.nullable(v.number())),
+		cleanup_enabled: v.optional(v.boolean(), true),
+		optimize_indices_enabled: v.optional(v.boolean(), true),
+	}),
+);
+export type EffectivePolicy = v.InferOutput<typeof EffectivePolicySchema>;
+
+/** One stored policy record. The catalog leaves a null field out of its answer. */
 export const PolicyResponseSchema = mirrors<components['schemas']['PolicyResponse']>()(
 	v.object({
 		kind: PolicyKindSchema,
 		id: v.string(),
-		/** The table's or namespace's uuid; a project record carries none. */
+		/** Absent on a project's record. */
 		uuid: v.optional(v.nullable(v.string())),
 		set: v.literal(true),
 		buckets: v.optional(v.nullable(v.array(v.string()))),
@@ -53,26 +55,27 @@ export const PolicyResponseSchema = mirrors<components['schemas']['PolicyRespons
 		target_rows_per_fragment: v.optional(v.nullable(v.number())),
 		cleanup_enabled: v.optional(v.boolean(), true),
 		optimize_indices_enabled: v.optional(v.boolean(), true),
-		scan_batch_size: v.optional(v.nullable(v.number())),
+		/** Answered only where one table's policy is described. */
+		effective: v.optional(v.nullable(EffectivePolicySchema)),
 	}),
 );
 
-/** What a policy describe answers for an object that holds no policy: the object stands, and `set` is
- *  false. */
+/** A describe's answer for an object that holds no policy. */
 const PolicyUnsetSchema = mirrors<components['schemas']['PolicyUnset']>()(
 	v.object({
 		kind: PolicyKindSchema,
 		id: v.string(),
 		uuid: v.optional(v.nullable(v.string())),
 		set: v.literal(false),
+		/** Answered only for a table. */
+		effective: v.optional(v.nullable(EffectivePolicySchema)),
 	}),
 );
 
-/** A policy describe's answer: the policy, or that none is set. */
 export const PolicyDescribeSchema = v.variant('set', [PolicyResponseSchema, PolicyUnsetSchema]);
 
-/** The project-scoped LIST, with the SCOPE it was computed from: the project's warehouses and their
- *  buckets. A namespace or table record is in scope when its name begins with one of the warehouses. */
+/** Every policy in force inside a project: its own, and those of the namespaces and tables whose names
+ *  begin with one of `warehouses`. */
 export const ProjectPoliciesSchema = mirrors<components['schemas']['ProjectPoliciesResponse']>()(
 	v.object({
 		project: v.string(),
@@ -82,7 +85,6 @@ export const ProjectPoliciesSchema = mirrors<components['schemas']['ProjectPolic
 	}),
 );
 
-/** A policy delete's acknowledgement, on every rung. */
 export const PolicyDeleteSchema = mirrors<components['schemas']['PolicyDeleteResponse']>()(
 	v.object({
 		status: v.literal('deleted'),
@@ -91,15 +93,20 @@ export const PolicyDeleteSchema = mirrors<components['schemas']['PolicyDeleteRes
 	}),
 );
 
-/** `PolicyResponse` as a page holds it — inferred from the parser, so the type is what actually
- *  survived validation rather than what the wire claimed. */
 export type Policy = v.InferOutput<typeof PolicyResponseSchema>;
-/** `ProjectPoliciesResponse` — every record governing data inside one project, plus the SCOPE it was
- *  computed from. */
 export type ProjectPolicies = v.InferOutput<typeof ProjectPoliciesSchema>;
 export type PolicyDelete = v.InferOutput<typeof PolicyDeleteSchema>;
 
-/** The maintenance toggles the project policy form edits, before they become a `PolicyRequest`. */
+/** Which policy governs a table, as a sentence. */
+export function governedBy({ kind, id }: EffectivePolicy): string {
+	if (kind === 'table') return 'Its own policy applies.';
+	if (kind === 'namespace') return `The policy of namespace ${catalogPath(id ?? '')} applies.`;
+	if (kind === 'project') return `The policy of project ${id} applies.`;
+	return 'No policy covers it, so the estate’s defaults apply.';
+}
+
+/** A policy form's fields; null, which Svelte binds for an empty number field, is one left empty. `interval` is in
+ *  hours, `target` in rows per fragment. */
 export interface PolicyDraft {
 	retention_days: number | null;
 	retain_versions: number | null;
@@ -108,33 +115,38 @@ export interface PolicyDraft {
 	enabled: boolean;
 }
 
+/** The form as it opens on the stored policy, or on none. A default is not filled in, because saving would store it as
+ *  if the person had set it. */
+export function policyDraftOf(stored: Policy | null): PolicyDraft {
+	return {
+		retention_days: stored?.retention_days ?? null,
+		retain_versions: stored?.retain_versions ?? null,
+		interval: stored?.compact_interval_hours ?? null,
+		target: stored?.target_rows_per_fragment ?? null,
+		enabled: stored?.compact_enabled ?? true,
+	};
+}
+
 /**
- * One policy form's state → the request body.
+ * The form's draft as a request body. A field the person emptied is sent as null, which erases its stored value.
+ * One that was empty when the form `opened` is left out, so that a value someone else stored meanwhile is kept.
  *
- * **An omitted knob means INHERIT, and that is enforced here rather than believed.** `put_policy`
- * overwrites the whole record, and the catalog's `_record` merge only keeps a field the caller did
- * not SET — so sending `null` for an untouched field is not a no-op, it writes an explicit nothing
- * over a value that was governing real data (`scan_batch_size` bounds compaction memory and has no
- * control on this form).
- * Absent, therefore, never null.
- *
- * The three step flags follow the form's single `enabled` toggle: one switch means "maintenance on
- * this project", not "compaction only". Hardcoding cleanup/optimize to `true` would satisfy the type
- * and be wrong in the dangerous direction — cleanup DELETES old versions, so it would run against a
- * tenant that had explicitly turned maintenance off.
- *
- * The console has the twin of this function for its table/namespace forms; the two map different
- * drafts onto the same body.
+ * The three step flags all follow `enabled`. Cleanup deletes old versions, so it must not run where
+ * maintenance is turned off.
  */
-export function policyRequestFrom(draft: PolicyDraft): PolicySetBody {
+export function policyRequestFrom(draft: PolicyDraft, opened: PolicyDraft): PolicySetBody {
 	const body: PolicySetBody = {
 		compact_enabled: draft.enabled,
 		cleanup_enabled: draft.enabled,
 		optimize_indices_enabled: draft.enabled,
 	};
-	if (draft.retention_days != null) body.retention_days = draft.retention_days;
-	if (draft.retain_versions != null) body.retain_versions = draft.retain_versions;
-	if (draft.interval != null) body.compact_interval_hours = draft.interval;
-	if (draft.target != null) body.target_rows_per_fragment = draft.target;
+	const sent = (now: number | null, before: number | null): boolean =>
+		now != null || before != null;
+	if (sent(draft.retention_days, opened.retention_days))
+		body.retention_days = draft.retention_days ?? null;
+	if (sent(draft.retain_versions, opened.retain_versions))
+		body.retain_versions = draft.retain_versions ?? null;
+	if (sent(draft.interval, opened.interval)) body.compact_interval_hours = draft.interval ?? null;
+	if (sent(draft.target, opened.target)) body.target_rows_per_fragment = draft.target ?? null;
 	return body;
 }

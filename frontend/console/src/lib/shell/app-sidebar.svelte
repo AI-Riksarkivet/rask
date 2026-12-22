@@ -4,9 +4,7 @@
 	import type { Snippet } from 'svelte';
 	import type { PageNav as PageNavConfig } from './nav-config.ts';
 
-	// The console's one navigation: every page's routes in one collapsible-to-icon rail, under an
-	// optional header the app draws (a switcher of what the rail shows). The top bar carries only the
-	// rail's toggle, the breadcrumb, the bell and the account menu.
+	// The sidebar: an optional header, the pages, and a footer that does not scroll.
 	let {
 		pathname = '',
 		pageNav = null,
@@ -20,8 +18,7 @@
 	mobileDescription="The console's pages."
 	mobileCloseLabel="Close pages"
 >
-	<!-- One landmark over the rail and its footer, so a screen reader and a test find the console's
-	     navigation by name. `contents` keeps both as items of the sidebar's own flex column. -->
+	<!-- `contents` keeps the rows and the footer as items of the sidebar's flex column. -->
 	{#if header}
 		<Sidebar.Header>{@render header()}</Sidebar.Header>
 	{/if}
@@ -30,9 +27,7 @@
 			<PageNav {pathname} nav={pageNav} />
 		</Sidebar.Content>
 		{#if pageNav?.footer}
-			<!-- PINNED, not scrolled: rendered by the same `PageNav` as the rail through a one-group nav,
-			     so a footer leaf keeps active-state matching and its collapsed-rail tooltip. The group
-			     inside carries the padding, so the footer adds none and its rows line up with the rail's. -->
+			<!-- No padding here: the group inside has its own. -->
 			<Sidebar.Footer class="p-0">
 				<PageNav {pathname} nav={{ groups: [pageNav.footer] }} />
 			</Sidebar.Footer>

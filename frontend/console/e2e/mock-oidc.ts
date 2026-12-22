@@ -1,37 +1,16 @@
-// A stand-in OIDC issuer for the auth-ON origins, served same-origin under `/oidc` (the e2e edge passes
-// the browser's host in `x-forwarded-host`, so the discovery document names that origin). The console's real
-// sign-in path runs against it end to end — discovery, the authorization-code redirect with PKCE, the
-// token exchange — so no spec needs an auth bypass in the app.
+// The mock OIDC issuer of the tests that sign in, served under `/oidc` on the console's own origin. It refuses what Dex
+// refuses for the console's client: another client or callback, a sign-in without an S256 challenge, and a verifier that
+// does not match it. It gives a refresh token only for the scope `offline_access`, and each refresh token works once.
 //
-// WHO SIGNS IN is the spec's choice: `signIn()` (session.ts) sets the `mock_oidc_identity` cookie, and
-// the authorize step carries that identity inside the code it hands back, so the exchange is stateless
-// and parallel specs never share an identity. With no cookie the issuer shows a login page and stops,
-// which is what a signed-out visit looks like.
+// A test sets the issuer's behaviour with cookies. `signIn()` sets `mock_oidc_identity`, which stands for the issuer's
+// session: with it `/auth` answers at once, unless `prompt=login` asks for the login page. For the other cookies see
+// `issuerBehaviour` and `withoutEndSession` in `admin/session.ts`.
 //
-// THE ISSUER'S SESSION is the identity cookie: with it, `/auth` answers at once, as an issuer that keeps a
-// session does (Dex with its sessions on, or a platform IdP). `prompt=login` makes it show the login page
-// instead, as such an issuer does (Dex reads `prompt` only with its sessions on, `server/authflow/login.go`).
-// A spec that sets the `mock_oidc_no_end_session` cookie (`withoutEndSession` in admin/session.ts) meets an
-// issuer whose discovery advertises no `end_session_endpoint`, as a Dex with its sessions off does not
-// (`server/discovery/discovery.go`).
-//
-// WHAT THE ISSUER DOES NEXT is the spec's choice too, by cookie (`issuerBehaviour` in admin/session.ts):
-// how long the access token lives (`mock_oidc_expires_in`, seconds), an authorize error it answers in
-// place of a code (`mock_oidc_error`), the access token a refresh answers with (`mock_oidc_renewed_token`,
-// the identity's own by default) and whether it refuses the refresh (`mock_oidc_refuse_refresh`). A refresh
-// token is issued only to a request whose scope names `offline_access`, as Dex issues one. Each refresh
-// answers with a new one and spends the old, and a refresh may ask for no scope the sign-in did not grant.
-//
-// THE EXCHANGE IS HELD TO WHAT DEX ENFORCES for the console's public client: `/auth` refuses another
-// client, a `redirect_uri` other than the console's one callback (Dex's registered list), and a request
-// without an S256 challenge, before it shows a login page or answers. The code carries the authorize
-// request's client, redirect URI and challenge, and `/token` refuses an exchange whose `code_verifier`
-// does not hash to that challenge, or whose client or redirect URI differ. A console that dropped PKCE,
-// or signed in or exchanged against another callback, fails here as it would live.
+// The authorization code itself holds who signs in, so parallel tests share no identity.
 
 import { MOCK_OIDC_PORT } from './ports';
 
-/** What a spec signs in as. `token` is the bearer every API call then carries. */
+/** Who signs in. `token` is the bearer of the console's API calls. */
 export interface MockIdentity {
 	token: string;
 	sub: string;
@@ -40,13 +19,11 @@ export interface MockIdentity {
 }
 
 const COOKIE = 'mock_oidc_identity';
-/** Set by a spec: discovery then advertises no end-session endpoint. */
+/** With it the discovery document has no `end_session_endpoint`, like Dex without its sessions. */
 const NO_END_SESSION_COOKIE = 'mock_oidc_no_end_session';
-/** The console's own public client, as the dev Dex declares it (`deploy/fixtures/dex/chart/values.yaml`,
- *  `console.clientId`). */
 const CLIENT_ID = 'rask-console';
 
-/** What one authorization code stands for, carried inside the code itself. */
+/** The content of an authorization code. */
 interface Grant {
 	identity: MockIdentity;
 	clientId: string;
@@ -55,19 +32,19 @@ interface Grant {
 	scope: string;
 }
 
-/** What one refresh token stands for, carried inside the token itself. */
+/** The content of a refresh token. */
 interface Refresh {
 	identity: MockIdentity;
 	clientId: string;
 	scope: string;
-	/** Makes each token distinct, so a spent one can be told from its successor. */
+	/** Makes every token different, so that a used one can be recognized. */
 	nonce: string;
 }
 
-/** Refresh tokens already exchanged: each is good once. */
+/** The refresh tokens already used. */
 const spent = new Set<string>();
 
-/** The access token's default lifetime, seconds. */
+/** How long an access token is valid, in seconds. */
 const LIFETIME = 3600;
 
 const b64url = (text: string): string => Buffer.from(text, 'utf8').toString('base64url');
@@ -84,11 +61,10 @@ function cookieOf(req: Request, name: string): string | null {
 const json = (body: unknown, status = 200): Response =>
 	new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
-/** RFC 7636 S256: the base64url SHA-256 of the verifier. */
+/** The S256 challenge of RFC 7636. */
 const s256 = (verifier: string): string =>
 	new Bun.CryptoHasher('sha256').update(verifier).digest('base64url');
 
-/** An OAuth error, as the token endpoint answers one. */
 const refused = (error: string, description: string): Response =>
 	json({ error, error_description: description }, 400);
 

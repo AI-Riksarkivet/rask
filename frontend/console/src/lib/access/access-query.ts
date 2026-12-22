@@ -1,11 +1,13 @@
-// The access view's three questions, asked of the catalog's access doors: "what can this subject do"
-// (list-objects), "who can do this" (list-users) and "why" (check and expand together). Each answer is
-// returned as what the access view draws: the answer graph, the verdict, the chain of words beside it,
-// the names the catalog gave the uuid objects it answered about, and the node to seed and select.
+// The access view's three questions: what can this subject do (list-objects), who can do this (list-users),
+// and why (check and expand).
 
 import { namedObject } from '../access';
 import { checkAccess, expand, listObjects, listUsers } from '../remote/access.api';
+import { storeSubject } from './principal.ts';
 import { type BuiltGraph, buildNeighbourhood, type QueryKind, walkDerivation } from './graph';
+
+/** Said where the store cut a list short, which does not tell whether anything is missing. */
+const MAY_BE_MORE = '. The list may be incomplete: there may be more';
 
 export type Verdict = { allowed: boolean; user: string; relation: string; object: string };
 
@@ -29,14 +31,11 @@ export type QueryOutcome =
 			/** The node the canvas centres on, or `null` to keep the current one. */
 			seed: string | null;
 			selected: string;
-			/** Said beside a verdict the store gave without its derivation. */
+			/** Shown beside a verdict whose derivation could not be read. */
 			note: string | null;
 	  };
 
-/**
- * Ask one question. `storeNames` are the names the tuple store gave its objects; they win over the
- * answer's, as they are the newer read of the same objects.
- */
+/** Ask one question. A name in `storeNames` wins over the one the answer gives the same object. */
 export async function askAccess(
 	kind: QueryKind,
 	input: QueryInput,
@@ -68,7 +67,8 @@ async function askWhat(input: QueryInput): Promise<QueryOutcome> {
 		),
 		verdict: null,
 		chain: [
-			`${parsed.user} holds ${parsed.relation} on ${parsed.objects.length} ${parsed.type} object(s)`,
+			`${parsed.user} holds ${parsed.relation} on ${parsed.objects.length} ${parsed.type} object(s)` +
+				(parsed.truncated ? MAY_BE_MORE : ''),
 		],
 		seed: parsed.user,
 		selected: parsed.user,
@@ -77,6 +77,9 @@ async function askWhat(input: QueryInput): Promise<QueryOutcome> {
 }
 
 type ShownWith = (names: ReadonlyMap<string, string>) => (id: string) => string;
+
+/** A listed person as the graph names them: the catalog lists bare principal keys, and `*` for everyone. */
+const storedUser = (key: string): string => (key === '*' ? 'user:*' : storeSubject(key));
 
 async function askWho(input: QueryInput, shownWith: ShownWith): Promise<QueryOutcome> {
 	const res = await listUsers({ object: input.object.trim(), relation: input.relation.trim() });
@@ -88,12 +91,16 @@ async function askWho(input: QueryInput, shownWith: ShownWith): Promise<QueryOut
 		names,
 		answer: buildNeighbourhood(
 			parsed.object,
-			parsed.users.map((u) => ({ user: u, relation: parsed.relation, object: parsed.object })),
+			parsed.users.map((u) => ({
+				user: storedUser(u),
+				relation: parsed.relation,
+				object: parsed.object,
+			})),
 		),
 		verdict: null,
 		chain: [
 			`${parsed.users.length} subject(s) hold ${parsed.relation} on ${shownWith(names)(parsed.object)}` +
-				(parsed.truncated ? ' — TRUNCATED by the store, the real number is higher' : ''),
+				(parsed.truncated ? MAY_BE_MORE : ''),
 		],
 		seed: parsed.object,
 		selected: parsed.object,
@@ -102,8 +109,6 @@ async function askWho(input: QueryInput, shownWith: ShownWith): Promise<QueryOut
 }
 
 async function askWhy(input: QueryInput, shownWith: ShownWith): Promise<QueryOutcome> {
-	// Check AND Expand together: the verdict is the fact, the tree is the explanation. Either alone
-	// is a dead end.
 	const triple = {
 		user: input.user.trim(),
 		relation: input.relation.trim(),
@@ -115,8 +120,7 @@ async function askWhy(input: QueryInput, shownWith: ShownWith): Promise<QueryOut
 	]);
 	if (!checkRes.ok) return checkRes;
 	const probed = checkRes.data;
-	// The catalog resolved a name to the uuid object it checked, so the verdict, the selection and the
-	// derivation all name that object, and the name rides beside it.
+	// The catalog resolved the name asked to the uuid object it checked.
 	const names = probed.checked.name
 		? new Map([[probed.checked.object, probed.checked.name]])
 		: new Map<string, string>();

@@ -1,8 +1,6 @@
 <script lang="ts">
-	// Why a person or role may (or may not) do something here: the catalog's answer for the subject and
-	// action the reader picks (`access/check` on the object), and the graph around the object that holds
-	// the path, read one hop at a time. The check clears the same bar as the object's grant listing, so
-	// it is offered only where that listing was answered.
+	// Whether a subject the reader picks may do an action here, and the graph that shows why. The check needs
+	// the same permission as the object's `access/list`, so render this only where that was answered.
 	import { Button } from '@ui-kit/core/button';
 	import { Select } from '@ui-kit/core/select';
 	import AccessGraph from '#lib/data/AccessGraph.svelte';
@@ -21,7 +19,7 @@
 		/** The object first, then each container above it. */
 		levels: readonly Level[];
 		project: string | null;
-		/** Every can_* action the model defines on the object, held or not: what may be asked. */
+		/** The `can_*` actions that may be asked. */
 		relations: readonly string[];
 	} = $props();
 

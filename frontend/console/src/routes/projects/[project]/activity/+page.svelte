@@ -1,7 +1,6 @@
 <script lang="ts">
-	// A project's Activity (ADR 0236): the commits to its tables the catalog's commit feed shows the
-	// reader, and, for a reader the catalog lets read the governance feed (an estate admin), the
-	// governance changes on the project and its warehouses. Anyone else is told where that feed is.
+	// The latest commits to a project's tables and, for an estate admin, the governance changes of the project and its
+	// warehouses.
 	import { Activity } from '@lucide/svelte';
 	import { page } from '$app/state';
 	import { Spinner } from '@ui-kit/core/spinner';
@@ -15,7 +14,7 @@
 	const read = $derived(fetchProject(project));
 	const answer = $derived(read.current);
 	const warehouses = $derived(answer?.ok ? answer.data.warehouses.map((w) => w.id) : null);
-	// The events feed is estate-admin gated at the catalog, so it is read only for an estate admin.
+	// The catalog answers the governance events only to an estate admin.
 	const events = $derived(
 		warehouses !== null && isEstateAdmin(page.data.me)
 			? projectEvents({ project, warehouses })

@@ -1,31 +1,24 @@
 /**
- * The projects a reader can reach (ADR 0236), the one answer `/`, the picker at `/projects` and the
- * sidebar's switcher all read: those `GET /management/v1/projects` answers (their memberships, or every
- * project to an estate observer), their memberships as `/management/v1/me` names them, and the project
- * of every warehouse `GET /management/v1/warehouses` lists for them, which is how a reader granted a
- * table or a namespace inside a project they are no member of reaches it. Each is the catalog's own
- * answer within the reader's grants; reading them here decides only what the console offers.
- *
- * A listing that failed is said, never read as empty: a reader shown "no project" while the catalog
- * did not answer would be told something nobody knows.
+ * The projects a reader can reach: those the catalog lists for them, their memberships, and the project of
+ * every warehouse they can see, which is how a reader granted one table in a project they are no member of
+ * reaches it. A listing that failed is reported, never read as empty.
  */
 import type { ApiResult } from '#lib/api/client.ts';
 import type { Me } from '#lib/api/me.ts';
 import { fetchWarehouses } from '#lib/data/remote/warehouses.api.ts';
 import { fetchVisibleProjects } from '#lib/remote/warehouses.api.ts';
 
-/** One project the reader can reach: their role in it (null: reached by a grant or as an estate
- *  observer) and how many of its warehouses they can see, when a listing said. */
+/** `role` is null when the reader reaches the project by a grant or as an estate observer; `warehouses`
+ *  counts those they can see, null when no listing said. */
 export type ReachableProject = {
 	project: string;
 	role: 'admin' | 'member' | null;
 	warehouses: number | null;
 };
 
-/** A listing the answer relies on that did not answer, and why, in words. */
+/** A listing that did not answer, and why, in words. */
 export type FailedListing = { listing: string; reason: string };
 
-/** Where the reachable projects stand: still being read, or read, with every listing that failed. */
 export type Reachable =
 	| { kind: 'pending' }
 	| { kind: 'read'; projects: ReachableProject[]; failed: FailedListing[] };
@@ -79,13 +72,11 @@ export function reachableProjects(
 	return { kind: 'read', projects, failed };
 }
 
-/** The two listings the answer is read from, held through their one declaration each, and the
- *  answer as they stand. `retry` reads both again. */
+/** The reachable projects as the listings answer; `retry` reads both again. */
 export function readReachable(me: Me): { readonly state: Reachable; retry: () => void } {
 	const visible = fetchVisibleProjects();
 	const warehouses = fetchWarehouses();
-	// A read that threw (rather than answering a failure) has no answer to show: it is said as a
-	// catalog that could not be reached, never waited on for ever.
+	// A read that threw has no answer: said as unreachable, or the page would wait for ever.
 	const settled = <T>(read: { current: T | undefined; error: unknown }) =>
 		read.current ??
 		(read.error === undefined ? undefined : { ok: false as const, status: 0, detail: '' });

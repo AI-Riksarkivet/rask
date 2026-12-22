@@ -1,20 +1,16 @@
 /**
- * Every port the console's e2e run binds — declared ONCE, imported by the Playwright config, the mocks
- * and the specs. `reuseExistingServer` is on locally, so a duplicate does not fail with EADDRINUSE: it
- * silently ADOPTS whatever is already listening, and a suite would drive a real server as its "mock".
- *
- * Three origins of the one build, one per family of specs: auth-OFF (a config of `{"signIn": false}`),
- * auth-ON for the estate pages (projects, settings, the activity log) and auth-ON for the lakehouse's
- * pages (`admin/`), each with the mock upstreams its specs seed (`admin/ports.ts` has the latter's).
+ * The ports of the browser tests; `admin/ports.ts` has those of `e2e/admin/`. No two may be equal: outside CI Playwright
+ * uses a server that already listens on a port (`reuseExistingServer`), so a test would talk to the wrong one without an
+ * error.
  */
 
-/** The auth-OFF preview: the anonymous landing and the lakehouse's auth-off pages. */
+/** The console with sign-in off. */
 export const AUTH_OFF_PORT = 5293;
-/** The auth-ON preview for the estate pages (`projects/`, `settings/`, `activity/`). */
+/** The console with sign-in on, for `home/`, `projects/`, `settings/` and `activity/`. */
 export const AUTH_ON_PORT = 5288;
-/** The mock CATALOG behind the estate pages' `/api/catalog`, seeded per bearer. */
+/** The mock catalog behind `AUTH_ON_PORT`. */
 export const MOCK_CATALOG_PORT = 5287;
-/** The mock OIDC issuer, served same-origin under `/oidc` by every auth-ON preview. */
+/** The mock issuer, which both consoles with sign-in on serve under `/oidc`. */
 export const MOCK_OIDC_PORT = 5284;
 
 export const AUTH_OFF = `http://localhost:${AUTH_OFF_PORT}`;

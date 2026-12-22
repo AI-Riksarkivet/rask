@@ -1,8 +1,7 @@
 <script lang="ts">
-	// #71 what just happened in a project: the 10 most recent control events on it and its warehouses,
-	// newest first, with the estate-wide, filterable stream one link away. The feed is estate-admin
-	// gated at the catalog, so the page reads it only for an estate admin and hands this section the
-	// read (or none); anyone else sees a quiet denial, not an error.
+	// The newest control events on a project and its warehouses. The catalog answers them to an estate admin
+	// alone, so the page passes `read` as null for anyone else, who is told why. One answer holds the newest 512 of the
+	// whole estate, so a busy estate can push this project's changes out of it, and the page says so.
 	import { resolve } from '$app/paths';
 	import * as Alert from '@ui-kit/core/alert';
 	import * as Empty from '@ui-kit/core/empty';
@@ -38,7 +37,8 @@
 	{:else if events.length === 0}
 		<Empty.Root size="sm" align="start" class="py-1">
 			<Empty.Title>
-				No governance changes on this project since the catalog started: its feed holds only those.
+				None of the estate’s newest 512 changes is on this project or its warehouses. Older ones are
+				not read here.
 			</Empty.Title>
 		</Empty.Root>
 	{:else}
@@ -47,6 +47,10 @@
 				<ControlEventLine event={e} />
 			{/each}
 		</ul>
+		<p class="text-muted-foreground text-[0.8125rem]">
+			At most the 10 newest changes on this project and its warehouses, from the estate’s newest
+			512. Older ones are not read here.
+		</p>
 		<p class="text-[0.8125rem]">
 			<a class="text-primary hover:underline" href={resolve('/admin/events')}
 				>All events, live and filterable →</a

@@ -1,9 +1,7 @@
 import { test, expect, type Route } from '@playwright/test';
 
-// Jump to a table (`#lib/search/TablePalette.svelte`): the top bar's palette, opened with ⌘K / Ctrl+K
-// or its button, searches the catalog's table search door (`GET /management/v1/tables?q=`) and goes to
-// the table picked. Every catalog read these pages make is answered here, so nothing is seeded into the
-// auth-off origin's shared mock.
+// "Jump to a table" (`#lib/search/TablePalette.svelte`). The tests answer every catalog read themselves, because with
+// sign-in off the mock catalog's state is shared.
 
 const json = (route: Route, body: unknown, status = 200) =>
 	route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
@@ -53,7 +51,6 @@ test('⌘K or Ctrl+K opens the palette, the catalog finds the tables by name, an
 	await page.keyboard.press('ControlOrMeta+k');
 	const palette = page.getByRole('dialog', { name: 'Jump to a table' });
 	await expect(palette).toBeVisible();
-	// Nothing is asked before anything is typed.
 	await expect(palette).toContainText('Type part of a table’s name.');
 	expect(searched).toEqual([]);
 
@@ -62,14 +59,14 @@ test('⌘K or Ctrl+K opens the palette, the catalog finds the tables by name, an
 		'acme-gold › sales › catalog',
 		'acme-gold › sales › catalog_v2',
 	]);
-	// One search for the word typed, sent once typing settled.
+	// One search, sent when the typing has stopped.
 	expect(searched).toEqual(['catalog']);
 	await expect(palette.getByRole('option').first()).toHaveAttribute(
 		'href',
 		'/projects/acme/tables/acme-gold%24sales%24catalog',
 	);
 
-	// A new word drops the last word's rows at once: Enter before its answer goes nowhere.
+	// A new word removes the old results at once, so Enter cannot open one of them.
 	await palette.getByLabel('Jump to a table').fill('catalog_v');
 	await expect(palette.getByRole('option')).toHaveCount(0);
 	await page.keyboard.press('Enter');

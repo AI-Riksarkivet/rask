@@ -1,12 +1,6 @@
 <script lang="ts">
-	/**
-	 * The saved-views sidebar — select a view, or create one from the current arrangement.
-	 *
-	 * The modified marker beside the active view is the visible half of the decision `DockViews` makes:
-	 * loading a view does NOT redirect autosave at it. Autosave keeps writing the implicit draft, and
-	 * the view stays frozen until you press Save. Overwriting on every drag would mean you could never
-	 * open a saved arrangement to LOOK at it without destroying it.
-	 */
+	// The workbench's saved views. A view changes only when the reader saves it; until then a dot marks that the layout
+	// on screen differs from it.
 	import { Check, Plus, Save, Trash2 } from '@lucide/svelte';
 	import * as Alert from '@ui-kit/core/alert';
 	import { Button } from '@ui-kit/core/button';
@@ -32,8 +26,6 @@
 	}
 </script>
 
-<!-- Above the dock on a narrow screen (the workbench page stacks them): full width, and short enough
-     to leave the panels the height. -->
 <aside
 	class="border-border bg-background flex w-[200px] flex-none flex-col gap-1 overflow-y-auto border-e p-2 max-md:max-h-36 max-md:w-auto max-md:border-e-0 max-md:border-b"
 >
@@ -57,7 +49,6 @@
 				void create();
 			}}
 		>
-			<!-- The field appears on an explicit click, so focusing it is what the click asked for. -->
 			<Input
 				bind:value={draftName}
 				type="text"
@@ -76,8 +67,6 @@
 	{/if}
 
 	{#if views.phase === 'unreadable'}
-		<!-- Never rendered as "no saved views": that reads as empty and invites the user to recreate
-		     work that is still there. -->
 		<Alert.Root variant="destructive" size="sm" class="text-[0.8125rem]">
 			<Alert.Title>
 				Your saved views could not be read ({views.detail}). They have not been changed.
@@ -110,7 +99,6 @@
 					>
 						{#if isActive}<Check size={13} />{/if}
 						<span class="truncate">{v.name}</span>
-						<!-- The whole point of the state model, in one dot. -->
 						{#if isActive && views.dirty}<span
 								class="text-warning flex-none text-[9px]"
 								title="Modified since it was saved">●</span

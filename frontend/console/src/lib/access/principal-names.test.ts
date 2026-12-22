@@ -35,7 +35,6 @@ describe('createNameBatcher', () => {
 		expect(new Set(calls.flat()).size).toBe(keys.length);
 		expect(answers[0]).toEqual({ key: 'dex~k0', display_name: 'Kim Noll', email: null });
 		expect(answers[1]).toEqual({ key: 'dex~k1', display_name: null, email: null });
-		// A key asked again later is answered from the first call.
 		expect(await batcher.request('dex~k0')).toEqual(answers[0]);
 		expect(calls).toHaveLength(3);
 	});

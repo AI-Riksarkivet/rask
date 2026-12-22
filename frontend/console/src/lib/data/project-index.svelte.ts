@@ -1,8 +1,3 @@
-/**
- * The index a catalog list tells a row's project with: the warehouses (each names its project; every
- * id begins with its warehouse), read through the shared read instance the lists already use, and the
- * projects the caller can see, which the label index reads per project. No door of its own.
- */
 import { fetchVisibleProjects } from '#lib/remote/warehouses.api.ts';
 import { fetchWarehouses } from './remote/warehouses.api.ts';
 import {
@@ -12,12 +7,11 @@ import {
 	type VisibleProjectsState,
 } from './project-of.ts';
 
-/** The projects the caller can see (`GET /management/v1/projects`): only the projects the caller is a
- *  member of, or every project to an estate observer, so never the only word on which projects the
- *  caller can reach (a grant on a table needs no membership of its project). */
-class VisibleProjects {
+/** The projects the caller is a member of; an estate observer sees all. A grant on a table needs no membership,
+ *  so the caller may reach a project that is not here. */
+export class VisibleProjects {
 	state = $state.raw<VisibleProjectsState>({ kind: 'loading' });
-	/** The ids once read; none while the read is out or after it failed. */
+	/** Empty while the read is out and after it failed. */
 	ids = $derived(this.state.kind === 'ready' ? [...this.state.ids] : []);
 
 	async load(): Promise<void> {
@@ -28,12 +22,12 @@ class VisibleProjects {
 	}
 }
 
+/** Tells a list the project of each row, and the projects the caller can see. */
 export class ProjectIndexRead {
 	state = $state.raw<ProjectIndexState>({ kind: 'loading' });
 	readonly visible = new VisibleProjects();
 
-	/** The index once the warehouses read answered; null while loading and after it failed, when a
-	 *  row shows no project rather than a guessed one. */
+	/** Null while loading and after the read failed. */
 	index = $derived(this.state.kind === 'ready' ? this.state.index : null);
 
 	async load(): Promise<void> {

@@ -1,14 +1,10 @@
-// While a modal is open its focus scope keeps the keyboard inside it, and the page under it cannot be reached by Tab.
-// So the session-ended notice is also mounted inside the topmost open modal, first in its flow, where a keyboard
-// reaches "Sign in again" without the modal closing and its draft going with it. The floating notice announces the
-// ending; the copy is only reached, so it is said once. It follows the modals as they open
-// and close, and leaves none behind.
+// Puts a copy of the session-ended notice inside the topmost open modal. A modal keeps the keyboard inside it, so
+// without the copy "Sign in again" could be reached only by closing the modal and losing what was typed there.
 import { mount, unmount } from 'svelte';
 import type { Attachment } from 'svelte/attachments';
 import SessionEndedNotice from './SessionEndedNotice.svelte';
 
-// A modal only: a popover that names itself a dialog (the bell) keeps no focus scope over the page, so the floating
-// notice is reachable from it and a copy inside it would be a second one.
+// `aria-modal` leaves out a popover with the role `dialog`, which does not keep the keyboard.
 const OPEN_MODAL =
 	'[role="dialog"][aria-modal="true"][data-state="open"], [role="alertdialog"][aria-modal="true"][data-state="open"]';
 

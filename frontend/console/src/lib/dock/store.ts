@@ -1,20 +1,8 @@
 /**
- * WHERE the workbench keeps a person's layout and named views — the one module that decides it.
+ * Keeps a person's workbench layout and named views in `localStorage`, or in memory where the browser refuses storage.
  *
- * In this browser's `localStorage`, one key per signed-in person: `rask-workbench:` and the SHA-256 of
- * the principal's id, so the key never carries the id itself; on a stack that signs nobody in, one
- * fixed key. The value is the last layout and the named views, and nothing else: a layout names only
- * panel ids, a view adds the name the person gave it. No token and no lakehouse data are stored.
- *
- * Sign-out does not clear it, unlike the activity log (`activity.forget()`): a layout is a preference
- * of the person who signs in on this browser again, while the activity log records what they did.
- *
- * Every access is guarded: where storage is refused (a private window, blocked site data, a full
- * quota) the document lives in memory for the page's life, and `persistent` says so.
- *
- * Reads keep three outcomes. `absent`: nothing stored. `ok`. `unreadable`: something is stored and
- * could not be read; it is reported, never replaced by a default, and never written over until the
- * person resets it.
+ * Signing out does not clear them, so the key holds a hash of the person's id, and nothing from the lakehouse may be
+ * stored here. What is stored but cannot be read is not overwritten until the person resets it.
  */
 import type { LayoutConfig } from 'horizon-layout';
 import { readStoredLayout, type LayoutRead } from './layout.ts';
@@ -22,13 +10,12 @@ import { readStoredLayout, type LayoutRead } from './layout.ts';
 const PREFIX = 'rask-workbench:';
 const ANONYMOUS = `${PREFIX}local`;
 
-/** One saved view. `id` is stable across renames; the sidebar addresses views by it. */
 export interface StoredView {
 	readonly id: string;
 	readonly name: string;
-	/** Read with `readStoredLayout` when applied: a view is a stored layout like any other. */
+	/** Unchecked; read it with `readStoredLayout`. */
 	readonly layout: unknown;
-	/** ISO-8601, the order the sidebar lists views in. */
+	/** ISO 8601. */
 	readonly updated: string;
 }
 
@@ -36,7 +23,6 @@ export type ViewsRead =
 	| { readonly status: 'ok'; readonly views: StoredView[] }
 	| { readonly status: 'unreadable'; readonly detail: string };
 
-/** The document under the key. `layout` is kept as stored, so writing views never rewrites it. */
 interface Document {
 	layout?: unknown;
 	views?: unknown;
@@ -53,10 +39,10 @@ type Read = { readonly doc: Document } | { readonly broken: string };
 export class WorkbenchStore {
 	readonly #key: string;
 	readonly #storage: () => Storage;
-	/** The document as this page last read or wrote it; the record itself while storage is refused. */
+	/** What this page last read or wrote, and the only copy while storage is refused. */
 	#doc: Document = {};
 	#persistent = true;
-	/** Told after this page's own reset, which another tab hears as a `storage` event. */
+	/** Called after this page's own reset: the browser sends its `storage` event to the other tabs only. */
 	readonly #resetListeners = new Set<() => void>();
 
 	constructor(key: string, storage: () => Storage) {
@@ -65,16 +51,12 @@ export class WorkbenchStore {
 		this.#read();
 	}
 
-	/** False when this browser refuses storage: the layout and views last until the tab closes. */
+	/** False when the browser refuses storage, so the layout and views are lost when the page closes. */
 	get persistent(): boolean {
 		return this.#persistent;
 	}
 
-	/**
-	 * The stored document as it is NOW. Read on every load and before every write, because another
-	 * tab of the same person writes the same key: a write merges into what is stored, never into what
-	 * this page read earlier.
-	 */
+	/** Reads what is stored now. Every write starts from this, because another tab writes the same key. */
 	#read(): Read {
 		if (!this.#persistent) return { doc: this.#doc };
 		let raw: string | null;
@@ -116,34 +98,27 @@ export class WorkbenchStore {
 		return { status: 'ok', views };
 	}
 
-	/** Store the live layout; the stored views are kept as they are. Refused over a document that is
-	 *  not JSON. */
+	/** False when the stored document is not JSON; nothing is written then. */
 	saveLayout(layout: LayoutConfig): boolean {
 		return this.#update((doc) => ({ ...doc, layout }));
 	}
 
-	/** Store the named views; the stored layout is kept as it is. */
+	/** False when the stored document is not JSON; nothing is written then. */
 	saveViews(views: readonly StoredView[]): boolean {
 		return this.#update((doc) => ({ ...doc, views: [...views] }));
 	}
 
-	/**
-	 * The person's explicit reset of the layout: the stored layout becomes `layout`. A document that is
-	 * not JSON is replaced whole, its views with it, since nothing in it could be shown.
-	 */
+	/** Replaces the stored layout. A document that is not JSON is replaced whole, its views with it. */
 	reset(layout: LayoutConfig): boolean {
 		return this.#update((doc) => ({ ...doc, layout }), true);
 	}
 
-	/** The person's explicit reset of the named views: none are kept, and the layout stays. */
+	/** Deletes every named view. A document that is not JSON is replaced whole, its layout with it. */
 	resetViews(): boolean {
 		return this.#update((doc) => ({ ...doc, views: [] }), true);
 	}
 
-	/**
-	 * Call `listener` when this person's document changes under the page: another tab wrote it, or
-	 * this page reset it. Returns the unsubscribe.
-	 */
+	/** Calls `listener` when another tab writes the document or this page resets it. Returns the unsubscribe. */
 	onChange(listener: () => void): () => void {
 		this.#resetListeners.add(listener);
 		if (typeof window === 'undefined') return () => this.#resetListeners.delete(listener);
@@ -166,8 +141,7 @@ export class WorkbenchStore {
 			try {
 				this.#storage().setItem(this.#key, JSON.stringify(next));
 			} catch {
-				// Refused now (a full quota, site data blocked mid-session): the page keeps working from
-				// memory, and says so.
+				// The browser refused: a full quota, or site data blocked since the page opened.
 				this.#persistent = false;
 			}
 		}
@@ -183,7 +157,7 @@ async function keyFor(principal: string | null): Promise<string> {
 	return `${PREFIX}${hex}`;
 }
 
-/** The store for one person (`principal`, the signed-in subject; null where nobody signs in). */
+/** The store of `principal`, or the one shared store when it is null because sign-in is off. */
 export async function openWorkbenchStore(
 	principal: string | null,
 	storage: () => Storage = () => window.localStorage,
@@ -191,22 +165,21 @@ export async function openWorkbenchStore(
 	try {
 		return new WorkbenchStore(await keyFor(principal), storage);
 	} catch {
-		// No hash to key by (an insecure context has no `crypto.subtle`): memory only.
+		// Without https there is no `crypto.subtle`, so no key: keep everything in memory.
 		return new WorkbenchStore(ANONYMOUS, () => {
 			throw new Error('no storage key');
 		});
 	}
 }
 
-/** The named views' operations, as the sidebar's state model calls them. */
+/** Every write but `reset` is refused, with null or false, while the stored views cannot be read. */
 export interface ViewsStore {
 	list(): Promise<ViewsRead>;
-	/** Create a view, newest first. Returns the stored record, or null when the write was refused. */
 	create(name: string, layout: LayoutConfig): Promise<StoredView | null>;
 	update(id: string, layout: LayoutConfig): Promise<boolean>;
 	rename(id: string, name: string): Promise<boolean>;
 	remove(id: string): Promise<boolean>;
-	/** The person's explicit reset of views that could not be read: none are kept. */
+	/** Deletes every view, also when they cannot be read. */
 	reset(): Promise<boolean>;
 }
 
@@ -215,7 +188,6 @@ const newId = (): string =>
 		? crypto.randomUUID()
 		: `v-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
-/** The views of `store`, each change a read-modify-write that refuses while the views are unreadable. */
 export function viewsOf(
 	store: WorkbenchStore,
 	now = (): string => new Date().toISOString(),

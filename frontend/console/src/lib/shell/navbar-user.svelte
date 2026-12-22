@@ -6,17 +6,8 @@
 	import { Sun, Moon, LogIn, LogOut } from '@lucide/svelte';
 	import type { NavUser } from './nav-config.ts';
 
-	// The shell's identity and theme control, at the right of the top row: an avatar trigger and its
-	// dropdown (identity, theme toggle, the auth control). Context-free (no sidebar
-	// dependency) so it renders on every page. The
-	// identity flows in as a plain prop from the app's root layout load (single-sourced via
-	// the console's sessionToUser) — the shell never imports app data.
-	//
-	// `authEnabled` drives the auth affordance: off → the local identity,
-	// no auth UI; on + signed in → identity + Sign out; on + signed out (user null) → a "Sign in" prompt.
-	// Signing in is the app's own `/auth/login` page. Signing out is an ACT, handed in as `onsignout`: it is
-	// no page and no link, so nothing a person is sent to (a link in a mail, an image on another site) can
-	// sign them out.
+	// The account menu: who is signed in, the theme, and sign in or sign out. Signing out is a callback and has no
+	// address, so that no link from elsewhere can sign somebody out.
 	let {
 		user = null,
 		authEnabled = false,
@@ -30,16 +21,13 @@
 	} = $props();
 
 	const signedIn = $derived(!!user);
-	// The identity shown on the trigger. NEVER invented: in a governance UI the point is knowing who
-	// you are, so a signed-out reader is shown as signed out in both auth modes; only the cue differs
-	// (a live sign-in link, or a statement that this stack signs nobody in).
 	const identity = $derived(
 		user ??
 			(authEnabled
 				? { name: 'Sign in', email: 'not signed in', initials: '?' }
 				: { name: 'Not signed in', email: 'auth disabled on this stack', initials: '—' }),
 	);
-	// Return to the app the user signed in from (validated as a local path in the login route).
+	// The login page checks that the path is a local one.
 	const loginHref = $derived(`/auth/login?redirect=${encodeURIComponent(pathname || '/')}`);
 </script>
 
@@ -79,7 +67,6 @@
 					Sign out
 				</DropdownMenu.Item>
 			{:else}
-				<!-- Returns here after the round-trip. -->
 				<DropdownMenu.Item>
 					{#snippet child({ props })}
 						<a {...props} href={loginHref}>

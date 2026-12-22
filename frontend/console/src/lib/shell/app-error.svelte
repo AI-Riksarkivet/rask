@@ -1,9 +1,7 @@
 <script lang="ts">
 	import { TriangleAlert } from '@lucide/svelte';
 
-	// Shared error state for every app's +error.svelte, so a failed route in any
-	// page degrades to the SAME branded page (resilient-page principle) instead of a blank
-	// document or a per-app one-off. The app's +error.svelte passes page.status/page.error.
+	// The error page.
 	let {
 		status = 500,
 		heading = 'Something went wrong',
@@ -11,7 +9,7 @@
 		home = '/',
 	}: {
 		status?: number;
-		/** The page's one h1, in words: what happened, not its code. */
+		/** What happened, in words; the status is shown on its own. */
 		heading?: string;
 		message?: string;
 		home?: string;

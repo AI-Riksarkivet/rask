@@ -1,7 +1,4 @@
-// The catalog's contract read (ADR 0212) for the two mock catalogs (`mock-catalog.ts` and
-// `admin/mock-catalog.ts`): an unseeded `contract/describe` answers as the catalog does for a table that
-// holds no contract, `contract: null`. A spec that means a contract, or a refusal, seeds the door's
-// answer, which the mocks serve first.
+// Both mock catalogs answer that a table has no contract, unless a test sets another answer.
 
 const DESCRIBE = /^\/management\/v1\/table\/([^/]+)\/contract\/describe$/;
 

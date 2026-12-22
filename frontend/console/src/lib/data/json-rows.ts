@@ -1,23 +1,18 @@
 import { Int64, Table, tableToIPC, vectorFromArray, type Vector } from 'apache-arrow';
 import * as v from 'valibot';
 
-// JSON rows typed in a form → an Arrow IPC stream, for the catalog's create and insert doors. JSON has
-// one number type, and apache-arrow's own inference (`tableFromJSON`) reads every number as Float64; on
-// a create the first rows fix the table's schema for good, so a column whose every value is a whole
-// number in the safe integer range is written as Int64. Every other column keeps apache-arrow's
-// inference. An insert is cast to the table's schema by the catalog, so the same encoding serves it.
-// Encoding builds no code at runtime: the null check apache-arrow's builders use is the closure
-// `patches/apache-arrow@21.2.0.patch` puts in place of a compiled function, which the console's CSP
-// would refuse.
+// JSON rows typed in a form, as Arrow. apache-arrow reads every JSON number as Float64, and a create's first rows
+// fix the table's schema, so a column of whole numbers is written as Int64.
+//
+// This works under the console's CSP only because `patches/apache-arrow@21.2.0.patch` replaces a function that
+// apache-arrow compiles at runtime.
 
-/** Rows as a form takes them: a non-empty JSON array of objects. */
 const RowsSchema = v.pipe(
 	v.array(v.record(v.string(), v.unknown()), 'expected a JSON array of row objects'),
 	v.minLength(1, 'expected at least one row'),
 );
 export type JsonRows = v.InferOutput<typeof RowsSchema>;
 
-/** The rows in `text`, or why they are not rows. */
 export function parseJsonRows(
 	text: string,
 ): { ok: true; rows: JsonRows } | { ok: false; reason: string } {
@@ -48,14 +43,14 @@ function columnVector(values: unknown[]): Vector {
 	return vectorFromArray(values);
 }
 
-/** The column names in first-seen order across every row, as `tableFromJSON` takes them. */
+/** Every key of any row, in first-seen order. */
 function columnNames(rows: JsonRows): string[] {
 	const names = new Set<string>();
 	for (const row of rows) for (const key of Object.keys(row)) names.add(key);
 	return [...names];
 }
 
-/** The Arrow table for `rows`, a column per key. */
+/** A column per key; a row without the key gets null. */
 export function rowsToTable(rows: JsonRows): Table {
 	const columns: Record<string, Vector> = {};
 	for (const name of columnNames(rows))

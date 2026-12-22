@@ -1,29 +1,15 @@
-// The SCHEMA graph — types and relations, with no tuples involved.
-//
-// The data graph next door answers "who has access to what right now". This answers "what CAN grant
-// what, ever" — a property of the model, true before a single tuple exists. Both are needed and neither
-// substitutes: a cascade you cannot see is the reason a surprising grant is surprising.
-//
-// Written because the reference implementations get this wrong in a specific, checkable way. OpenFGA's
-// own Types Previewer walks `type_definitions` and emits edges for `computedUserset` only — it draws
-// NO edge for `tupleToUserset` (`X from Y`) and none for `intersection` or `difference` children. Its
-// maintainers say so (openfga/openfga discussion #299: "our current visualization predates the 1.1
-// schema"). In THIS model `X from Y` is the entire containment cascade — project → warehouse →
-// namespace → table — so a previewer that omits it draws a model with the spine removed.
-//
-// Parsed from the DSL text rather than the compiled JSON on purpose: the DSL is what a human edits and
-// what `GET /management/v1/access/model` already serves, so the picture is of the file you would change.
+// The authorization model as a graph of types and relations, drawn from the DSL text the catalog serves
+// (`GET /management/v1/access/model`). It shows which relation can grant which, whatever tuples exist.
 
 import type { BuiltGraph, GraphEdge, GraphNode } from './graph';
 
-/** How one relation is satisfied. The operator IS the information — flattening these to a plain edge
- *  is precisely what makes an excluded subject look granted. */
+/** How one relation is satisfied. */
 export type RelationEdgeKind =
-	| 'assignable' // `[user]` — a tuple can be written directly
-	| 'implies' // `or writer` — a same-object rung (computedUserset)
-	| 'from-parent' // `or owner from parent` — tupleToUserset, the cascade
-	| 'requires' // `and member` — intersection
-	| 'excludes'; // `but not banned` — difference
+	| 'assignable' // `[user]`
+	| 'implies' // `or writer`
+	| 'from-parent' // `or owner from parent`
+	| 'requires' // `and member`
+	| 'excludes'; // `but not banned`
 
 const KIND_LABEL: Record<RelationEdgeKind, string> = {
 	assignable: 'assignable',
@@ -41,13 +27,11 @@ export type ParsedRelation = {
 	assignable: string[];
 	/** Same-object rungs this relation inherits from (`or owner`). */
 	implies: string[];
-	/** `[relation, viaRelation]` pairs — `owner from parent` is `['owner', 'parent']`. */
+	/** `owner from parent` is `['owner', 'parent']`. */
 	fromParent: [string, string][];
-	/** Intersection operands (`and`). */
 	requires: string[];
-	/** Difference operands (`but not`). */
 	excludes: string[];
-	/** Conditions a direct tuple may carry — `[user with non_expired_grant]`. */
+	/** Conditions a direct tuple may carry: `[user with non_expired_grant]`. */
 	conditions: string[];
 };
 
@@ -66,23 +50,14 @@ const EMPTY_RELATION = (name: string): ParsedRelation => ({
 	conditions: [],
 });
 
-/**
- * Parse the OpenFGA DSL into types + relations.
- *
- * Hand-written rather than pulled from a parser dependency: the estate already regex-scrapes `type`
- * lines out of this same text (`parseModelTypes`), the grammar in play is a handful of line shapes,
- * and a 1 MB ANTLR grammar to draw a picture is not a trade this bundle makes. It is deliberately
- * TOLERANT — an unrecognised clause is skipped, never thrown on, because a model that gains syntax
- * should degrade to a slightly-incomplete diagram and not a blank page with an error.
- */
+/** Parse the OpenFGA DSL. A clause it does not know is skipped, so new syntax leaves the graph incomplete
+ *  without an error. */
 function parseModel(dsl: string): ParsedType[] {
 	const types: ParsedType[] = [];
 	let current: ParsedType | null = null;
 
 	for (const raw of dsl.split('\n')) {
-		// Strip comments, but ONLY where `#` starts one — after whitespace or at line start. A naive
-		// `split('#')` truncates `[user, role#assignee, …]` at the userset, which silently emptied every
-		// relation that accepts a role and made the whole graph look like it had no assignable rungs.
+		// A `#` starts a comment only after whitespace or at the line's start: `role#assignee` holds one too.
 		const line = raw.replace(/(^|\s)#.*$/, '$1').trimEnd();
 		const typeMatch = /^type\s+(\S+)\s*$/.exec(line.trim());
 		if (typeMatch?.[1]) {
@@ -102,7 +77,7 @@ function parseModel(dsl: string): ParsedType[] {
 		if (!name || !body) continue;
 		const relation = EMPTY_RELATION(name);
 
-		// `[user, role#assignee, user with non_expired_grant]` — the direct-assignment bracket.
+		// `[user, role#assignee, user with non_expired_grant]`
 		const bracket = /\[([^\]]*)\]/.exec(body);
 		if (bracket?.[1]) {
 			for (const entry of bracket[1]
@@ -120,21 +95,18 @@ function parseModel(dsl: string): ParsedType[] {
 		// Everything after the bracket is the rewrite expression.
 		const rest = body.replace(/\[[^\]]*\]/, ' ');
 
-		// `but not X` first — it binds the operand that follows it, and scanning for `or`/`and` before
-		// removing it would file an EXCLUSION under whichever operator happened to precede it.
+		// `but not X` goes first, or its operand would be read as one of the `or` or `and` before it.
 		for (const m of rest.matchAll(/\bbut\s+not\s+([A-Za-z0-9_]+)/g)) {
 			if (m[1] && !relation.excludes.includes(m[1])) relation.excludes.push(m[1]);
 		}
 		const withoutExclusions = rest.replace(/\bbut\s+not\s+[A-Za-z0-9_]+/g, ' ');
 
-		// `X from Y` — the cascade. Matched BEFORE the bare-rung scan so `owner from parent` is not
-		// also filed as a same-object `implies: owner`, which would draw a self-loop that does not exist.
+		// `X from Y` goes before the bare rungs, or `owner from parent` would also imply this object's `owner`.
 		for (const m of withoutExclusions.matchAll(/\b([A-Za-z0-9_]+)\s+from\s+([A-Za-z0-9_]+)/g)) {
 			if (m[1] && m[2]) relation.fromParent.push([m[1], m[2]]);
 		}
 		const withoutFrom = withoutExclusions.replace(/\b[A-Za-z0-9_]+\s+from\s+[A-Za-z0-9_]+/g, ' ');
 
-		// `and X` → intersection; a bare rung after `or` (or alone) → implication.
 		for (const m of withoutFrom.matchAll(/\band\s+([A-Za-z0-9_]+)/g)) {
 			if (m[1] && !relation.requires.includes(m[1])) relation.requires.push(m[1]);
 		}
@@ -149,30 +121,17 @@ function parseModel(dsl: string): ParsedType[] {
 	return types;
 }
 
-/** Node id for a type, and for one of its relations. Namespaced so a type named like a relation cannot
- *  collide with it. */
 const typeNodeId = (type: string): string => `type:${type}`;
 const relationNodeId = (type: string, relation: string): string => `rel:${type}.${relation}`;
 
-/**
- * Lay the parsed model out as a graph.
- *
- * Types stack in one column, their relations in the next (see the note in the body for why not one
- * column per type). Edges carry the OPERATOR, so `owner from parent` draws as a labelled hop to the
- * parent type's relation rather than vanishing — the omission that makes the official previewer unable
- * to show this model's spine.
- */
+/** The model as a graph: types in one column, their relations in the next, and each edge labelled with its
+ *  operator. One column per type would be wider than `fitView` can show legibly. */
 export function buildModelGraph(dsl: string): BuiltGraph {
 	const parsed = parseModel(dsl);
 	const nodes = new Map<string, GraphNode>();
 	const edges: GraphEdge[] = [];
 	const byType = new Map(parsed.map((t) => [t.name, t]));
 
-	// TWO columns, not one per type: every type in layer 0, every relation in layer 1, stacked. A
-	// column-per-type layout is the obvious reading of "types are columns" and it is wrong at this
-	// model's size — ten types at ~550 px apart is a 5.5 k-pixel canvas, and `fitView` answers that by
-	// zooming out until nothing is legible. The layered placer's barycentre pass keeps each type
-	// vertically near the relations that point at it, which is the alignment that actually helps.
 	parsed.forEach((type) => {
 		nodes.set(typeNodeId(type.name), {
 			id: typeNodeId(type.name),
@@ -188,8 +147,7 @@ export function buildModelGraph(dsl: string): BuiltGraph {
 				id,
 				fgaType: type.name,
 				label: relation.name,
-				// A relation nobody can write a tuple for is DERIVED — it is computed by the model. Marking
-				// it distinctly is the schema-side twin of the grant dialog refusing to offer a `can_*`.
+				// A relation no tuple can name is computed by the model, and is drawn dimmed.
 				role: relation.assignable.length ? 'subject' : 'dim',
 				depth: 1,
 				via: relation.conditions.length ? `conditional (${relation.conditions.join(', ')})` : null,
@@ -230,8 +188,7 @@ export function buildModelGraph(dsl: string): BuiltGraph {
 					link(relationNodeId(type.name, other), 'excludes');
 				}
 			}
-			// The cascade. `owner from parent` means: follow this type's `parent` relation to whatever it
-			// points at, and read `owner` THERE. So the edge lands on the target type's own relation.
+			// `owner from parent` reads `owner` on the types this type's `parent` may point at.
 			for (const [wanted, via] of relation.fromParent) {
 				const viaRelation = byType.get(type.name)?.relations.find((r) => r.name === via);
 				for (const targetType of viaRelation?.assignable ?? []) {
@@ -255,11 +212,8 @@ export function buildModelGraph(dsl: string): BuiltGraph {
 	return { nodes: nodeList, edges, typeCounts, relationCounts };
 }
 
-/**
- * The relations the model defines on `type`, in the DSL's order. With `assignableOnly`, only the
- * directly-assignable ones: a `define x: [ ... ]` line declares direct assignment, whereas a
- * `define x: y or z` line is derived and the catalog refuses to write it.
- */
+/** The relations the model defines on `type`, in the DSL's order. With `assignableOnly`, only those a tuple may
+ *  name (`define x: [ ... ]`); the catalog refuses to write any other. */
 export function definedRelations(dsl: string, type: string, assignableOnly = false): string[] {
 	const lines = dsl.split('\n');
 	const start = lines.findIndex((line) => new RegExp(`^\\s*type\\s+${type}\\s*$`).test(line));
@@ -280,11 +234,8 @@ export function definedRelations(dsl: string, type: string, assignableOnly = fal
  *  usersets (`role:x#assignee`), on the object types whose relations admit that form. */
 export type SubjectForm = { relation: string | null; objectTypes: string[] };
 
-/**
- * The forms a subject of `type` may take in a stored tuple, each with the object types that admit it,
- * read off the model's direct-assignment brackets (`[user, role#assignee]`): what to ask the tuples door
- * for to find everything a node holds, one hop out, without reading the whole store.
- */
+/** The forms a subject of `type` may take in a stored tuple: what to ask the tuples door for to find
+ *  everything a node holds directly. */
 export function subjectForms(dsl: string, type: string): SubjectForm[] {
 	const forms = new Map<string | null, Set<string>>();
 	for (const object of parseModel(dsl)) {

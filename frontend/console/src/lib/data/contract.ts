@@ -1,12 +1,6 @@
 /**
- * A TABLE'S DATA CONTRACT (ADR 0212): the ODCS v3 document its owner set at the catalog's
- * `contract/set` door, naming the columns the table's consumers rely on. The catalog holds every commit
- * to the table to it. The console reads it through `contract/describe` and shows it; it writes none.
- *
- * The response envelope mirrors the catalog's generated contract (`#lib/api/mirrors.ts`). The
- * document inside it is ODCS, which the generated type leaves open (`{[key: string]: unknown}`): the
- * schema below reads the fields the console shows and drops the rest, and the catalog validated the
- * whole document when it was set.
+ * A table's data contract: the ODCS v3 document its owner set, whose columns every commit must keep. The
+ * console only shows it.
  */
 import * as v from 'valibot';
 import type { components } from '#lib/api/generated/catalog.ts';
@@ -51,7 +45,7 @@ export const ContractResponseSchema = mirrors<ContractWire, 'contract'>()(
 	v.object({
 		table: v.string(),
 		uuid: v.string(),
-		// The document is ODCS, which the model leaves open; the console reads the fields it shows.
+		// The generated type leaves the document open, so this names the fields the console shows.
 		contract: v.optional(v.nullable(ContractDocumentSchema)),
 		set_by: v.optional(v.nullable(v.string())),
 		set_at: v.optional(v.nullable(v.string())),
@@ -59,7 +53,7 @@ export const ContractResponseSchema = mirrors<ContractWire, 'contract'>()(
 );
 export type ContractResponse = v.InferOutput<typeof ContractResponseSchema>;
 
-/** One column the contract names, flattened: a nested field is named by its dotted path. */
+/** One column the contract names; a nested field has a dotted path (`address.city`). */
 export type ContractColumn = {
 	path: string;
 	physicalType: string | null;
@@ -67,8 +61,7 @@ export type ContractColumn = {
 	primaryKey: boolean;
 };
 
-/** Every property of the document's schema objects, depth first, each nested one under its parent's
- *  path, so `address.city` reads as Lance names a nested field. */
+/** Every column of the document, each nested one after its parent. */
 export function contractColumns(document: ContractDocument): ContractColumn[] {
 	const out: ContractColumn[] = [];
 	const walk = (properties: readonly ContractProperty[], prefix: string): void => {

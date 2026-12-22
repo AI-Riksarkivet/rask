@@ -1,5 +1,5 @@
 <script lang="ts">
-	/** The catalog's commit feed from the workbench's one feed, newest first. */
+	// The newest commits the reader may see.
 	import { formatZoned } from '@ui-kit/core/utils';
 	import * as Alert from '@ui-kit/core/alert';
 	import { Chip } from '@ui-kit/core/chip';

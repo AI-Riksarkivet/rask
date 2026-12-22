@@ -2,14 +2,7 @@
 	import Link from '#lib/Link.svelte';
 	import { resolve } from '$app/paths';
 	import { goto } from '$app/navigation';
-	// `/projects/<p>` — ONE project's Overview (ADR 0236): the place a reader is in. Its summary (a
-	// search over its namespaces and tables, its admins, hierarchy, labels, latest commits, policies and
-	// lifecycle), and its warehouses, namespaces and tables as tabs, each a list of the project's own
-	// with the writes it offers. The summary lists no warehouses of its own: the Warehouses tab lists
-	// them with their controls, and the hierarchy and the sidebar's tree draw them. Every level below
-	// links to its page under this project.
-	//
-	// Gated by the catalog; every degrade state is named honestly rather than collapsed into "empty".
+	// A project's start page: a summary, and its warehouses, namespaces and tables as tabs.
 	import { FolderKanban } from '@lucide/svelte';
 	import * as Alert from '@ui-kit/core/alert';
 	import * as Empty from '@ui-kit/core/empty';
@@ -37,9 +30,8 @@
 
 	const project = $derived(page.params.project ?? '');
 
-	/** The Overview's tabs: its summary, then the project's warehouses, namespaces and tables. */
 	const TABS = ['overview', 'warehouses', 'namespaces', 'tables'];
-	// The tab is the address's (`?tab=`), so a tab is linkable, reload-stable and back-button-able.
+	// The open tab is `?tab=`, so that it can be linked to.
 	const tab = $derived.by(() => {
 		const wanted = page.url.searchParams.get('tab') ?? 'overview';
 		return TABS.includes(wanted) ? wanted : 'overview';
@@ -53,14 +45,10 @@
 		void goto(url, { replace: true, reset: false });
 	}
 
-	// The graph is a map: every level below the project links to its page under this project.
-	// `project` returns null: from `/projects/<id>`, the project level IS this page.
+	// The project itself gets no link, because it is this page.
 	const levelHref: HierarchyHref = (level) =>
 		level.level === 'project' ? null : objectHref(project, level.level, level.id);
 
-	// The project's record first; its policies and events only once there is a project to read them for,
-	// since a project the catalog does not show this caller has neither. Each read is one instance per
-	// project, so a navigation reads the new project's with no latest-wins guard to hand-write.
 	const projectRead = $derived(fetchProject(project));
 	const answer = $derived(projectRead.current);
 	const detail = $derived(answer?.ok ? answer.data : null);
@@ -68,13 +56,12 @@
 	const settled = $derived(answer !== undefined);
 
 	const unauthorized = $derived(detail === null && settled && lastStatus === 401);
-	// A 403 and a 404 read the same: the catalog keeps a project's existence to itself.
+	// The same words for a 403 and a 404, so that they do not tell that the project exists.
 	const missing = $derived(detail === null && settled && [403, 404].includes(lastStatus));
 	const offline = $derived(
 		detail === null && settled && ![200, 401, 403, 404].includes(lastStatus),
 	);
 
-	// Read once the project is there to read them for.
 	const visible = $derived(detail !== null);
 	const reads = $derived(visible ? { policies: fetchProjectPolicies(project) } : null);
 	const warehouseIds = $derived(detail?.warehouses.map((w) => w.id) ?? []);
@@ -99,11 +86,6 @@
 			</Alert.Title>
 		</Alert.Root>
 	{:else if missing}
-		<!-- A project exists when its own entry does, not because a warehouse names it: one created
-		     through POST /management/v1/projects may have no warehouse yet. The catalog answers a reader
-		     who is neither an estate observer nor a member of the project exactly as it answers a
-		     project that does not exist (404), so this says both, and tells the two apart for no one. A
-		     project has no ancestor to send the reader to. -->
 		<Empty.Root size="sm" align="start" data-testid="project-not-visible">
 			<Empty.Title>
 				No project <code class="font-mono">{project}</code> that you can see: it does not exist, or you
@@ -111,8 +93,7 @@
 			</Empty.Title>
 		</Empty.Root>
 	{:else if offline}
-		<!-- status 0 is an unreachable catalog (§1.0), where no server answered at all — printing
-		     "HTTP 0" would name a status nothing sent. -->
+		<!-- Status 0 means that nothing answered, so there is no HTTP status to print. -->
 		<Alert.Root variant="destructive" size="sm" class="text-sm">
 			<Alert.Title
 				>The catalog could not be reached{lastStatus === 0
@@ -130,6 +111,7 @@
 			{#key project}
 				<NamespaceRegistry
 					{project}
+					warehouses={warehouseIds}
 					label={labelFilterOf(page.url)}
 					onlabelchange={(label) => void showLabel(page.url, label)}
 				/>
@@ -138,6 +120,7 @@
 			{#key project}
 				<TableRegistry
 					{project}
+					warehouses={warehouseIds}
 					label={labelFilterOf(page.url)}
 					onlabelchange={(label) => void showLabel(page.url, label)}
 				/>
@@ -155,8 +138,6 @@
 					</Empty.Root>
 				{:else}
 					<div class="flex flex-wrap gap-1.5">
-						<!-- Each admin as its principal key, what a grant names and the reader pastes; a role's
-						     userset stays whole. -->
 						{#each detail.admins as a (a)}<Subject
 								value={principalKey(a)}
 								class="bg-muted border-success/45 rounded-sm border px-1.5"
@@ -165,10 +146,6 @@
 				{/if}
 			</section>
 
-			<!-- The relationship the estate is built on — project › warehouse › namespace › table — drawn
-		     under the project's own summary, which stays on the first screen. The view
-		     (`#lib/flow/hierarchy`) takes the two level reads as async props, so the catalog's gate is
-		     enforced against this user's bearer. -->
 			<section class="mb-7">
 				<h2 class="mb-2 text-sm">Hierarchy</h2>
 				<ProjectHierarchy
@@ -180,8 +157,7 @@
 				/>
 			</section>
 
-			<!-- The labels this project defines, which its objects' owners attach (ADR 0211). Keyed by the
-		     project, so a form opened on one project cannot carry its draft into the next. -->
+			<!-- The key drops an open form's draft when another project is opened. -->
 			{#key project}
 				<ProjectLabels {project} />
 			{/key}
@@ -194,7 +170,6 @@
 				</p>
 			</section>
 
-			<!-- #65 the tenant's maintenance plane, keyed by the project so a draft never crosses tenants. -->
 			{#key project}
 				<ProjectMaintenance {project} read={reads.policies} />
 			{/key}

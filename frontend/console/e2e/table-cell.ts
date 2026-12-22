@@ -1,10 +1,6 @@
 import type { Locator, Page } from '@playwright/test';
 
-/**
- * The cell of `row` under the column headed `header`, in the table that has that column: found by the
- * header's name, so a spec does not break, or read the wrong cell, when a column is added or moved.
- * `row` is text the row holds, or an element inside it (a link a list names its row by).
- */
+/** The cell of `row` in the column with the heading `header`. `row` is a text in the row or an element inside it. */
 export async function cellUnder(
 	page: Page,
 	row: string | Locator,
@@ -19,7 +15,6 @@ export async function cellUnder(
 	);
 	const column = headers.indexOf(header.toLowerCase());
 	if (column < 0) throw new Error(`no column headed "${header}": ${headers.join(', ')}`);
-	// `tr`, not the row role: a list whose rows open a drawer gives each row the button role.
 	const rows = table.locator('tr');
 	return (typeof row === 'string' ? rows.filter({ hasText: row }) : rows.filter({ has: row }))
 		.getByRole('cell')

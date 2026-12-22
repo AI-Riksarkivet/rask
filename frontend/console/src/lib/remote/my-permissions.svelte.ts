@@ -1,10 +1,7 @@
 /**
- * The caller's own verdicts, for the page's life: a page asks for the (relation, object) pairs its
- * visible rows offer writes for (`judge`), the pairs not yet asked go to the catalog's batch self-view
- * in as few calls as it takes (`planCalls`: one for a page of rows), and every answer is held here, so
- * a page that comes back to a row asks nothing again. A write control renders only on a verdict that
- * allows it (`verdictOf`): a pair still out, or one whose call failed, offers none, and the failure is
- * said where the control would be.
+ * What the signed-in person may do on the objects a page shows. Ask with `judge` and show a write control only when
+ * `gateOf` answers `allowed`. Each question is asked once and its answer kept until the page is loaded again, so a grant
+ * made meanwhile does not show.
  */
 import * as v from 'valibot';
 import { SvelteMap } from 'svelte/reactivity';
@@ -30,7 +27,6 @@ const BatchSchema = mirrors<Wire['MyPermissionsBatchResponse']>()(
 	}),
 );
 
-/** What the caller may do about one (relation, object) pair. */
 export type Verdict =
 	| { state: 'pending' }
 	| { state: 'answered'; allowed: boolean }
@@ -40,9 +36,7 @@ const objectKey = (kind: SelfViewKind, id: string): string => `${kind}\u0000${id
 const pairKey = (kind: SelfViewKind, id: string, relation: string): string =>
 	`${objectKey(kind, id)}\u0000${relation}`;
 
-/** Each pair's verdict once its call returned. */
 const verdicts = new SvelteMap<string, Verdict>();
-/** The pairs asked in this page's life. Plain: asking renders nothing until the call returns. */
 const asked = new Set<string>();
 
 async function send(items: PermissionItem[]): Promise<void> {
@@ -77,10 +71,7 @@ async function send(items: PermissionItem[]): Promise<void> {
 	}
 }
 
-/**
- * Ask for every pair of `items` not asked yet in this page's life, in one call for a page of rows.
- * Call it from an effect over the rows a page shows; the verdicts arrive through {@link verdictOf}.
- */
+/** Asks for what was not asked yet. Call it from an effect over the rows on screen. */
 export function judge(items: readonly PermissionItem[]): void {
 	const fresh: PermissionItem[] = [];
 	for (const { kind, id, relations } of items) {
@@ -99,21 +90,18 @@ export function judge(items: readonly PermissionItem[]): void {
 	}
 }
 
-/** The verdict on `relation` over one object: pending until its call returns. Reactive. */
 export function verdictOf(kind: SelfViewKind, id: string, relation: string): Verdict {
 	return verdicts.get(pairKey(kind, id, relation)) ?? { state: 'pending' };
 }
 
-/** Whether a write control renders: once every relation it needs is answered, `allowed` when each
- *  is held and `refused` otherwise; `unanswered` with the reason when a needed verdict's call failed;
- *  `pending` while any is still out. Only `allowed` renders the control. */
+/** `unanswered` means that the call failed. */
 export type Gate =
 	| { state: 'pending' }
 	| { state: 'allowed' }
 	| { state: 'refused' }
 	| { state: 'unanswered'; reason: string };
 
-/** The gate of a write that needs every one of `relations` on the object. Reactive. */
+/** Whether the reader may make a write that needs every one of `relations` on the object. */
 export function gateOf(kind: SelfViewKind, id: string, relations: readonly string[]): Gate {
 	let refused = false;
 	for (const relation of relations) {

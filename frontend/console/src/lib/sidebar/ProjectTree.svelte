@@ -1,10 +1,6 @@
 <script lang="ts">
-	// The open project's warehouses, as a tree the reader expands (`@ui-kit/core/file-tree`): each
-	// warehouse opens into its namespaces, and each namespace into its own namespaces and its tables. Each
-	// level is read when it opens, one listing per expand, from the doors the pages already use (the
-	// project's record, the spec's ListNamespaces and ListTables), so a closed tree costs one read and a
-	// deep project is never walked whole. Every row is a link to its object's page; the page on screen is
-	// the selected row, and every level above it opens by itself until the reader closes it.
+	// The open project's warehouses, namespaces and tables as a tree of links. A level is read when it is opened, and the
+	// levels above the current page open by themselves.
 	import { ChevronRight, Database, Folder, FolderOpen, Warehouse } from '@lucide/svelte';
 	import * as Alert from '@ui-kit/core/alert';
 	import * as Collapsible from '@ui-kit/core/collapsible';
@@ -25,7 +21,7 @@
 	const read = $derived(fetchProject(project));
 	const answer = $derived(read.current);
 
-	/** The node of the object the page shows: the selected row. */
+	/** The row of the current page. */
 	const current = $derived(
 		page.params['table'] !== undefined
 			? nodeOf('table', page.params['table'])
@@ -36,7 +32,7 @@
 					: null,
 	);
 
-	// What the reader opened or closed holds; every level above the page on screen is open otherwise.
+	// What the reader opened or closed; it wins over the levels that open by themselves.
 	let chosen = $state<Record<string, boolean>>({});
 	const expandedIds = $derived({
 		...Object.fromEntries(ancestorNodes(current).map((id) => [id, true])),
@@ -50,8 +46,8 @@
 		chosen = { ...chosen, ...Object.fromEntries(changed) };
 	}
 
-	// The reads of every level ever opened, made here and read below: a derived that made a read and read
-	// its answer would never see the answer land, since state a derived creates is not tracked by it.
+	// The reads and their answers are in separate deriveds, because a derived does not track the state of a read that it
+	// created itself.
 	const reads = $derived(
 		new Map(
 			Object.keys(expandedIds).map((node) => {
@@ -76,7 +72,6 @@
 		};
 	}
 
-	/** A warehouse or namespace: a folder whose children are its listings' answers once both are in. */
 	function folderNode(kind: 'warehouse' | 'namespace', id: string): FileTreeNode<TreeKind> {
 		const node = nodeOf(kind, id);
 		const base: FileTreeNode<TreeKind> = {
@@ -111,7 +106,6 @@
 	);
 
 	const sidebar = useSidebar();
-	/** The mobile sheet closes once the reader picks a page in it. */
 	function picked(): void {
 		if (sidebar.isMobile) sidebar.setOpenMobile(false);
 	}
@@ -132,8 +126,7 @@
 	{/if}
 {/snippet}
 
-<!-- The row is the list's item and holds the collapsible, so every child of the sidebar's list is an
-     `li`. -->
+<!-- The menu item is outermost, because the sidebar's `ul` may hold only `li`. -->
 <Sidebar.MenuItem>
 	<Collapsible.Root {open} onOpenChange={(next) => (groupChosen = next)} class="group/tree">
 		<Collapsible.Trigger>

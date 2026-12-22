@@ -1,8 +1,6 @@
 <script lang="ts">
-	// What a page says when its sign-in has ended and could not be renewed: nothing more can be read or saved, what
-	// was typed is still there, and signing in again is the person's choice. `floating` sets it above the page; in a
-	// modal it sits in the modal's own flow, first, where the modal's keyboard trap still reaches it. Only one copy is
-	// `announced`: the modal's is a named group, reached by the keyboard but not said a second time.
+	// Says that the sign-in has ended and offers to sign in again. When a modal is open there are two copies; only one may
+	// be `announced`, or a screen reader says it twice.
 	import * as Alert from '@ui-kit/core/alert';
 	import { Button } from '@ui-kit/core/button';
 	import { cn } from '@ui-kit/core/utils';

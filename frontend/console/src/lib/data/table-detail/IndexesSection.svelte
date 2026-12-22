@@ -1,11 +1,6 @@
 <script lang="ts">
-	// #73 index management — list + drop. The catalog builds no index: `create_index` and
-	// `create_scalar_index` answer 406 naming the bring-your-own path, so an index is built (or
-	// rebuilt) by the caller's own compute against the table, and appears here once committed. Drop
-	// stays a catalog route, gated at writer access (can_write_data), behind the index's name, typed.
-	//
-	// Split out of TableDetail.svelte (#98). Mounted under the parent's `{#key table}`, so the
-	// instance never survives a navigation.
+	// A table's indexes, each with a drop, which needs `can_write_data`. There is no create: the catalog builds no index
+	// and answers 406, so an index is built on the reader's own compute.
 	import * as Alert from '@ui-kit/core/alert';
 	import { Badge } from '@ui-kit/core/badge';
 	import { Button } from '@ui-kit/core/button';
@@ -27,7 +22,7 @@
 
 	let ixBusy = $state(false);
 	let ixError = $state<string | null>(null);
-	/** The index whose drop waits for its name, typed; null while no drop is asked for. */
+	/** The index whose drop is being confirmed. */
 	let dropping = $state<string | null>(null);
 	let confirmOpen = $state(false);
 
@@ -45,7 +40,7 @@
 		try {
 			const res = await dropTableIndex({ table, name });
 			if (res.ok) {
-				// Closed on success only: a refusal stays beside the typed name, where it can be read.
+				// Closed only here: a refusal is shown in the dialog.
 				confirmOpen = false;
 				await onchanged();
 			} else if (res.status === 401) {
@@ -61,7 +56,6 @@
 	}
 </script>
 
-<!-- Shown in the Settings panel, whose title names it, so it carries no heading of its own. -->
 <section class="mb-5">
 	{#if indexes.length === 0}
 		<Empty.Root size="sm" align="start" class="py-0">

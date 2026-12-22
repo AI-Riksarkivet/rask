@@ -18,7 +18,7 @@ describe('planCalls', () => {
 		const names = Array.from({ length: NAMES_PER_CALL + 1 }, (_, i) => namespace(i));
 		expect(planCalls(names).map((c) => c.length)).toEqual([NAMES_PER_CALL, 1]);
 
-		// A warehouse is asked by id, so only pairs bound it: 9 relations and its visibility, 10 a call.
+		// Only pairs bound a warehouse, which is asked by id: 9 relations and its visibility are 10.
 		const relations = Array.from({ length: 9 }, (_, i) => `can_r${i}`);
 		const warehouses = Array.from({ length: PAIRS_PER_CALL / 10 + 1 }, (_, i) => ({
 			kind: 'warehouse' as const,

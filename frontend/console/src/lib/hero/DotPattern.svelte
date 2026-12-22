@@ -3,15 +3,7 @@
 	import { gsap } from 'gsap';
 	import { cn } from '@ui-kit/core/utils';
 
-	// A field of dots, drawn once as an SVG <pattern> and tiled by the browser — the whole background
-	// is ONE <rect>, not N circles, so the DOM cost does not grow with the panel. Ported from the
-	// sv-animations component of the same name; the reference's glow is a per-dot fade, which here is
-	// a small pool of overlay dots tweened by GSAP rather than a CSS animation per element.
-	//
-	// THEME-AWARE BY CONSTRUCTION: every dot is `fill="currentColor"`, so the colour comes from the
-	// `text-*` utility a caller sets and re-resolves under `.dark` with no second code path. This is
-	// why the component takes no colour prop — a prop would be a second source of truth that could
-	// only go stale against the tokens.
+	// A background of dots, in the text colour that the caller sets with a `text-*` class.
 
 	interface Props {
 		/** Horizontal spacing between dots. */
@@ -26,7 +18,7 @@
 		cy?: number;
 		/** Dot radius. */
 		cr?: number;
-		/** Drift a few dots in and out, slowly. Ignored under prefers-reduced-motion. */
+		/** Fades a few dots in and out, unless the reader prefers reduced motion. */
 		glow?: boolean;
 		class?: string;
 	}
@@ -43,17 +35,13 @@
 		class: className,
 	}: Props = $props();
 
-	// The pattern id must be unique per instance or two patterns on one page resolve to whichever
-	// <defs> the browser saw last. `$props.id()` is Svelte's own per-instance id.
+	// Two patterns with one id on a page would both be drawn as the same one.
 	const uid = $props.id();
 	const patternId = `dots-${uid}`;
 
-	//: How many dots the glow pool animates. Small on purpose: the effect is meant to be noticed only
-	//: as a faint shimmer, and each one is an independent tween on the main thread.
 	const GLOW_DOTS = 14;
 
-	// Seeded so the layout is identical on every mount — Math.random() here would place the dots
-	// differently each time the hero renders.
+	/** A random generator that gives the same dots on every mount. */
 	function seeded(seed: number): () => number {
 		let s = seed;
 		return () => {
@@ -72,10 +60,6 @@
 		}));
 	});
 
-	// Each glow dot breathes on its own clock: a yoyo tween with a per-dot delay, so the field never
-	// pulses in unison (which reads as a flash rather than a shimmer). One matchMedia gate for the
-	// whole pool — under `reduce` no tween is created at all and the dots stay at their resting
-	// opacity, which is the correct still image rather than a frozen mid-animation frame.
 	const breathe: Attachment<SVGElement> = (node) => {
 		const mm = gsap.matchMedia();
 		mm.add('(prefers-reduced-motion: no-preference)', () => {
@@ -96,8 +80,6 @@
 	};
 </script>
 
-<!-- `currentColor` + the caller's text utility is the whole theming story; `pointer-events-none`
-     because this is decoration and must never eat a click meant for the content above it. -->
 <svg
 	class={cn('pointer-events-none absolute inset-0 h-full w-full', className)}
 	aria-hidden="true"

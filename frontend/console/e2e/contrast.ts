@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 
-/** The contrast ratio of each matched element's text against what it is painted on, both composited
- *  the way the page paints them: every ancestor's background, then the text colour. */
+/** The contrast between the text of each matched element and its background. A canvas puts the ancestors' backgrounds on
+ *  top of each other, because some are partly transparent. */
 export const contrastRatios = (page: Page, selector: string) =>
 	page.evaluate((sel) => {
 		const canvas = document.createElement('canvas');

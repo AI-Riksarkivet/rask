@@ -1,9 +1,7 @@
 <script lang="ts">
 	/**
-	 * Which projects' labels a list could not read, and why: a row in such a project shows no label,
-	 * and a label filter cannot find it there, so the list says so rather than passing it off as
-	 * unlabelled. When the projects to ask could not be read at all, it is said while a label filter is
-	 * on, as the project filter says that same failure only while it is on.
+	 * Says which projects' labels a list could not read: their rows look unlabelled, and a label filter hides them.
+	 * A failure to read the projects themselves (`project: null`) is said only while a filter is on.
 	 */
 	import * as Alert from '@ui-kit/core/alert';
 	import type { LabelReadFailure } from './label-index.svelte.ts';
@@ -15,7 +13,6 @@
 </script>
 
 {#if shown.length > 0}
-	<!-- A partial read, not a failed page: said politely (status), in the warning's tone. -->
 	<Alert.Root
 		variant="warning"
 		size="sm"

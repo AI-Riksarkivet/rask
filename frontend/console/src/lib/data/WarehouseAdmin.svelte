@@ -1,11 +1,7 @@
 <script lang="ts">
 	import Link from '#lib/Link.svelte';
-	// A project's warehouses (the Warehouses tab of its Overview) — the #3-A control plane: provisioned warehouses (bucket-per-warehouse
-	// physical tenancy), the activate/deactivate lifecycle, and provisioning. Reads are
-	// session-forwarded; writes are project-admin gated by the catalog (can_create_warehouse /
-	// can_administer) — a non-admin sees the denial banner, never a silent no-op. A warehouse git
-	// declares offers no lifecycle control (its doors refuse them). The estate's own warehouse belongs to
-	// no project and is listed in none.
+	// A project's warehouses, with the controls to provision, activate, deactivate and delete one, which its admin may
+	// use. A warehouse that git declares has its controls disabled, because the catalog refuses them.
 	import {
 		createSvelteTable,
 		DataTable,
@@ -33,6 +29,7 @@
 	import WarehouseDeleteDialog from './WarehouseDeleteDialog.svelte';
 	import WarehouseProvision from './WarehouseProvision.svelte';
 	import { Button } from '@ui-kit/core/button';
+	import { formatZoned } from '@ui-kit/core/utils';
 	import { controlTick, liveRead } from '#lib/live/tick.svelte.ts';
 
 	type Row = Warehouse;
@@ -57,23 +54,14 @@
 		}
 	}
 
-	// The CONTROL cursor, not the commit one, and this is the surface that shows why the distinction is
-	// real: provisioning or deactivating a warehouse writes no dataset and therefore announces no commit,
-	// so the commit cursor would never move for any of it. Warehouse lifecycle is a catalog
-	// control-plane change, so that is the feed that reports it.
-	//
-	// The control feed is estate-admin gated (`can_observe_events` on the FGA root) while these READS are
-	// open to any signed-in user, so a non-admin simply never ticks: they get the initial read plus the
-	// re-read every mutation below already performs. That is the honest degradation — a non-admin cannot
-	// change any of this, and the writes are project-admin gated anyway.
+	// A change to a warehouse makes no commit, so the commit feed does not report it. Only an estate admin may read the
+	// control feed; anyone else sees another person's change when the page is opened again.
 	liveRead(controlTick, () => load());
 
 	function fail(status: number, detail: string): void {
 		if (status === 401) banner = { tone: 'fail', text: 'Sign in to change a warehouse.' };
 		else if (status === 403 || status === 404)
-			// The lifecycle ops hide existence from non-admins (a denied deactivate is a 404, not a 403),
-			// so both map to the same admin-required message; the catalog's own words follow, as a 403
-			// for a git-declared warehouse names git.
+			// The catalog answers a refused change 404, so that it does not tell whether the warehouse exists.
 			banner = {
 				tone: 'fail',
 				text: `Denied: changing a warehouse needs the project admin role. ${detail}`.trim(),
@@ -99,14 +87,10 @@
 		}
 	}
 
-	// ── the DataTable (goal cond 4): sortable/searchable warehouse rows, id linking into the
-	// hierarchy's warehouse page, the activate/deactivate lifecycle action preserved. ──
 	let sorting = $state<SortingState>([]);
 	let globalFilter = $state('');
 	let pagination = $state<PaginationState>({ pageIndex: 0, pageSize: 10 });
 
-	// Goal cond 8: a row click opens the full-record drawer; a click on the link or a lifecycle button
-	// is that control's (the data table leaves a click on a control to the control).
 	let drawerOpen = $state(false);
 	let drawerRow = $state<Row | null>(null);
 	function openDrawer(row: Row): void {
@@ -114,15 +98,9 @@
 		drawerOpen = true;
 	}
 
-	// The destroy door. It gets its own dialog rather than a banner-confirm because its three opt-ins
-	// (cascade / purge_bucket / force) each need to be argued for separately — see
-	// `WarehouseDeleteDialog`. The list re-reads on `ondeleted` for immediacy; the catalog also emits a
-	// `warehouse_deleted` control event, so the `liveRead(controlTick, …)` above re-reads every OTHER
-	// open warehouse list on the estate too.
-	// The dialog is mounted once per opening (`deleteOpening` counts them), so a refusal, the namespaces
-	// it names and every opt-in belong to that opening alone, whichever warehouse the next one targets.
 	let deleteOpen = $state(false);
 	let deleteRow = $state<Warehouse | null>(null);
+	/** Counts the openings; the dialog's key. */
 	let deleteOpening = $state(0);
 	function openDelete(row: Warehouse): void {
 		deleteRow = row;
@@ -159,8 +137,6 @@
 		},
 	];
 
-	/** The project whose warehouses are listed. A warehouse names its project, so narrowing needs no
-	 *  other read; it is a view over the rows the catalog answered, not a boundary. */
 	let { project }: { project: string } = $props();
 	const shown = $derived((warehouses ?? []).filter((w) => w.project === project));
 
@@ -208,8 +184,6 @@
 	<Badge variant={w.status === 'active' ? 'success' : 'warning'}>{w.status}</Badge>
 {/snippet}
 {#snippet actionsCell(w: Row)}
-	<!-- A git-declared warehouse keeps its controls on screen, disabled, with the reason as their
-	     description: the catalog refuses them, and offering what will be refused is the defect. -->
 	{@const git = declaredInGit(w)}
 	<Button
 		variant="ghost"
@@ -320,7 +294,7 @@
 				>
 			</dd>
 			<dt class="text-muted-foreground">created</dt>
-			<dd class="m-0 font-mono">{drawerRow.created_at}</dd>
+			<dd class="m-0 font-mono">{formatZoned(drawerRow.created_at)}</dd>
 			{#if declaredInGit(drawerRow)}
 				<dt class="text-muted-foreground">managed by</dt>
 				<dd class="m-0"><DeclaredInGit /></dd>

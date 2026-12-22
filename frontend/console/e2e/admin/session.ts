@@ -1,17 +1,12 @@
 import type { BrowserContext, Page } from '@playwright/test';
 import { AUTH_ON } from './ports';
 
-// Sign the e2e browser context in. The lakehouse pages' preview runs auth-ON (it serves a config
-// naming the mock issuer), so a signed-out visit goes to the issuer; the panel specs therefore run
-// SIGNED-IN, through the console's real PKCE round trip against the mock issuer.
-/** The bearer each identity signs in with. The mock catalog resolves `/management/v1/me` from it, so
- *  the identity is per browser CONTEXT: the suite is fullyParallel and a shared "current identity" on
- *  the mock would race every spec's door. */
+// Signs a test in on the origin of the tests in `e2e/admin/`.
+
+/** What each reader's token starts with. The mock catalog answers `GET /management/v1/me` by it. */
 export const TOKEN = {
 	admin: 'e2e-token:admin',
 	member: 'e2e-token:member',
-	/** Resolves to a 502 — the catalog-outage case, which must fail CLOSED. */
-	down: 'e2e-token:down',
 } as const;
 
 const SESSION = {
@@ -20,10 +15,9 @@ const SESSION = {
 	email: 'e2e@example.com',
 };
 
-/** The display name the shared nav-user renders for the minted session (auth.spec.ts asserts it). */
+/** The name in the account menu. */
 export const SESSION_NAME = SESSION.name;
 
-// The frozen /management/v1/me shapes the layout door + navbar read.
 export const ME_ADMIN = {
 	sub: 'user:e2e',
 	name: 'E2E Admin',
@@ -33,8 +27,7 @@ export const ME_ADMIN = {
 	projects: [{ project: 'acme', role: 'admin' }],
 };
 
-/** A bob-shaped identity: verified, but WITHOUT the estate-admin privilege — the admin area's
- *  layout-level door must refuse and the sidebar must disable the Estate's rows. */
+/** A reader who is no estate admin. */
 export const ME_MEMBER = {
 	sub: 'user:bob',
 	name: 'Bob',
@@ -44,18 +37,15 @@ export const ME_MEMBER = {
 	projects: [{ project: 'acme', role: 'member' }],
 };
 
-/** Answer `/management/v1/me` in the browser (default: an estate admin, so panels render). */
+/** Answers `GET /management/v1/me` in the browser, in place of the mock catalog. */
 export async function mockMe(page: Page, me: unknown = ME_ADMIN) {
 	await page.route('**/api/catalog/management/v1/me', (route) =>
 		route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(me) }),
 	);
 }
 
-/**
- * Sign the e2e browser context in AS a given identity: the mock issuer signs the console in with
- * `token`, which every API call then carries. `mockMe` answers `/management/v1/me` in the browser
- * instead of the mock catalog; a spec testing the door sets both, and they must agree.
- */
+/** The mock issuer will answer this browser context with `token`. A test that also calls `mockMe` must name the same
+ *  reader in both. */
 export async function signIn(
 	context: BrowserContext,
 	{ token = TOKEN.admin, origin = AUTH_ON }: { token?: string; origin?: string } = {},
@@ -70,9 +60,8 @@ export async function signIn(
 	]);
 }
 
-/** What the mock issuer does for this context beyond signing it in (`e2e/mock-oidc.ts`): the access
- *  token's lifetime in seconds, an authorize error it answers in place of a code, the access token a
- *  refresh answers with, and whether it refuses the refresh. */
+/** Sets what the mock issuer does for this browser context: the access token's lifetime in seconds, an error in place of a
+ *  code, the access token that a refresh gives, and whether a refresh is refused. */
 export async function issuerBehaviour(
 	context: BrowserContext,
 	behaviour: { expiresIn?: number; error?: string; renewedToken?: string; refuseRefresh?: boolean },
@@ -91,7 +80,7 @@ export async function issuerBehaviour(
 	);
 }
 
-/** Make the mock issuer advertise no `end_session_endpoint` to this context, as a Dex with its sessions off does not. */
+/** The mock issuer names no `end_session_endpoint` to this context, like a Dex whose sessions are off. */
 export async function withoutEndSession(
 	context: BrowserContext,
 	{ origin = AUTH_ON }: { origin?: string } = {},

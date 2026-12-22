@@ -1,8 +1,6 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	// The estate's PROJECT GALLERY, mounted by `/projects`. There is one project concept and it is the
-	// TOP of the hierarchy (project › warehouse › namespace › table), so the estate's list of projects
-	// lives in the main menu, never inside a project-scoped page's catalog.
+	// The projects the reader can reach, as cards or a table, and the way to create one.
 	import { enter, stagger } from '@ui-kit/core/motion';
 	import { LayoutGrid, List, Plus } from '@lucide/svelte';
 	import * as Alert from '@ui-kit/core/alert';
@@ -19,18 +17,14 @@
 	import { galleryOf } from '#lib/gallery.ts';
 	import { readReachable } from '#lib/projects.ts';
 
-	/** The h1 for the surface this is mounted on. */
+	/** The page's h1. */
 	let { heading }: { heading: string } = $props();
 
-	// The identity is the root layout's; the listings are reads in the browser, so the page is on
-	// screen at once and only the cards wait for a slow catalog. The projects are the ones `/` and the
-	// sidebar's switcher read (`#lib/projects.ts`), so the three never disagree.
 	const me = $derived(page.data.me ?? null);
 	const reach = $derived(me === null ? null : readReachable(me));
 	const gallery = $derived(galleryOf(me, page.data.hasSession ?? false, reach?.state ?? null));
 	const listingLoads = $derived(gallery.pending);
 	const failed = $derived(gallery.failed);
-	// Whether the stack has OIDC configured at all: an ungoverned stack must not offer a dead sign-in link.
 	const authEnabled = $derived(page.data.authEnabled ?? false);
 	const signedIn = $derived(gallery.signedIn);
 	const identityUnavailable = $derived(gallery.identityUnavailable);
@@ -39,8 +33,7 @@
 	const meSubject = $derived(gallery.meSubject);
 	const projects = $derived(gallery.projects);
 
-	/** A new project is on this gallery's next frame: the identity re-reads with the layout, and the
-	 *  listings with their own reads. */
+	/** `refreshAll` re-reads the identity, whose memberships now name the project. */
 	function created(): void {
 		void refreshAll();
 		reach?.retry();
@@ -48,29 +41,19 @@
 
 	let creating = $state(false);
 
-	/** The two views the projects list offers. */
 	type ProjectsView = 'gallery' | 'table';
 
-	// The view holds for this page only: no door keeps a per-person preference, so the toggle sends
-	// nothing and a reload paints the default. Gallery by default: cards read well at the handful of
-	// projects most people can see, and the table earns its place past that.
 	let view = $state<ProjectsView>('gallery');
 
 	function choose(next: ProjectsView): void {
 		view = next;
 	}
 
-	// Come back to the gallery after the OIDC round-trip (the shell's ?redirect= contract,
-	// navbar-user.svelte).
 	const here = resolve('/projects');
 	const loginHref = resolve(`auth/login?redirect=${encodeURIComponent(here)}`);
 
-	// ONE-SHOT, and `entered` is what makes that literal. The grid node outlives a count change, so
-	// adding a project (the create flow's `refreshAll`) already does not re-run the attachment —
-	// but the view toggle DESTROYS the grid, and without the latch every trip through the table
-	// would re-stagger cards the reader was already reading. Component-scoped, not module-scoped: a
-	// fresh mount of the surface should still animate. The motion itself is the design system's
-	// (reduced-motion aware, nothing left inline when it ends).
+	// The cards animate once per mount: the view toggle destroys the grid, and coming back from the table must
+	// not animate them again.
 	let entered = false;
 	const staggerCards = stagger({ y: 16, keepVisible: true });
 	function cardsEnter(el: HTMLElement) {
@@ -79,7 +62,6 @@
 		return staggerCards(el);
 	}
 
-	/** The empty state fades and nothing more — there is no list here to stagger. */
 	const emptyEnter = enter({ y: 0, duration: 0.4, keepVisible: true });
 </script>
 
@@ -90,10 +72,6 @@
 				<h1 class="text-xl">{heading}</h1>
 				<div class="flex items-center gap-2">
 					{#if projects.length > 0}
-						<!-- VIEW TOGGLE. A radiogroup, not two toggle buttons: exactly one view is active and
-						     picking one deselects the other, which is what `radio` means and what a screen
-						     reader then announces. Hidden when there is nothing to view — offering a way to
-						     re-arrange an empty list is noise. -->
 						<div
 							role="radiogroup"
 							aria-label="Project list view"
@@ -119,11 +97,6 @@
 							{/each}
 						</div>
 					{/if}
-					<!-- Estate-admin only (the /management/v1/me gate), and SHOWN disabled to everyone else (#143). The
-					     create MINTS a project by provisioning its first warehouse; the gallery reflects it via
-					     the invalidate `oncreated` triggers. Hiding the button taught a non-admin that projects
-					     are not creatable in this product, when the truth is that THEY cannot create one — and
-					     only the second version tells them whom to ask. -->
 					<GatedAction
 						allowed={canCreateProject}
 						action="New project"
@@ -141,8 +114,6 @@
 		</header>
 
 		{#if failed.length > 0}
-			<!-- A listing that did not answer: the list below is what the others said, never the whole
-			     answer, and a retry reads them again. -->
 			<Alert.Root variant="destructive" data-testid="projects-failed">
 				<Alert.Title>
 					{#each failed as f (f.listing)}
@@ -157,17 +128,12 @@
 		{/if}
 
 		{#if listingLoads}
-			<!-- The estate listing is still out: the page is here, and its cards are on their way. -->
 			<div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3" data-testid="gallery-loading">
 				{#each [0, 1, 2] as slot (slot)}
 					<Skeleton class="h-24 rounded-xl" />
 				{/each}
 			</div>
 		{:else if projects.length > 0 && view === 'table'}
-			<!-- THE TABLE VIEW. Same rows, same links, same destinations as the cards — only denser.
-			     It reads the SAME `projects` array rather than a second query: two views of one list,
-			     not two lists. The whole row is not a link (an <a> cannot wrap <tr>), so the project
-			     cell carries it and the rest of the row is plain text. -->
 			<Table.Root>
 				<Table.Header>
 					<Table.Row>
@@ -180,7 +146,6 @@
 					{#each projects as p (p.project)}
 						<Table.Row>
 							<Table.Cell>
-								<!-- An in-app link: the overview soft-navigates. -->
 								<a
 									href={resolve('/projects/[project]', { project: encodeURIComponent(p.project) })}
 									class="hover:underline"
@@ -203,12 +168,8 @@
 				</Table.Body>
 			</Table.Root>
 		{:else if projects.length > 0}
-			<!-- The entrance is attached to the CONTAINER, not each card: one tween staggering the
-			     grid's own children, so a card added later slots in without its own animation and
-			     without restarting anyone else's. -->
 			<div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3" {@attach cardsEnter}>
 				{#each projects as p (p.project)}
-					<!-- An in-app link: the project overview soft-navigates. -->
 					<a
 						href={resolve('/projects/[project]', { project: encodeURIComponent(p.project) })}
 						class="group block"
@@ -235,7 +196,6 @@
 				{/each}
 			</div>
 		{:else}
-			<!-- Empty state: signed out (prompt), or signed in with no memberships. -->
 			<Empty.Root variant="outline" {@attach emptyEnter}>
 				{#if signedIn && failed.length > 0}
 					<Empty.Description>
@@ -246,9 +206,6 @@
 						You can reach no project yet. Ask a project admin for access.
 					</Empty.Description>
 				{:else if identityUnavailable}
-					<!-- Signed in, but the catalog could not confirm WHO. Offering "Sign in" here sends a
-					     user who already signed in round a loop that cannot fix it — the fault is the
-					     identity lookup, not the session. -->
 					<Empty.Description>
 						You are signed in, but the catalog could not confirm your identity, so your projects
 						cannot be listed. This is a backend fault, not a sign-in problem — retry, or check that
@@ -268,5 +225,4 @@
 	</div>
 </div>
 
-<!-- Estate-admin only; `oncreated` re-reads what the gallery is drawn from. -->
 <ProjectCreateDialog bind:open={creating} defaultAdmin={meSubject} oncreated={created} />

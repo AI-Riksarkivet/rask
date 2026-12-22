@@ -1,6 +1,6 @@
 <script lang="ts">
-	// The inspector's answer: the verdict of a "why" query, its export as a committable `.fga.yaml`
-	// test, and the derivation (or the result of a "what can" / "who can" query) hop by hop.
+	// A query's answer. A "why" query has a verdict, which can be copied as a `.fga.yaml` test, and a
+	// derivation; "what can" and "who can" have only a result line, in `chain`.
 	import * as Alert from '@ui-kit/core/alert';
 	import * as CodeBlock from '@ui-kit/core/code-block';
 	import { CircleCheck, CircleX } from '@lucide/svelte';
@@ -9,21 +9,13 @@
 
 	type Props = {
 		verdict: { allowed: boolean; user: string; relation: string; object: string } | null;
-		/** The derivation, already flattened to words by the explorer — rendered here as the chain. */
 		chain: readonly string[];
-		/** The stored tuples the current verdict rests on — exported WITH the assertion so the pasted
-		 *  test is self-contained. See `toFgaYaml`: `fga model test` never reads the live store. */
+		/** The stored tuples the verdict rests on, copied into the test. */
 		supportingTuples: readonly Tuple[];
 	};
 
 	let { verdict, chain, supportingTuples }: Props = $props();
 
-	/**
-	 * The verdict, rendered as a committable `.fga.yaml` test.
-	 *
-	 * Distinguishing a check RUN (a fact about this cluster now) from one COMMITTED (a fact CI enforces)
-	 * is the whole point — they are not the same claim, and only the second survives the next deploy.
-	 */
 	const assertionYaml = $derived.by(() => {
 		if (!verdict) return '';
 		const a = {
@@ -77,16 +69,11 @@
 	</section>
 {/if}
 
-<!-- The result summary is OUTSIDE the verdict block on purpose. Only "why" produces a verdict;
-     "what can" and "who can" produce an answer with no boolean attached, and rendering their
-     summary inside `{#if verdict}` would display nothing at all for those two queries. -->
 {#if chain.length}
 	<section class="flex flex-col gap-1">
 		<h3 class="text-muted-foreground text-[0.6875rem] tracking-wider uppercase">
 			{verdict ? 'Derivation' : 'Result'}
 		</h3>
-		<!-- Hop by hop. A permission that resolves through three objects looks identical to a direct
-		     grant in a tuple table, and they are not the same thing to revoke. -->
 		<ol class="flex flex-col gap-0.5">
 			{#each chain as step, i (step)}
 				<li class="flex gap-1.5 font-mono text-[0.8125rem]">

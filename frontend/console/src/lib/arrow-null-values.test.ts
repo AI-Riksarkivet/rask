@@ -3,8 +3,7 @@
  * the console's CSP refuses) with a closure. This holds the closure to the compiled function's answers.
  *
  * `compiled` is upstream's `createIsValidFunction` body from apache-arrow 21.2.0 `builder/valid.mjs`,
- * verbatim but for its name, over the package's own `valueToString`: the reference the patch must
- * agree with on every null value and every input below.
+ * verbatim but for its name.
  */
 import { describe, expect, it } from 'vitest';
 import { createIsValidFunction } from 'apache-arrow/builder/valid';
@@ -37,7 +36,6 @@ const shared = { k: 1 };
 const date = new Date(0);
 const primitive = { [Symbol.toPrimitive]: () => '7' };
 
-/** The null values a builder may be given, one kind each. */
 const NULL_VALUES: [string, unknown][] = [
 	['null', null],
 	['undefined', undefined],
@@ -64,7 +62,6 @@ const NULL_VALUES: [string, unknown][] = [
 	['an object with toPrimitive', primitive],
 ];
 
-/** Every input, null values included, so each is checked against itself and against the others. */
 const INPUTS: unknown[] = [
 	...NULL_VALUES.map(([, value]) => value),
 	'1',
@@ -81,8 +78,8 @@ const INPUTS: unknown[] = [
 	{ k: 1 },
 ];
 
-/** Each input's answer, or the error the check could not be built past (a date's case is its
- *  `toString()` text, which does not compile). */
+/** Each input's answer, or the name of the error building the check threw: a date's case is its
+ *  `toString()` text, which does not compile. */
 function answers(build: () => (x: unknown) => boolean): boolean[] | string {
 	let check: (x: unknown) => boolean;
 	try {

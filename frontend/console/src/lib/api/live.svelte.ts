@@ -1,51 +1,21 @@
 import { onMount, untrack } from 'svelte';
 
-/**
- * THE ESTATE'S LIVENESS READER — read once, then re-read on every advance of a live cursor.
- *
- * Use it instead of a polling effect,
- *
- *     $effect(() => { load(); const t = setInterval(load, POLL_MS); return () => clearInterval(t) })
- *
- * which re-reads on a timer whether or not anything changed, and misses a change until the next tick.
- *
- * WHY IT IS ONE FILE. Copies of it diverge: three measured copies (274 lines between them) had, and
- * only one carried the measurement behind rule four, so a page adopting another inherited the rule with
- * no evidence for it, which is exactly how a hard-won rule gets "simplified" back out.
- *
- * Nothing here touches any feed. It takes a cursor as an argument, so it is a MECHANISM. The cursors
- * themselves (`commitTick`, `controlFeed`, …) live in the console's own `feeds.api.ts`.
- *
- * Four rules, and the last two are each here because getting them wrong broke a test:
- *
- *  - The first read is UNCONDITIONAL, so a surface renders immediately rather than waiting for a
- *    stream to connect (and a surface whose cursor never connects at all still shows its data and its
- *    own honest offline state).
- *  - `key` — a route parameter or a selection — stays TRACKED, so a navigation re-reads at once
- *    instead of waiting for the estate to change. Its value is passed to `read` so a loader can drop a
- *    response that a later navigation superseded.
- *  - The cursor's ARRIVAL is not a change. `.current` is undefined until the stream delivers its first
- *    value, and treating `undefined → 137` as an advance makes every page load read twice — once
- *    eagerly and once when the stream lands, for no new information. Only a cursor that moves after
- *    that means the estate did something.
- *  - The stream is OPENED ON MOUNT, never at component init. A live query touched while a component
- *    renders holds that render until the generator's first value, which for these cursors is a round
- *    trip to the catalog on the critical path of every page: a page whose first paint waits on a
- *    *liveness probe*. Measured: opening at init took the e2e suite from 2 failures to 9–18, nearly all
- *    of them shell elements simply absent, and opening on mount put the count back.
- *
- * The read is `untrack`ed: a loader assigns the `$state` it also reads,
- * so tracking it would re-enter.
- *
- * Nothing here is a timer. An idle surface issues exactly one request and then stays quiet.
- */
-
-/** The shape of a live query consumed as a cursor — see the console's `feeds.api.ts`. */
+/** A number that moves when something changed; undefined until its stream's first value. */
 export interface LiveCursor {
 	readonly current: number | undefined;
 	readonly connected: boolean;
 }
 
+/**
+ * Call `read` once on mount, and again whenever the cursor advances or `key` changes.
+ *
+ * The first read does not wait for the cursor, so a page whose stream never connects still shows its data.
+ * `key` (a route parameter, a selection) is passed to `read`, so a loader can drop an answer that a later
+ * navigation superseded.
+ *
+ * The cursor is opened on mount and never at component init: a live query touched during render holds the
+ * page's first paint until its first value, a round trip to the catalog.
+ */
 export function liveRead<K = void>(
 	open: () => LiveCursor,
 	read: (key: K) => unknown,
@@ -64,11 +34,11 @@ export function liveRead<K = void>(
 		const seq = cursor?.current;
 		const current = key?.() as K;
 		const keyChanged = current !== lastKey;
-		const cursorMoved = lastCursor !== undefined && seq !== lastCursor;
+		const moved = cursorMoved(lastCursor, seq);
 		lastKey = current;
 		lastCursor = seq;
 
-		if (started && !keyChanged && !cursorMoved) return;
+		if (!shouldRead({ started, keyChanged, cursorMoved: moved })) return;
 		started = true;
 		untrack(() => {
 			void read(current);
@@ -76,15 +46,6 @@ export function liveRead<K = void>(
 	});
 }
 
-/**
- * The read-scheduling decision, factored out of `liveRead` so it can be tested without a component.
- *
- * `liveRead` itself needs a mount and an effect root, so its rules were only ever exercised
- * indirectly — by one page's e2e suite counting HTTP reads. That is a real test and a slow, distant
- * one: the estate learned rule three from an e2e failure, in a different page, on a different plane.
- * The rules are pure, so they can be pinned here directly, and a page adopting this gets them
- * verified rather than inherited.
- */
 export function shouldRead(state: {
 	started: boolean;
 	keyChanged: boolean;
@@ -93,7 +54,7 @@ export function shouldRead(state: {
 	return !state.started || state.keyChanged || state.cursorMoved;
 }
 
-/** Whether a cursor moving from `previous` to `next` is an ADVANCE, or merely its first arrival. */
+/** Whether the cursor moved. Its first arrival is no move, or every page load would read twice. */
 export function cursorMoved(previous: number | undefined, next: number | undefined): boolean {
 	return previous !== undefined && next !== previous;
 }

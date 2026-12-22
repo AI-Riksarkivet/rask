@@ -1,12 +1,6 @@
 /**
- * LABELS (ADR 0211): names a project defines and an object's owner attaches to a table or a
- * namespace of that project, as a bare marker, a free text or one of the definition's allowed values.
- * A label authorizes nothing: it is something to read, filter and find objects by.
- *
- * The shapes are the catalog's generated contract; each schema mirrors its model
- * (`#lib/api/mirrors.ts`), so a field the catalog renames or retypes stops compiling here. Which warehouse belongs to no
- * project is the catalog's setting, not the console's: an object there is answered 400 by its label
- * doors, and the console reads that answer rather than a copy of the name.
+ * Labels: names a project defines, attached to its tables and namespaces. A label authorizes nothing. An object
+ * in the estate's own warehouse belongs to no project, and its label doors answer 400.
  */
 import * as v from 'valibot';
 import type { components } from '#lib/api/generated/catalog.ts';
@@ -17,7 +11,7 @@ type DefineWire = components['schemas']['LabelDefinitionRequest'];
 type ObjectLabelsWire = components['schemas']['ObjectLabelsResponse'];
 type LabelledWire = components['schemas']['LabelledObjectsResponse'];
 
-/** The two kinds of catalog object a label is attached to. */
+/** The kinds of object a label can be attached to. */
 export const LABEL_SCOPES = ['namespace', 'table'] as const;
 export type LabelScope = (typeof LABEL_SCOPES)[number];
 
@@ -25,7 +19,6 @@ export type LabelScope = (typeof LABEL_SCOPES)[number];
 export const LABEL_KINDS = ['marker', 'free_text', 'enumerated'] as const;
 export type LabelKind = (typeof LABEL_KINDS)[number];
 
-/** The kind as a person reads it. */
 export const KIND_NAMES: Record<LabelKind, string> = {
 	marker: 'marker',
 	free_text: 'free text',
@@ -47,7 +40,7 @@ export const LabelDefinitionSchema = mirrors<DefinitionWire>()(
 );
 export type LabelDefinition = v.InferOutput<typeof LabelDefinitionSchema>;
 
-/** The body of a define: a new label, or the definition its name holds, evolved. */
+/** Defines a new label, or changes the definition that holds the name. */
 export const DefineLabelSchema = mirrors<DefineWire>()(
 	v.object({
 		name: v.string(),
@@ -59,9 +52,8 @@ export const DefineLabelSchema = mirrors<DefineWire>()(
 );
 export type DefineLabel = v.InferOutput<typeof DefineLabelSchema>;
 
-/** The labels one object carries, each with its value (null for a marker), and on a describe the
- *  definitions its project holds for its kind (`available`): what may be attached to it, read at
- *  `can_get_metadata` on the object, so an owner who is no member of the project reads it too. */
+/** An object's labels, each with its value (`null` for a marker). A describe also answers `available`, the
+ *  definitions that may be attached to it. */
 export const ObjectLabelsSchema = mirrors<ObjectLabelsWire>()(
 	v.object({
 		kind: v.picklist(LABEL_SCOPES),
@@ -74,7 +66,7 @@ export const ObjectLabelsSchema = mirrors<ObjectLabelsWire>()(
 export type ObjectLabels = v.InferOutput<typeof ObjectLabelsSchema>;
 export type Labels = ObjectLabels['labels'];
 
-/** A project's labelled objects the caller may see, every page joined (`catalogListing`). */
+/** A project's labelled objects, those the caller may see. */
 export const LabelledObjectsSchema = mirrors<LabelledWire>()(
 	v.object({
 		project: v.string(),
@@ -84,19 +76,17 @@ export const LabelledObjectsSchema = mirrors<LabelledWire>()(
 );
 export type LabelledObjects = v.InferOutput<typeof LabelledObjectsSchema>;
 
-/** One label as a chip reads: `name`, or `name=value`. */
 export function labelChip(name: string, value: string | null): string {
 	return value === null ? name : `${name}=${value}`;
 }
 
-/** An object's labels as chips, by name. */
 export function labelChips(labels: Labels): string[] {
 	return Object.keys(labels)
 		.sort()
 		.map((name) => labelChip(name, labels[name] ?? null));
 }
 
-/** The definitions a `kind` of object may carry, by name. */
+/** The definitions a `kind` of object may carry, sorted by name. */
 export function definitionsFor(
 	definitions: readonly LabelDefinition[],
 	kind: LabelScope,
@@ -106,7 +96,7 @@ export function definitionsFor(
 		.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** The key one labelled object is indexed by: a table and a namespace may share an id's text. */
+/** Holds the kind, because a table and a namespace may have the same id. */
 export function objectKey(kind: LabelScope, id: string): string {
 	return `${kind}:${id}`;
 }
@@ -121,11 +111,10 @@ export function labelFilterOf(url: {
 	return url.searchParams.get(LABEL_PARAM) ?? '';
 }
 
-/** One choice of the label filter's select. */
 export type LabelOption = { value: string; label: string; disabled?: boolean };
 
-/** The label filter's choices: every label, then each name some object the caller can see carries.
- *  A filter naming none of them stays on screen, as a choice that cannot be picked. */
+/** The label filter's choices: any label, then each of `names`. A `current` that is not among them is shown as a
+ *  choice that cannot be picked. */
 export function labelOptions(names: readonly string[], current: string): LabelOption[] {
 	const sorted = [...new Set(names)].sort();
 	const options: LabelOption[] = [

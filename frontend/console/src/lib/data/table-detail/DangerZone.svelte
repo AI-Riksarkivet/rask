@@ -1,12 +1,7 @@
 <script lang="ts">
-	// #85 the table's last settings: rename (navigates to the renamed id), its deletion protection, and deregister
-	// and drop, each of which asks for the table's name, typed, as does clearing the protection (turning it on is
-	// one press: it only refuses more). The confirm travels WITH this section: its open and
-	// action state is this workflow's own. Shown in the table's Settings menu.
-	//
-	// Split out of TableDetail.svelte (#98). Mounted under the parent's `{#key table}`, so the
-	// instance never survives a navigation — an armed confirm dies with it. No `onchanged` prop:
-	// every success here leaves the page (the id no longer names this table).
+	// The settings that rename, protect, deregister and drop a table. A deregister, a drop and clearing the protection
+	// need the table's name typed. A rename, a deregister and a drop leave the page, because its address no longer names
+	// the table.
 	import * as Alert from '@ui-kit/core/alert';
 	import { Button } from '@ui-kit/core/button';
 	import { ConfirmByName } from '@ui-kit/core/confirm-by-name';
@@ -27,9 +22,7 @@
 
 	let { table, scope }: { table: string; scope: Scope } = $props();
 
-	// Each control renders only where the reader's own verdict allows it, the table's and its
-	// namespace's asked in one batch self-view: a rename drops the table here and creates it again in
-	// the same namespace, a deregister and a drop are the table's modifier's.
+	// A rename needs `can_drop` on the table and `can_create_table` on its namespace.
 	const namespace = $derived(parentNamespace(table));
 	$effect(() => {
 		judge([
@@ -44,18 +37,18 @@
 	const deregisterGate = $derived(gateOf('table', table, ['can_deregister']));
 	const dropGate = $derived(gateOf('table', table, ['can_drop']));
 	const protectGate = $derived(gateOf('table', table, ['can_set_protection']));
-	// The flag is read only by whoever may set it, so it is asked for only once the verdict allows it.
+	// The catalog lets only someone who may set the protection read it.
 	const protectionRead = $derived(
 		protectGate.state === 'allowed' ? fetchTableProtection(table) : null,
 	);
 	const protection = $derived(protectionRead?.current);
 	let protectBusy = $state(false);
 	let protectError = $state<string | null>(null);
-	/** The flag a write's answer reported, which the switch shows until the page reads the table again. */
+	/** What the last write answered; it wins over the older read. */
 	let answered = $state<boolean | null>(null);
 	const isProtected = $derived(answered ?? (protection?.ok === true && protection.data.protected));
 	let clearOpen = $state(false);
-	/** The table's own name, typed to confirm a deregister or a drop. */
+	/** What must be typed to confirm. */
 	const shortName = $derived(leafSegment(table));
 
 	async function setProtected(next: boolean): Promise<void> {
@@ -72,7 +65,6 @@
 					res.status === 403
 						? 'You may not change this table’s protection: that is its owner’s.'
 						: res.detail;
-				// a refusal changed nothing: the switch shows the table's state, read again
 				answered = null;
 				await protectionRead?.refresh();
 			}
@@ -81,7 +73,7 @@
 		}
 	}
 
-	/** The switch is bound to the table's state: a press asks for a change and never moves it on its own. */
+	/** Asks for the change; the switch moves when the catalog has answered. */
 	function pressProtection(next: boolean): void {
 		if (next) void setProtected(true);
 		else {
@@ -98,10 +90,9 @@
 	let dangerError = $state<string | null>(null);
 	let dangerOpen = $state(false);
 	let dangerAction = $state<'drop' | 'deregister' | null>(null);
-	// The `<ns>$` prefix the renamed table keeps — this form renames within the table's own namespace.
 	const nsPrefix = $derived(namespacePrefix(table));
 
-	// What this drop would leave recoverable, read from the table's warehouse when the dialog opens.
+	// Whether a drop can be undone depends on the warehouse.
 	const recovery = new DropRecoveryRead();
 
 	function openDanger(action: 'drop' | 'deregister'): void {
@@ -132,7 +123,6 @@
 		try {
 			const res = action === 'drop' ? await dropTable({ table }) : await deregisterTable({ table });
 			if (res.ok) {
-				// the id no longer names a table — back to the table's project, or to the estate's own warehouse
 				const back =
 					scope === null
 						? warehouseHref(null, warehouseOf(table))
@@ -143,11 +133,9 @@
 				dangerFail(action, res.status, res.detail);
 			}
 		} catch (err) {
-			// the parse boundary throws on a wire-contract drift — surface it, never render from a lie
 			dangerError = `The ${action} answer was not understood: ${String(err)}`;
 		} finally {
-			// A refusal leaves the dialog open with the name still typed, beside the reason, so the reader can read it
-			// and try again; any close clears what was typed, so the next opening waits for the name once more.
+			// After a refusal the dialog stays open with the name still typed, to be tried again.
 			dangerBusy = false;
 		}
 	}
@@ -162,7 +150,6 @@
 			const res = await renameTable({ table, newName: to });
 			if (res.ok) {
 				renameTableTo = '';
-				// the old id no longer exists — follow the table to its renamed detail page
 				// eslint-disable-next-line svelte/no-navigation-without-resolve -- an href #lib/scope.ts resolved
 				await goto(tableHref(scope, newId));
 			} else if (res.status === 409) {

@@ -1,22 +1,8 @@
 <script lang="ts">
 	import type { ApiFailure } from '#lib/api/client.ts';
-	// Project creation — an estate-admin flow that COMPOSES existing APIs: it registers the project,
-	// then provisions its first warehouse under it; the
-	// initial admin grant is one raw FGA tuple written through the shared `writeTuple` remote command
-	// (estate-admin gated at the catalog, like /management/v1/events). Every step toasts success/failure honestly —
-	// a partial outcome (the warehouse up, the grant failed) is NAMED, never rolled into a fake
-	// success.
-	//
-	// Registering the project is what MINTS the tenant, and the catalog seeds the caller as its `admin`
-	// on that call (a brand-new project has no tuples, so the estate-admin door opens once and then
-	// hands the project to its creator). A warehouse create mints no project, so the project is
-	// registered first, and every later project-scoped op runs on the creator's OWN project rung; the admin field below is
-	// for granting a SECOND admin (or handing the tenant to someone else) — never the only thing
-	// standing between the new project and being ungovernable.
-	//
-	// Moved here from the console unchanged in behaviour (2026-08-03 ruling): a project is the
-	// TOP of the hierarchy, so the surface that MINTS one belongs beside the estate's project list in
-	// the main menu, not inside one project's catalog.
+	// Creates a project in up to three writes: the project (the catalog makes the caller its admin), its first
+	// warehouse, and a grant to another admin. The writes are not atomic, so a partial outcome names what
+	// is still missing.
 	import { Button } from '@ui-kit/core/button';
 	import { Dialog } from '@ui-kit/core/dialog';
 	import { Input } from '@ui-kit/core/input';
@@ -25,8 +11,6 @@
 	import { toast } from '@ui-kit/core/toast';
 	import { createWarehouse } from '#lib/data/remote/warehouses.api.ts';
 	import { createProject } from '#lib/remote/warehouses.api.ts';
-	// The grant goes through the SAME remote command the FGA workbench writes with — one write door,
-	// so every raw tuple write is validated, audited, control-event-emitting and single-flight alike.
 	import { writeTuple } from '#lib/remote/access.api.ts';
 	import { missingFieldsHint } from '#lib/form-hint.ts';
 
@@ -36,7 +20,7 @@
 		oncreated,
 	}: {
 		open?: boolean;
-		/** Prefill for the initial admin grant — the signed-in caller in FGA subject form. */
+		/** Prefills the initial admin: the caller's principal key. */
 		defaultAdmin?: string;
 		oncreated?: () => void;
 	} = $props();
@@ -44,11 +28,8 @@
 	let name = $state('');
 	let whId = $state('');
 	let whBucket = $state('');
-	// The initial admin is the signed-in caller's subject for each opening, until it is edited (kept
-	// editable: the estate admin may be provisioning for someone else, and clearing the field must stick,
-	// or an empty admin, i.e. "no initial grant", could not be expressed). An edit holds until the dialog
-	// closes. The gallery opens the dialog by assignment, for which Bits reports no `onOpenChange`, so the
-	// closes are where the edit is dropped.
+	// `null` is the default, and an empty string is an edit: no initial grant. The gallery opens the dialog by
+	// assignment, for which Bits UI calls no `onOpenChange`, so the edit is dropped when it closes.
 	let adminEdit = $state<string | null>(null);
 	const admin = $derived(adminEdit ?? defaultAdmin);
 	let busy = $state(false);
@@ -83,10 +64,7 @@
 		if (status === 403) return `Denied: ${what} needs project-admin or estate-admin access.`;
 		if (status === 409) return `Conflict: ${what} — the id already exists.`;
 		if (status === 0) {
-			// Status 0 conflates two different failures (an unreachable catalog is status 0 by the §1.0
-			// transport rule): the fetch's own timeout — where the catalog may still commit the write
-			// after we gave up — vs a true network refusal where nothing reached it. Only the latter can
-			// honestly claim "not applied".
+			// A write that timed out may still have been applied; a refused connection was not.
 			return timedOut
 				? `Timed out waiting on the catalog — ${what} may or may not have been applied; check the projects list before retrying.`
 				: `Catalog unreachable — ${what} was not applied.`;
@@ -101,30 +79,20 @@
 		busy = true;
 		error = null;
 		try {
-			// 1. The project itself. It must exist BEFORE any warehouse names it: the catalog enforces
-			// the hierarchy's first rung and answers a warehouse whose project has no registry record
-			// with a 404 that spells out the fix. A warehouse create does NOT mint its project as a
-			// side effect — it did once, and this dialog was written against that behaviour, which is
-			// why creating a second project silently provisioned nothing.
+			// First, because the catalog refuses a warehouse whose project it does not know (404).
 			const made = await createProject({ id: project, name: project });
 			if (!made.ok) {
 				error = failText(`registering project ${project}`, made);
 				toast.error(error);
 				return;
 			}
-			// 2. The first warehouse, now that its parent exists.
 			const first = await createWarehouse({ id: wh, project, bucket: whBucket.trim() || null });
 			if (!first.ok) {
-				// No confirmed creation (a timeout may still land server-side — failText says so) — stay
-				// open so the form can be corrected and retried.
 				error = failText(`provisioning warehouse ${wh}`, first);
 				toast.error(error);
 				return;
 			}
 			const partials: string[] = [];
-			// 3. Optional extra admin — a raw admin tuple on the new project object, ON TOP of the one the
-			// catalog already seeded for the caller when it registered the project. Left empty, the project is still
-			// governable (by its creator); filled, it hands a co-admin (or a successor) the same rung.
 			const adminUser = admin.trim();
 			if (adminUser) {
 				const res = await writeTuple({
@@ -137,7 +105,6 @@
 				}
 			}
 			if (partials.length > 0) {
-				// The project and its warehouse EXIST — say so, and name exactly what still needs doing.
 				toast.error(`Project ${project} created with ${wh}, but ${partials.join('; ')}`);
 			} else {
 				toast.success(

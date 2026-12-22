@@ -3,9 +3,7 @@ import { contrastRatios } from '../contrast';
 import { ME_MEMBER, signIn, TOKEN } from '../session';
 import { seed as seedFor } from '../mock-client';
 
-// Home (#901): the wordmark alone, what needs the reader's attention, and the tables they recently
-// changed, each commit naming who made it; then the same page and the project's Tables list walked in
-// the light theme at 1440 px and by keyboard alone.
+// Home, and Home with a project's list of tables for text size, contrast and use with the keyboard alone.
 
 const WAREHOUSE = {
 	id: 'acme-wh',
@@ -18,7 +16,7 @@ const WAREHOUSE = {
 
 const DAY = 86_400_000;
 
-/** A commit the feed announces: `operation` on `table` by `author`, at `at`. */
+/** An entry of the commit feed. */
 const commit = (seq: number, table: string, author: string, operation: string, at: string) => ({
 	seq,
 	event: {
@@ -39,14 +37,20 @@ let token: string;
 const seed = (page: Page, routes: Record<string, unknown>): Promise<void> =>
 	seedFor(page, token, routes);
 
-/** The reader `bob`, a member of `acme`, whose catalog answers every summary Home reads. */
+/** The reader is `bob`, a member of `acme`. */
 async function seedHome(page: Page): Promise<void> {
 	const pages = 'acme-wh%24raw%24pages';
 	const notes = 'acme-wh%24raw%24notes';
 	await seed(page, {
 		'GET /management/v1/me': { ...ME_MEMBER, projects: [{ project: 'acme', role: 'member' }] },
 		'GET /management/v1/projects': {
-			projects: [{ project: 'acme', warehouses: [{ id: 'acme-wh' }] }],
+			projects: [
+				{
+					project: 'acme',
+					warehouses: [{ id: 'acme-wh', bucket: 'acme-bucket', status: 'active' }],
+					admins: [],
+				},
+			],
 		},
 		'GET /management/v1/warehouses': { warehouses: [WAREHOUSE] },
 		'GET /management/v1/projects/acme': {
@@ -54,7 +58,7 @@ async function seedHome(page: Page): Promise<void> {
 			warehouses: [{ id: 'acme-wh', bucket: 'acme-bucket', status: 'active' }],
 			admins: [],
 		},
-		// Newest first is the console's order; the feed serves oldest first.
+		// The feed answers the oldest first.
 		'GET /management/v1/commit-events?limit=500': {
 			events: [
 				commit(1, 'acme-wh$raw$notes', 'dex~b2', 'create_table', '2026-12-10T09:00:00Z'),
@@ -128,12 +132,12 @@ async function seedHome(page: Page): Promise<void> {
 			],
 			page_token: null,
 		},
-		// The bus's refusals are an estate admin's: this reader is refused, and Home says so.
+		// Only an estate admin may read these.
 		'GET /management/v1/events-owed/refused?limit=50': {
 			status: 403,
 			body: { detail: 'can_observe_events required' },
 		},
-		'GET /v1/table': { tables: ['acme-wh$raw$notes', 'acme-wh$raw$pages'] },
+		'GET /management/v1/tables': { tables: ['acme-wh$raw$notes', 'acme-wh$raw$pages'] },
 	});
 }
 
@@ -161,7 +165,6 @@ test('Home carries the wordmark alone, what needs attention, and the recently ch
 	await expect(attention.getByTestId('attention-trash')).toContainText(
 		'1 dropped object can be restored for less than 7 more days.',
 	);
-	// A summary the reader may not read is said, never left out.
 	await expect(attention.getByTestId('attention-refused')).toContainText(
 		'Only an estate admin may read the events the bus refused.',
 	);
@@ -175,13 +178,12 @@ test('Home carries the wordmark alone, what needs attention, and the recently ch
 		'href',
 		'/projects/acme/tables/acme-wh%24raw%24pages',
 	);
-	// The newest change is listed first.
+	// Row 0 is the head; the newest change comes first.
 	await expect(recent.getByRole('row').nth(1)).toContainText('pages');
 });
 
-/** Every element under `scope` that holds body text of its own (a text node of its own, on screen): not a label,
- *  so not a heading, a field's label, a button, a table head, a badge or a chip, nothing set in uppercase, nothing
- *  visually hidden. Each is marked `data-body-text` for the contrast check, and answered with its text and size. */
+/** The visible elements under `scope` with a text node of their own. Headings, labels, buttons, badges and uppercase text
+ *  are left out. It marks each with `data-body-text`, which the contrast check selects by. */
 async function bodyText(page: Page, scope: string): Promise<{ text: string; size: number }[]> {
 	return page.$$eval(`${scope} *`, (elements) => {
 		const LABELS =
@@ -220,7 +222,7 @@ for (const mode of ['light', 'dark'] as const)
 				mode === 'dark',
 			);
 			const content = await page.locator('#main-content > *').first().boundingBox();
-			// The sidebar takes its column; the content takes the rest, with no narrow cap.
+			// The content uses the width that the sidebar leaves.
 			expect(content?.width ?? 0, `content width on ${path}`).toBeGreaterThan(1000);
 			const body = await bodyText(page, '#main-content');
 			expect(body.length, `body text found on ${path}`).toBeGreaterThan(3);
@@ -231,7 +233,7 @@ for (const mode of ['light', 'dark'] as const)
 		}
 	});
 
-/** Press Tab until `target` has the focus, at most `max` times. */
+/** Presses Tab until `target` has the focus, at most `max` times. */
 async function tabTo(page: Page, target: Locator, max = 80): Promise<void> {
 	for (let i = 0; i < max; i += 1) {
 		await page.keyboard.press('Tab');
@@ -250,7 +252,13 @@ test('a summary whose first page was full says it counts at least that page, nev
 		version: 1,
 		evaluated_at: '2026-12-12T08:00:00Z',
 	});
-	const refused = (i: number) => ({ event_id: `r${i}`, refused_at: '2026-12-12T08:00:00Z' });
+	const refused = (i: number) => ({
+		event_id: `r${i}`,
+		owed_at: '2026-12-12T07:59:00Z',
+		refused_at: '2026-12-12T08:00:00Z',
+		refusal: 'the stream refused the message',
+		topic: 'control',
+	});
 	await seed(page, {
 		'GET /management/v1/maintenance/due?limit=100': {
 			tables: Array.from({ length: 100 }, (_, i) => due(i)),
@@ -317,13 +325,12 @@ test('Home and the Tables list are walked by keyboard alone', async ({ page }) =
 	await page.goto('/projects/acme?tab=tables');
 	const pagesLink = page.getByRole('link', { name: 'pages', exact: true });
 	await expect(pagesLink).toBeVisible();
-	// The table head sorts from the keyboard: Enter on it reverses the names.
+	// Enter on the table head reverses the order.
 	const head = page.getByRole('button', { name: 'table', exact: true });
 	await tabTo(page, head);
 	await page.keyboard.press('Enter');
 	await page.keyboard.press('Enter');
 	await expect(page.locator('tbody tr').first()).toContainText('pages');
-	// A row's table link opens it.
 	await tabTo(page, pagesLink);
 	await page.keyboard.press('Enter');
 	await expect(page).toHaveURL(/\/projects\/acme\/tables\/acme-wh%24raw%24pages$/);

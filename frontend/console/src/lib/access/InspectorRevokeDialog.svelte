@@ -1,7 +1,5 @@
 <script lang="ts">
-	// The inspector's revoke confirm, with the blast radius measured BEFORE the write. "Are you sure?" is
-	// not an answer to "how many": a tuple high in the hierarchy can cut access for every principal below
-	// it, and the only honest confirm names that number first.
+	// Confirms the revoke of one tuple, and says how many principals hold the relation on the object now.
 	import { AlertDialog } from '@ui-kit/core/alert-dialog';
 	import { TriangleAlert } from '@lucide/svelte';
 	import * as Alert from '@ui-kit/core/alert';
@@ -12,8 +10,7 @@
 		/** The tuple to revoke; `null` keeps the dialog closed. */
 		target: Tuple | null;
 		onclose: () => void;
-		/** Called with the write's outcome while the dialog is still open, so the caller's refresh lands
-		 *  before it closes. */
+		/** Called with the write's outcome; the dialog closes once it resolves. */
 		ondone: (message: { ok: boolean; text: string }) => Promise<void>;
 	};
 
@@ -21,12 +18,11 @@
 
 	let busy = $state(false);
 
-	// Who holds the relation on the object now, read when the dialog opens on a tuple.
 	const holders = $derived(
 		target ? listUsers({ object: target.object, relation: target.relation }) : null,
 	);
 	const measuring = $derived(holders?.loading ?? false);
-	// A failed read says "could not measure" — never a reassuring zero.
+	// `null` when the read failed: a zero would say that nobody loses access.
 	const blast = $derived.by(() => {
 		const res = holders?.current;
 		return res?.ok ? { count: res.data.users.length, truncated: res.data.truncated } : null;
@@ -38,8 +34,6 @@
 		busy = true;
 		try {
 			const res = await deleteTuple(t);
-			// A refusal says why in its problem detail (a caller who is not the estate's admin, a relation no door
-			// changes), so the dialog shows the catalog's words rather than guessing one reason.
 			await ondone(
 				res.ok
 					? { ok: true, text: `Revoked (${t.user}, ${t.relation}, ${t.object}).` }
@@ -76,7 +70,7 @@
 					principal{blast.count === 1 ? '' : 's'} currently hold
 					<span class="font-mono">{target?.relation}</span> here.
 					{#if blast.truncated}
-						At least — the store truncated the list, so the real number is higher.
+						The list may be incomplete, so there may be more.
 					{/if}
 				{:else}
 					Could not count who holds it here. Revoking anyway may remove access for principals this

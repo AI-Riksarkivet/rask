@@ -1,6 +1,5 @@
-// The object page the reader is on, while the catalog answers its object missing or hidden: the shell's breadcrumb
-// then links only the ancestors that exist (`ancestorReads`), as the page itself does. Set by the object page while
-// it shows that state, and cleared when it leaves it.
+// The object whose page is open while the reader cannot see it. The breadcrumb then links only the ancestors that the
+// reader can see.
 import type { ObjectKind, Scope } from '#lib/scope.ts';
 
 class MissingObject {
@@ -9,7 +8,7 @@ class MissingObject {
 
 export const missingObject = new MissingObject();
 
-/** Marks the object missing while `missing` holds; an attachment-free effect body for the object pages. */
+/** The body of an object page's effect; what it returns clears the mark again. */
 export function markMissing(
 	scope: Scope,
 	kind: ObjectKind,

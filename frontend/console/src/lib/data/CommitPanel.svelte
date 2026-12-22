@@ -1,12 +1,6 @@
 <script lang="ts">
-	// The commit log's selected commit (#113): the run the catalog recorded behind it (`VersionRun`), its raw
-	// transaction fields, uninterpreted, and the two actions that act on THIS version, tag it and restore it. Each
-	// action opens a dialog of its own; the log mounts this panel keyed by version, so selecting another commit
-	// starts it afresh.
-	//
-	// Restore MINTS A FRESH VERSION pointing at the old data, so nothing is orphaned and no branch becomes
-	// unreachable. It does move the table's tip, so it asks for the version to be typed, and it refuses when the
-	// tip moved under the page.
+	// One version of a table: its run, its transaction's fields, and the actions that tag or restore it. Key it by
+	// version, or its dialogs keep the state of the version before.
 	import { Button } from '@ui-kit/core/button';
 	import { ConfirmByName } from '@ui-kit/core/confirm-by-name';
 	import * as Table from '@ui-kit/core/table';
@@ -30,16 +24,16 @@
 	}: {
 		table: string;
 		row: LogRow;
-		/** The version the page believes is current, for the restore staleness check. */
+		/** The newest version the page has read. */
 		currentVersion: number | null;
-		/** The versions the log lists, for the tag dialog. */
+		/** The tag dialog's choices. */
 		versionOptions: { value: string; label: string }[];
 		onclose: () => void;
-		/** A restore landed: the log closes this panel and reads itself and the page again. */
+		/** After a restore; the caller must read the log and the table again. */
 		onrestored: () => Promise<void>;
-		/** The restore's advisory, which the log keeps on screen after this panel closes. */
+		/** A warning about the restore, to be shown after this panel has closed. */
 		onnote: (note: string | null) => void;
-		/** A tag landed: the page reads its aggregate again. */
+		/** After a tag; the caller must read the table again. */
 		onchange: () => void;
 	} = $props();
 
@@ -55,10 +49,8 @@
 		restoreError = null;
 		onnote(null);
 		try {
-			// Expected-version precondition, client-side: `RestoreTableRequest` carries only the target, so a
-			// restore from a stale page would silently win over a concurrent commit. Re-read the tip first and
-			// refuse on a mismatch. Not atomic — the catalog needs an `expected_version` to close the race —
-			// and when the endpoint is unavailable the check cannot run at all, which the UI states.
+			// The restore's request names no expected version, so a restore from an old page would hide a commit
+			// made since. This check narrows that race and does not close it.
 			const tip = await fetchTableHistory(table, 1);
 			if (tip.ok) {
 				const newest = tip.data.versions[0]?.version ?? null;

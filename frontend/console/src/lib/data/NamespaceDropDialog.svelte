@@ -1,11 +1,16 @@
 <script lang="ts">
-	// #85 drop a namespace: the namespaces page's confirm. Restrict by default (a non-empty namespace is
-	// refused; an empty one goes for good, with nothing in it to recover), Cascade opt-in. The page mounts
-	// one per opening, so the cascade choice and the recovery read belong to that opening alone.
+	// Confirms a namespace's drop. Mount it afresh for each opening, or the cascade choice carries over to the next
+	// namespace.
 	import { untrack } from 'svelte';
+	import * as Alert from '@ui-kit/core/alert';
 	import { AlertDialog } from '@ui-kit/core/alert-dialog';
 	import { buttonVariants } from '@ui-kit/core/button';
 	import { Checkbox } from '@ui-kit/core/checkbox';
+	import { holdOf } from '#lib/api/client.ts';
+	import { catalogPath } from '#lib/catalog-trail.ts';
+	import Link from '#lib/Link.svelte';
+	import { warehouseHref } from '#lib/scope.ts';
+	import { warehouseOf } from '#lib/api/identifiers.ts';
 	import { dropRecoveryText } from './drop-recovery';
 	import { DropRecoveryRead } from './drop-recovery-read.svelte.ts';
 	import type { Banner } from './NamespaceCreateForm.svelte';
@@ -13,6 +18,7 @@
 
 	let {
 		open = $bindable(),
+		project,
 		ns,
 		count,
 		busy = $bindable(),
@@ -21,20 +27,22 @@
 		ondone,
 	}: {
 		open: boolean;
+		project: string;
 		ns: string;
-		/** The tables inside, which sizes the Cascade choice honestly. */
+		/** How many tables it holds. */
 		count: number;
-		/** One write at a time on the page: the drop and the create share it. */
+		/** Shared with the create, so that the page sends one write at a time. */
 		busy: boolean;
 		onresult: (banner: Banner | null) => void;
 		onchanged: () => Promise<void>;
-		/** The confirm settled, whatever its answer: the dialog is closed and disarmed. */
+		/** The drop was answered, or failed, and the dialog has closed. */
 		ondone: () => void;
 	} = $props();
 
 	let cascade = $state(false);
-	// What a cascade would leave recoverable, read from the namespace's warehouse as the dialog opens:
-	// once, for the namespace this opening is for.
+	/** The dropped objects a refusal named, whose recovery the drop would have ended. */
+	let restorable = $state.raw<string[]>([]);
+	// Whether a cascade can be undone depends on the warehouse.
 	const recovery = new DropRecoveryRead();
 	untrack(() => void recovery.load(ns));
 
@@ -56,23 +64,28 @@
 	async function confirm(): Promise<void> {
 		if (busy) return;
 		busy = true;
+		restorable = [];
 		onresult(null);
 		try {
 			const res = await dropNamespace({ namespace: ns, cascade });
 			if (res.ok) {
 				onresult({ tone: 'ok', text: `namespace ${ns} dropped${cascade ? ' (cascade)' : ''}` });
 				await onchanged();
-			} else fail(res.status, res.detail);
+			} else {
+				const hold = holdOf(res);
+				if (hold?.kind === 'trash') restorable = hold.names;
+				else fail(res.status, res.detail);
+			}
 		} catch (err) {
-			// the parse boundary throws on a wire-contract drift — surface it, never render from a lie
 			onresult({ tone: 'fail', text: `drop response drifted from the contract: ${String(err)}` });
 		} finally {
-			// ALWAYS close + disarm: bits-ui's AlertDialog.Action does not auto-close, so leaving the
-			// dialog open would keep the destructive action armed for a second, confirm-free fire. The
-			// banner carries success or failure either way.
 			busy = false;
-			open = false;
-			ondone();
+			// Bits UI's `AlertDialog.Action` does not close the dialog, and one left open could send the drop twice. It
+			// stays open only on the refusal it explains, which changed nothing.
+			if (restorable.length === 0) {
+				open = false;
+				ondone();
+			}
 		}
 	}
 </script>
@@ -82,14 +95,39 @@
 		<AlertDialog.Title>Drop namespace {ns}</AlertDialog.Title>
 		<AlertDialog.Description>
 			This drops <span class="font-mono">{ns}</span> from the catalog. By default a namespace that
-			still holds something is refused, and an empty one is removed for good: there is nothing in it
-			to recover. Tick Cascade to also drop everything inside it.
+			still holds something is refused, and an empty one is removed for good. Tick Cascade to also
+			drop everything inside it.
+			{#if !cascade || recovery.current?.kind === 'permanent'}
+				Whatever was dropped from it earlier can then no longer be restored.
+			{/if}
 			{#if cascade}
 				A cascade drops it and its tables
 				{#if recovery.current}{dropRecoveryText(recovery.current)}.{:else}(reading how long they
 					stay recoverable…).{/if}
 			{/if}
 		</AlertDialog.Description>
+		{#if restorable.length > 0}
+			<Alert.Root live="assertive" variant="destructive" data-testid="drop-hold">
+				<Alert.Title>
+					Not dropped: {restorable.length} dropped object{restorable.length === 1 ? '' : 's'} can still
+					be restored into this namespace.
+				</Alert.Title>
+				<Alert.Description>
+					<ul class="m-0 pl-[18px]">
+						{#each restorable as name, i (i)}
+							<li>{catalogPath(name)}</li>
+						{/each}
+					</ul>
+					<p class="m-0">
+						Restore them first, from the trash on
+						<Link class="underline" href={warehouseHref(project, warehouseOf(ns))}
+							>the warehouse’s page</Link
+						>. In a warehouse that keeps what is dropped, Cascade also works: the namespace then
+						goes to the trash with them.
+					</p>
+				</Alert.Description>
+			</Alert.Root>
+		{/if}
 		<label class="text-foreground flex items-center gap-2 text-sm">
 			<Checkbox bind:checked={cascade} disabled={busy} />
 			Cascade — also drop the {count} table{count === 1 ? '' : 's'} inside

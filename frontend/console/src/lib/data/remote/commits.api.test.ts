@@ -1,9 +1,3 @@
-/**
- * The console's one read of the commit feed's newest page, as Home and the workbench's Events panel read
- * it: a page the catalog refuses because its feed seats are taken (429) is asked again after the wait
- * its `Retry-After` names, and a page refused every time is answered as the failure it is.
- */
-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { readRecentCommits, SEATED_ATTEMPTS } from './commits.api';
@@ -14,7 +8,7 @@ const THROTTLED = {
 	detail: 'the catalog is serving as many pages of the commit feed as it allows at once',
 };
 
-/** A catalog answering each read with the next of `answers`, and the waits the read slept. */
+/** A catalog that answers each read with the next of `answers`; `slept` holds the waits in ms. */
 function catalogAnswering(answers: ('throttled' | 'page')[]) {
 	let asked = 0;
 	vi.stubGlobal('fetch', async () => {

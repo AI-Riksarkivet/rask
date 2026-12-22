@@ -32,18 +32,14 @@ export interface paths {
         put?: never;
         /**
          * Check Access
-         * @description One ``(user, relation, object)`` OpenFGA Check over ANY model type — the estate-wide extension of
-         *     the per-object ``…/access/check`` playground (#68), which stays as-is for table/namespace owners.
+         * @description Check whether a subject holds a relation on an object of any type.
          *
-         *     Any relation the compiled model defines on the type may be probed (base rungs included — an admin
-         *     debugging a cascade asks about ``writer``, not just ``can_write_data``); an unknown one is a clean 400.
-         *     ``checked`` echoes the resolved tuple so the verdict is unambiguous: a table or namespace may be named by its name or
-         *     its uuid, and ``checked`` names the uuid object asked about with its name beside it ([[LH-591]]). A userset subject is
-         *     asked as one member of it holding nothing else (``userset_members``), the subject every door checks.
+         *     Requires `can_administer_authz` on the estate. A table or namespace may be given by its name or its uuid, and `checked`
+         *     answers which object was asked about. A userset such as `role:<id>#assignee` is checked as a member who holds nothing
+         *     else. `context` gives the values a condition reads: set `current_time` to ask about another moment than now.
          *
-         *     ``context`` supplies the runtime values a CONDITION needs — ``current_time`` for the model's
-         *     ``non_expired_grant``. An omitted ``current_time`` defaults to the server's now; an explicit one
-         *     wins, which is how a caller asks "was this true at 14:00?".
+         *     Refused with 400 for a type or relation the model does not define, and with 404 when a table or namespace given by
+         *     its name does not exist.
          */
         post: operations["check_access_management_v1_access_check_post"];
         delete?: never;
@@ -63,18 +59,14 @@ export interface paths {
         put?: never;
         /**
          * Expand Access
-         * @description WHY a relation resolves — the userset tree, optionally followed through the cascade.
+         * @description Explain which grants give a relation on an object, as a tree.
          *
-         *     Check answers yes/no and list-users answers who; neither says through WHICH rung or WHICH parent hop,
-         *     so a permission derived over three objects is indistinguishable from a direct grant — and they have
-         *     very different blast radii. This returns the derivation itself, keeping OpenFGA's own operators
-         *     (``union`` / ``intersection`` / ``difference``) rather than flattening them away: the operator is
-         *     frequently the whole explanation for a surprising grant.
+         *     Requires `can_administer_authz` on the estate. The tree keeps the model's `union`, `intersection` and `difference`
+         *     steps, and follows grants through parent objects up to `depth` steps. `tree` is `null` when nobody can hold the relation.
+         *     A table or namespace may be given by its name or its uuid.
          *
-         *     ``depth`` is server-side on purpose. Walking the chain client-side costs one estate-gated, audited
-         *     round trip per hop under the browser client's fixed timeout; here it is one gate, one audit row, and
-         *     one response. A table or namespace may be named by its name or its uuid; ``object`` names the uuid object expanded
-         *     and ``name`` its name ([[LH-591]]).
+         *     Refused with 400 for a type or relation the model does not define, and with 404 when a table or namespace given by
+         *     its name does not exist.
          */
         post: operations["expand_access_management_v1_access_expand_post"];
         delete?: never;
@@ -94,17 +86,11 @@ export interface paths {
         put?: never;
         /**
          * List Access Objects
-         * @description "What can this subject reach?" — every ``type`` object on which ``user`` holds ``relation``.
+         * @description List the objects of a type on which a subject holds a relation, directly or through another grant.
          *
-         *     The forward half of a who-reaches-what view, and the answer ``GET /tuples`` structurally cannot give: Read needs
-         *     an object type per call and returns only STORED tuples, so enumerating a subject meant one audited
-         *     read per model type and still missed everything derived. ListObjects expands the model, so a table
-         *     reached through role → project → warehouse → namespace shows up here and nowhere else.
-         *
-         *     The subject may be a userset (``role:<id>#assignee``), which matters because a grant to a role reaches
-         *     data through the role. It is asked as one member of it holding nothing else (``userset_members``), the subject
-         *     every door checks. ``names`` gives each table's and namespace's name
-         *     now beside its uuid object ([[LH-591]]).
+         *     Requires `can_administer_authz` on the estate. A userset such as `role:<id>#assignee` is asked about as a member who holds
+         *     nothing else. `names` gives the current name of each table and namespace, and `truncated` is true when the answer may be
+         *     missing objects. Refused with 400 for a type or relation the model does not define.
          */
         post: operations["list_access_objects_management_v1_access_list_objects_post"];
         delete?: never;
@@ -124,12 +110,14 @@ export interface paths {
         put?: never;
         /**
          * List Access Users
-         * @description "Who can do this?" — every subject holding ``relation`` on ``object``, effective access included.
+         * @description List the subjects that hold a relation on an object, directly or through another grant.
          *
-         *     The inverse of list-objects and the primitive a revoke needs BEFORE it writes: a tuple sitting high in
-         *     the hierarchy can revoke access for many principals at once, and "are you sure?" is not an answer to
-         *     "how many". Subjects come back fully qualified so a userset is never mistaken for a user. A table or namespace may be
-         *     named by its name or its uuid; ``object`` names the uuid object asked about and ``name`` its name ([[LH-591]]).
+         *     Requires `can_administer_authz` on the estate. `user_type` and `user_relation` choose the kind of subject listed, such as
+         *     `user`, or `role` with `assignee`. A table or namespace may be given by its name or its uuid. `truncated` is true when the
+         *     answer may be missing subjects.
+         *
+         *     Refused with 400 for a type or relation the model does not define, and with 404 when a table or namespace given by
+         *     its name does not exist.
          */
         post: operations["list_access_users_management_v1_access_list_users_post"];
         delete?: never;
@@ -147,10 +135,9 @@ export interface paths {
         };
         /**
          * Get Access Model
-         * @description The authorization model: the checked-in ``model.fga`` DSL text plus the id of the model this catalog checks against.
+         * @description Return the authorization model as text, its id, and the parameters of its conditions.
          *
-         *     Read-only and estate-admin gated: the model reveals the whole privilege topology (which rungs derive
-         *     which actions), the same platform-tier disclosure as the tuple listing.
+         *     Requires `can_administer_authz` on the estate.
          */
         get: operations["get_access_model_management_v1_access_model_get"];
         put?: never;
@@ -172,18 +159,16 @@ export interface paths {
         put?: never;
         /**
          * My Permissions On Many
-         * @description What the caller may do on each of many objects, for the caller alone, in one OpenFGA round trip: the self-view a
-         *     list page asks once for every row it shows and every action each row offers.
+         * @description Tell the caller which `can_*` actions it holds on each of many objects.
          *
-         *     Each item names an object as its own self-view door takes it (a table or namespace by name, resolved through the
-         *     request's resolver as every door resolves one; a warehouse, project or classification label by id) and the actions
-         *     asked, every ``can_*`` the model defines on the kind when it names none. An object the caller may not see (the
-         *     relation its own door is gated on: ``can_get_metadata``, a project's ``member``), and a name no object holds, are
-         *     answered every action ``false`` alike, so the answer discloses nothing a refusal would not. Every (relation, object)
-         *     pair, and each object's visibility, is asked in one BatchCheck (:func:`_permissions_of`).
+         *     An item names a table or namespace by its name, or a warehouse, project or classification label by its id, and the
+         *     actions to answer: all of them when it names none. Each action is false on an object you may not see
+         *     (`can_get_metadata`, or `member` of a project) and on a name no object has, so the answer does not tell the two apart.
          *
-         *     Takes no subject: the subject is the caller's verified principal and nothing else, as on the per-object door. Not
-         *     audited, as that door is not: a caller learning their own permissions learns nothing an attempt would not tell them.
+         *     One request asks about at most 1000 pairs of action and object, where the check that you may see an object counts as
+         *     one pair unless you ask for it yourself, and about at most 100 tables and namespaces. Refused with 400 (code 13) past
+         *     either limit, and for an unknown action or a malformed name; 401 when not signed in, 406 where authorization is off,
+         *     and 503 when a store does not answer.
          */
         post: operations["my_permissions_on_many_management_v1_access_my_permissions_post"];
         delete?: never;
@@ -201,26 +186,25 @@ export interface paths {
         };
         /**
          * Read Principal
-         * @description The deletion record of an offboarded principal; 404 for one the door never removed.
+         * @description Return the record of an offboarded principal.
+         *
+         *     Requires `can_administer_authz` on the estate. Refused with 404 when the principal was never offboarded, and with 400
+         *     when it is malformed.
          */
         get: operations["read_principal_management_v1_access_principals__principal__get"];
         put?: never;
         post?: never;
         /**
          * Delete Principal
-         * @description Offboard one principal: revoke every tuple naming it, record it deleted, announce ``principal_deleted`` ([[LH-233]]).
+         * @description Offboard a person or account: revoke every grant to it, on any object, and record the deletion.
          *
-         *     A grant is a tuple naming the principal on an object of any type, written by whichever door made it, so the door
-         *     reads them type by type rather than trusting any one door's list. It never strands an administration: a principal
-         *     who is the last person a project's ``admin`` reaches, directly or through its roles, is refused before anything
-         *     is revoked (:func:`subject_tuples.refuse_stranding`), and each project ``admin`` and role assignment goes through the
-         *     store-arbitrated removal its own door uses, which refuses again should another change strand the project meanwhile;
-         *     what was revoked before that stays revoked, and calling the door again finishes. The estate admin cannot offboard themselves, since the rung this door asks would go with
-         *     them, and a principal whose grants git declares, in the estate's declaration or in a resource the rask operator
-         *     reconciles, is refused (:func:`_refuse_a_principal_git_declares`). Re-running the door
-         *     revokes whatever was granted since, keeps the first deletion's record and announces again. The announcement is filed
-         *     before the revoke and sent once the deletion is recorded, so a door failing after the record still announces it
-         *     ([[LH-576]]). ``revoked`` counts the tuples this call removed.
+         *     Requires `can_administer_authz` on the estate. `revoked` counts the grants this call removed. Calling it again revokes
+         *     what was granted since and keeps the first deletion's record; one that finds nothing to revoke is not announced again.
+         *
+         *     Refused with 400 for a malformed principal, for the caller itself, and for a principal that git or the catalog's settings
+         *     declare, which must be removed there first; and with 409 (code 14) when it is the last admin of a project. That is
+         *     checked before anything is revoked, and again for each grant. A call that fails after that leaves some grants revoked:
+         *     call it again to finish.
          */
         delete: operations["delete_principal_management_v1_access_principals__principal__delete"];
         options?: never;
@@ -239,24 +223,14 @@ export interface paths {
         put?: never;
         /**
          * Simulate Access
-         * @description "Would this grant do what I think?" — a Check evaluated as if ``hypothetical`` existed.
+         * @description Check a relation as if the tuples in `hypothetical` were stored, without storing them.
          *
-         *     Nothing is written. OpenFGA's contextual tuples are per-request, so the store is untouched and the
-         *     simulation owes no cleanup. This exists because the model is CONCENTRIC: a grant three levels up
-         *     cascades to every child, and predicting that by reading the DSL is exactly the reasoning humans get
-         *     wrong. The only way to find out today is to write the tuple and look — which on an authorization
-         *     store is a change you then have to remember to undo.
+         *     Requires `can_administer_authz` on the estate. `allowed` is the answer with those tuples and `baseline` the answer without
+         *     them, so the same value in both means the tuples change nothing for this check. A table or namespace may be given by its
+         *     name or its uuid.
          *
-         *     Returns the DELTA. ``allowed`` alone cannot be acted on: a grant that changes nothing and a grant
-         *     that unlocks access both answer true. ``baseline`` is the same Check WITHOUT the hypothesis, so the
-         *     caller can distinguish "this is what changes the answer" from "this grant is a no-op" — and the
-         *     second is the more common finding.
-         *
-         *     Every hypothetical tuple is validated exactly like a real write (``_validated_write_tuple``): a
-         *     derived ``can_*`` or an unknown type is a clean 400 here rather than a confusing OpenFGA rejection,
-         *     and — more importantly — a hypothesis this API would refuse to write must not be simulatable, or
-         *     the answer describes a grant that cannot exist. A table or namespace, the checked one and each hypothesis's, may be
-         *     named by its name or its uuid, and is asked about as its uuid object ([[LH-591]]).
+         *     Refused with 400 for a type or relation the model does not define and for a hypothetical tuple that could not be
+         *     stored, and with 404 when a table or namespace given by its name does not exist.
          */
         post: operations["simulate_access_management_v1_access_simulate_post"];
         delete?: never;
@@ -274,38 +248,41 @@ export interface paths {
         };
         /**
          * Read Access Tuples
-         * @description One page of the raw tuple store, estate-admin gated.
+         * @description List the stored authorization tuples, a page at a time.
          *
-         *     Each filter is one OpenFGA's Read answers: ``object`` alone (one object's tuples), ``user`` with ``object`` or
-         *     ``object_type`` (that subject's tuples on the object, or on the objects of the type), or no filter (the whole store,
-         *     paginated). Read refuses a filter naming no object type, and one naming a type with neither an object id nor a user
-         *     (OpenFGA v1.18.3), and OpenFGA's refusal would reach the caller as a 503, so ``user`` alone and ``object_type`` alone
-         *     are a 400 here, naming the half to add. Each table and namespace object is answered with the name it holds now
-         *     (``name``, [[LH-591]]), and an ``object`` filter may name a table or namespace by its name or its uuid.
+         *     Requires `can_administer_authz` on the estate. Filter by `object`, by `user` with `object` or `object_type`, or not
+         *     at all. Each table and namespace is answered with its current name. Refused with 400 for `user` or `object_type`
+         *     alone and for an unknown type, and with 404 when a table or namespace given by its name does not exist.
          */
         get: operations["read_access_tuples_management_v1_access_tuples_get"];
         put?: never;
         /**
          * Write Access Tuple
-         * @description Write ONE raw tuple (idempotent — a duplicate write is success), echoing the tuple as stored.
+         * @description Write one authorization tuple, and answer it as stored.
          *
-         *     Only a directly-assignable relation the compiled model defines on the object's type is accepted (a
-         *     derived ``can_*`` action or an unknown type/relation is a 400) — the raw-tuple analog of the
-         *     per-object grant surface's grantable-rung guard, without its table/namespace restriction. A table or namespace
-         *     named by its name is written on its uuid object (:func:`_held_object`), the one every decision reads. The
-         *     declaring identity's role is git's to name and is refused here (:func:`_refuse_the_role_git_names`), and so is the
-         *     catalog's own bookkeeping, ``tuple_migration`` and ``admin_revision`` (403, :func:`_refuse_bookkeeping`).
+         *     Requires `can_administer_authz` on the estate. A tuple that is already stored is accepted again. A table or namespace may
+         *     be given by its name and is stored by its uuid.
+         *
+         *     Refused with 400 for a type or relation the model does not define, a `can_*` permission, which is derived and
+         *     cannot be stored, a subject the relation cannot name, or a condition the relation does not take or that lacks a
+         *     parameter. Refused with 400 too for a role of a project on anything that is not that project's, the estate included,
+         *     because the project's own managers decide who is in the role, for a `project` relation that moves a role or a
+         *     warehouse to another project, and for a role nested in itself or in a chain of more than 10 roles. Refused with 404 when
+         *     the `object` does not exist, and with 400 when the `user` is a role that does not exist; with 409 when the project or
+         *     warehouse is being deleted; and with 403 for the relations `tuple_migration` and `admin_revision`, which the catalog keeps
+         *     for itself, and for the estate role `operator`, which only git may name.
          */
         post: operations["write_access_tuple_management_v1_access_tuples_post"];
         /**
          * Delete Access Tuple
-         * @description Delete ONE raw tuple (idempotent — an already-absent tuple is success), echoing the tuple removed.
+         * @description Delete one authorization tuple, and answer it as removed.
          *
-         *     A table or namespace named by its name is resolved as the write door resolves it (:func:`_held_object`), so a
-         *     revoke sent with the body its grant was written with removes that grant. The body may be a tuple exactly as the
-         *     tuple browser answered it: its ``name`` is the browser's display of the object and is never read, since the object
-         *     decides what is revoked. The catalog's own bookkeeping, ``tuple_migration`` and ``admin_revision``, is refused
-         *     (403, :func:`_refuse_bookkeeping`).
+         *     Requires `can_administer_authz` on the estate. A tuple that is not stored is answered the same way. The body may be a
+         *     tuple as the list answered it: its `name` is not read, and `object` decides what is revoked.
+         *
+         *     Refused with 400 for a type or relation the model does not define or that no tuple can name, 404 when the table or
+         *     namespace named does not exist, and 403 for the relations `tuple_migration` and `admin_revision`, which the catalog keeps
+         *     for itself.
          */
         delete: operations["delete_access_tuple_management_v1_access_tuples_delete"];
         options?: never;
@@ -324,12 +301,14 @@ export interface paths {
         put?: never;
         /**
          * Grant Classification Access
-         * @description Delegate a classification label to a subject — gated per rung by ``can_grant_apply``.
+         * @description Let a user or a role's assignees apply this classification label (`apply`), or grant it on (`pass_grants`).
          *
-         *     THE DOOR THE RUNG WAS POINTLESS WITHOUT. `apply` exists so a data-protection officer may be trusted
-         *     with `pii` and not with `restricted`; without somewhere to confer it, the vocabulary is estate-admin
-         *     only and the separation is decorative. `model.fga` makes the same argument for `classifier` one
-         *     level along — "a person's grant belongs on the grant door rather than in a deploy".
+         *     Each label is granted on its own, so somebody trusted with `pii` need not be trusted with `restricted`. Requires
+         *     `can_grant_<relation>`: the label's curators and the estate's admins may grant both, and a holder of `pass_grants` only
+         *     `apply`, where it holds that itself without a time limit. Refused with 403 (code 15) for any other relation and for a
+         *     grant that would raise the caller's own access, 400 (code 13) for a subject of an unknown issuer, 406 where
+         *     authorization is off, and 503 when the authorization service does not answer. A repeat answers `changed: false`.
+         *     Announced as `grant_added`.
          */
         post: operations["grant_classification_access_management_v1_classification__id__access_grant_post"];
         delete?: never;
@@ -349,8 +328,10 @@ export interface paths {
         put?: never;
         /**
          * My Classification Permissions
-         * @description Which classification actions the caller holds on this label — the same self-service read the
-         *     data types carry, and the only way a holder can discover a delegation made to them.
+         * @description Tell the caller which `can_*` actions it holds on the classification label.
+         *
+         *     Requires `can_get_metadata`, which whoever may apply the label holds. Refused with 406 where authorization is off, and
+         *     503 when the authorization service does not answer.
          */
         post: operations["my_classification_permissions_management_v1_classification__id__access_my_permissions_post"];
         delete?: never;
@@ -370,8 +351,11 @@ export interface paths {
         put?: never;
         /**
          * Revoke Classification Access
-         * @description Withdraw a classification delegation — ``can_revoke_grant``, stricter than the grant, exactly as
-         *     on table and namespace: taking a rung back is administration, never delegation.
+         * @description Revoke `apply` or `pass_grants` on this classification label from a user or from a role's assignees.
+         *
+         *     Requires `can_revoke_grant`, which the label's curators and the estate's admins hold. Refused with 406 where
+         *     authorization is off, and 503 when the authorization service does not answer. A revoke of a relation the subject does
+         *     not hold answers `changed: false`. Announced as `grant_revoked`.
          */
         post: operations["revoke_classification_access_management_v1_classification__id__access_revoke_post"];
         delete?: never;
@@ -389,7 +373,9 @@ export interface paths {
         };
         /**
          * List Clone Endings
-         * @description Every registered clone's ending its door did not remove, oldest first: each a finish to ask for.
+         * @description List the endings of registered clones that were never completed, oldest first.
+         *
+         *     Requires `can_reclaim_trash`. Complete each with its `finish` operation.
          */
         get: operations["list_clone_endings_management_v1_clone_endings_get"];
         put?: never;
@@ -411,13 +397,13 @@ export interface paths {
         put?: never;
         /**
          * Finish Clone Ending
-         * @description Release what the door that ended a registered clone named (its tag on each source, its base record where its bytes
-         *     went, its row where a destroying drop left it), and remove the ending last.
+         * @description Release what an ended clone still holds, chiefly its tags on its source tables, then remove its ending.
          *
-         *     Refused 409 (code 19) while the ending is younger than a request's lease, while another finish acts on it, while
-         *     another table holds the location, and while the clone itself stands there, until a day after the filing, when the
-         *     ending is removed with nothing released; 409 (code 14) when the ending changed under the finish. No such ending
-         *     answers 404.
+         *     Requires `can_reclaim_trash`. Refused with 409 (code 19) while the request that ended the clone, or another finish,
+         *     may still be acting on it, and while another table or the clone itself stands at the location. A clone still standing
+         *     a day after its ending was recorded is kept: the ending is removed, nothing is released, and the answer says `kept`.
+         *     Refused with 409 (code 14) when another finish took the ending over first, and with 404 when there is no such ending.
+         *     After a 503 the ending stands and can be finished again.
          */
         post: operations["finish_clone_ending_management_v1_clone_endings__digest___filing__finish_post"];
         delete?: never;
@@ -435,17 +421,16 @@ export interface paths {
         };
         /**
          * Follow Commit Events
-         * @description The announcements of commits after ``since`` the caller may see, the cursor to pass back, and whether the stream no
-         *     longer holds what came after ``since``.
+         * @description List the commits made since a cursor, on the tables the caller may see.
          *
-         *     Raises:
-         *         ServiceUnavailableError: The catalog is named no bus, the bus did not answer the read, or authorization is on
-         *             and unwired.
-         *         UnauthenticatedError: Authorization is on and nobody is signed in.
-         *         ThrottlingError: The replica is serving as many pages as its seats allow.
-         *         TableNotFoundError: The ``table`` filter names no table the caller may see.
-         *         NamespaceNotFoundError: The ``namespace`` filter names no namespace the caller may see.
-         *         InvalidInputError: The ``namespace`` filter names a warehouse, whose tables lie in namespaces of their own.
+         *     Any signed-in caller may ask. An event is served to a caller holding `can_get_metadata` on every table it names. A caller
+         *     holding `can_read_event_feed` on the estate is served every event, including those that name data outside the catalog.
+         *     Pass `cursor` back as the next `since`, also after a page without events: it moves past the events that were left out.
+         *     `reset` is true when the events that followed `since` are no longer kept.
+         *
+         *     Refused with 401 when nobody is signed in; 404 when a filter names a table or namespace that does not exist or that the
+         *     caller may not see; 400 when `namespace` names a warehouse; 429 with `Retry-After` when too many pages are being read at
+         *     once; and 503 when the events or the permissions cannot be read.
          */
         get: operations["follow_commit_events_management_v1_commit_events_get"];
         put?: never;
@@ -467,12 +452,20 @@ export interface paths {
         put?: never;
         /**
          * Decide Check
-         * @description Whether ``user`` holds ``relation`` on each object, and on the table each name names now, inside the caller's scope.
+         * @description Answer whether a user holds a permission on each of the objects and tables named.
          *
-         *     An object outside the caller's scope is answered False unasked, as is one that is no object id, which no tuple can
-         *     name. A table asked about by name is decided on the uuid the name resolves to now, and answered with that uuid and
-         *     its namespace's when allowed; a name naming no table a grant is held on, or one outside the scope, is answered
-         *     refused. The scope is asked, then the question, each as one round trip.
+         *     Any signed-in caller may ask. It is answered about the objects on which it holds `can_decide_access`, or about every
+         *     object when it holds that on the estate. An object outside that scope is answered as not allowed, exactly as one that
+         *     does not exist, and so is a table name that names no table now or lies in a deactivated warehouse. An allowed table is
+         *     answered with its uuid and its namespace's.
+         *
+         *     An object given by its uuid in `objects` is decided from the grants alone, so a table in the trash or in a deactivated
+         *     warehouse can be answered as allowed. Asked about by name in `tables`, such a table is answered as not allowed, whatever
+         *     the `relation`.
+         *
+         *     `relation` is a `can_*` permission or `member`. Refused with 400 for any other relation, for one the named objects do not
+         *     have, and for a user that is no principal; with 401 when nobody is signed in, 406 when authorization is off, and 503 when
+         *     the permissions or a table's name cannot be read. A refused or failed call answers no part of the question.
          */
         post: operations["decide_check_management_v1_decisions_check_post"];
         delete?: never;
@@ -492,7 +485,11 @@ export interface paths {
         put?: never;
         /**
          * Decide List Users
-         * @description The people in a membership userset (``role:<id>#assignee``, ``project:<id>#member``).
+         * @description List the people in a role or a project.
+         *
+         *     Requires `can_expand_members` on the estate. The object is `role:<id>` with the relation `assignee`, or `project:<id>`
+         *     with the relation `member`; anything else is refused with 400. `truncated` is true when the answer may be missing people.
+         *     Refused with 403 without the permission, 406 when authorization is off, and 503 when the permissions cannot be read.
          */
         post: operations["decide_list_users_management_v1_decisions_list_users_post"];
         delete?: never;
@@ -510,10 +507,12 @@ export interface paths {
         };
         /**
          * List Erasure Obligations
-         * @description The erasure obligations, open and released, listed to a caller holding ``can_maintain`` on each one's table, the
-         *     earliest deadline first: what each still owes, whether it is overdue, and the release it scheduled. Each names its
-         *     table as the table is named now, which a rename since the request changed; one whose table is gone, its bytes with
-         *     it, is listed to nobody. A derived table the caller may not see is counted, never named, as the verification shows it.
+         * @description The erasure obligations, open and released, a page at a time, the earliest deadline first.
+         *
+         *     Each says what is still owed, whether it is overdue, and the release it scheduled. An obligation is listed when the
+         *     caller holds `can_maintain` on its table, under the table's current name; one whose table is gone is not listed.
+         *     Derived tables the caller may not see are counted, not named. A page may be short, or empty, while more obligations
+         *     follow: read on while the answer has a `page_token`.
          */
         get: operations["list_erasure_obligations_management_v1_erasures_get"];
         put?: never;
@@ -533,10 +532,11 @@ export interface paths {
         };
         /**
          * Poll Control Events
-         * @description Return control-plane change-events after ``since`` for a platform (estate) administrator.
+         * @description List the governance changes made anywhere in the estate since a cursor.
          *
-         *     Fail-closed via FGA: a non-estate-admin gets 403, an OpenFGA outage 503, and the gate is a no-op only
-         *     when FGA is off (parity with every other ``require_*`` site). A bus this process cannot read answers 503.
+         *     Requires `can_observe_events` on the estate. The answer carries the cursor to pass next time, and `reset` is true when
+         *     the events that followed `since` are no longer kept. An event says that something changed: read the object itself for its
+         *     state. Refused with 403 without the permission, and with 503 when the events or the permission cannot be read.
          */
         get: operations["poll_control_events_management_v1_events_get"];
         put?: never;
@@ -556,9 +556,10 @@ export interface paths {
         };
         /**
          * List Refused Events
-         * @description The events the bus refused, oldest written first, a page at a time: ``next`` is the ``after`` of the page after
-         *     this one, ``null`` once this page reached the last. A retried event leaves the list, and comes back if the bus refuses
-         *     it again.
+         * @description List the events the message bus refused, oldest first, a page at a time.
+         *
+         *     Requires `can_read_parked_events` on the estate. `next` is the `after` of the following page, and `null` on the last.
+         *     A retried event leaves the list, and comes back if the bus refuses it again.
          */
         get: operations["list_refused_events_management_v1_events_owed_refused_get"];
         put?: never;
@@ -581,8 +582,10 @@ export interface paths {
         post?: never;
         /**
          * End Refused Event
-         * @description End the refused event ``event_id``, which an operator will not ask for again: its row is deleted, it leaves the
-         *     refused list, and nothing sends it. Only a refused event ends here; an owed one is the relay's.
+         * @description Delete a refused event, which is then never sent.
+         *
+         *     Requires `can_replay_parked_events` on the estate. Refused with 404 when no refused event has the id, which includes an
+         *     event still waiting to be sent.
          */
         delete: operations["end_refused_event_management_v1_events_owed__event_id__delete"];
         options?: never;
@@ -601,8 +604,10 @@ export interface paths {
         put?: never;
         /**
          * Retry Refused Event
-         * @description Ask for the refused event ``event_id`` again: it is owed from now, and the relay publishes it on its next tick,
-         *     where the bus takes it, or refuses it again with the reason it finds then.
+         * @description Send a refused event to the message bus again.
+         *
+         *     Requires `can_replay_parked_events` on the estate. The event is sent shortly after the answer, so read the refused
+         *     events to learn whether the bus refused it again, and why. Refused with 404 when no refused event has the id.
          */
         post: operations["retry_refused_event_management_v1_events_owed__event_id__retry_post"];
         delete?: never;
@@ -620,14 +625,11 @@ export interface paths {
         };
         /**
          * Grant Census
-         * @description Every object's grant count, by type, read whole from the store; the deployment's own objects left out.
+         * @description How many grants each object holds, by object type, the deployment's own root objects left out.
          *
-         *     The store is read page by page within the catalog's request deadline (``LANCE_REQUEST_DEADLINE_SECONDS``, 300 s by
-         *     default; a page of 100 tuples took 5.5 ms on the development store, measured 2026-12-11). A store not read to its last
-         *     page within it is answered 503 (code 17) and logged ``openfga_census_deadline_passed``, never counted in part.
-         *
-         *     ``enabled`` is false when authorization is off in the catalog, which a drift report reads as nothing to check rather
-         *     than as an estate holding no grants.
+         *     The count is whole: grants that cannot all be read within the request deadline (300 s by default) are answered 503
+         *     (code 17). `enabled` is false when the catalog runs with authorization off, and nothing was counted. Asks
+         *     `can_reconcile_grants` on the estate root.
          */
         get: operations["grant_census_management_v1_grants_census_get"];
         put?: never;
@@ -649,32 +651,17 @@ export interface paths {
         put?: never;
         /**
          * Revoke Ghost Grants
-         * @description Revoke every grant on each object no registry or index names, as a drift report found them.
+         * @description Revoke every grant on each object that no longer exists, and delete whatever else the catalog keeps under it.
          *
-         *     Each object is judged again on the catalog's own reads and one any of them names is refused, not revoked: a project's
-         *     or warehouse's row; a table's row, which keeps its grants from the door that brings it into being until the table
-         *     ends, its time in the trash included ([[LH-588]]); and a namespace under a claim on its row ([[LH-635]],
-         *     ``grant_reconcile.namespace_refusals``): the claim lands only on a row neither in the trash nor owing a step, then a
-         *     create's filing not yet settled and the index of every root the catalog serves are read. While the claim stands, a
-         *     recoverable drop of the namespace and a label's attach or removal on it answer 409 (code 14), and a retry lands once
-         *     the claim is withdrawn: by this request as it answers, or, for a request that stopped first, by the catalog's timer
-         *     once the claim is older than the request lease (15 minutes). A table or namespace whose id is not a uuid spelled as the catalog
-         *     mints them (lower-case, hyphenated) is refused with that reason and never ended: it names no object the catalog
-         *     governs, while its canonical spelling may name a live one.
+         *     The catalog judges each object again. One that still exists, a dropped one in the trash included, is answered in
+         *     `refused` with the reason and keeps its grants, and so is a table or namespace whose id is not a lower-case,
+         *     hyphenated uuid. A namespace is ended together with everything beneath it, each object answered in `revoked`, and is
+         *     refused while anything beneath it still exists.
          *
-         *     A ghost table or namespace is ended as a door ends what it removes (``object_grants.GhostEnding``): what the catalog
-         *     keeps under its uuid (its row, with its protection and labels, its maintenance policy, its records), then its grants.
-         *     A ghost namespace's ending begins by deleting its row only where this request's claim still holds it, and its edge
-         *     on a standing parent is cut with that row locked: a claim the catalog's timer withdrew past the lease ends nothing,
-         *     and what it would have ended is answered in ``deferred``.
-         *     A ghost namespace is ended with every ghost its ``child`` edges name, each answered among ``revoked``, and kept while
-         *     one of them stands: a table beneath it whose row stands until the trash's release or the purge ends it keeps the
-         *     namespace, refused with that reason, until an audit after that finds nothing standing below.
-         *
-         *     The namespaces asked for are walked by their ``child`` edges first, reading at most ``limit`` namespaces, and every
-         *     object asked for or walked is then judged on one claim and one reading of the filings and the indexes. ``limit``
-         *     bounds how many objects the request ends, those beneath a namespace asked for included; every object it leaves, asked
-         *     for or beneath one, is answered in ``deferred``, for the next request.
+         *     `limit` bounds how many objects one request ends, those beneath a named namespace included. What it leaves is
+         *     answered in `deferred`; ask for those again. While the request runs, a recoverable drop of a namespace it names, and
+         *     a change of that namespace's labels, answer 409 (code 14); if the request is cut short, that lasts about 15 minutes
+         *     more. Asks `can_reconcile_grants` on the estate root.
          */
         post: operations["revoke_ghost_grants_management_v1_grants_ghosts_revoke_post"];
         delete?: never;
@@ -694,10 +681,10 @@ export interface paths {
         put?: never;
         /**
          * Rebuild Warehouse Tenancy
-         * @description Write each warehouse's tenancy edge, ``project:<p> project warehouse:<id>``, as its row names it.
+         * @description Write the edge from each named warehouse to the project it belongs to, `project:<p> project warehouse:<id>`.
          *
-         *     A structural edge confers nothing on its own, so rebuilding it re-grants no one; a warehouse that does not stand is
-         *     answered unjustified.
+         *     A warehouse that does not exist is answered in `unjustified` with the reason. Asks `can_reconcile_grants` on the
+         *     estate root.
          */
         post: operations["rebuild_warehouse_tenancy_management_v1_grants_tenancy_rebuild_post"];
         delete?: never;
@@ -715,13 +702,13 @@ export interface paths {
         };
         /**
          * List Due Maintenance
-         * @description The tables a compaction or an index optimize is due on, listed to a caller holding ``can_maintain`` on each: what
-         *     made each due and the policy record that governed it. A record names its table as the table is named now, which a
-         *     rename since its pass changed; one whose table is in the trash is listed to nobody.
+         * @description The tables due a compaction or an index update, a page at a time, with what made each due and the policy it follows.
          *
-         *     Paged in the order of the tables' uuids, each record a row of ``rask.maintenance_due``: the door lists the uuids and
-         *     reads, names and judges records only as its page fills (:func:`visible_pages.judged_page`, [[LH-562]]): a batch costs
-         *     one read of its records and one of its tables' rows, however long the list.
+         *     The catalog runs neither job. Run each table's jobs in the order given on your own compute, and commit them through
+         *     `POST /v1/table/{id}/version/create`.
+         *
+         *     A table is listed when the caller holds `can_maintain` on it, under its current name. One in the trash is not listed.
+         *     A page may be short, or empty, while more tables follow: read on while the answer has a `page_token`.
          */
         get: operations["list_due_maintenance_management_v1_maintenance_due_get"];
         put?: never;
@@ -741,15 +728,14 @@ export interface paths {
         };
         /**
          * Get Me
-         * @description Describe the signed-in caller: verified claims, estate standing, and tenant memberships.
+         * @description Describe the signed-in caller: who they are, whether they administer the estate, and the projects they belong to.
          *
-         *     Any verified token → 200; anonymous → 401. FGA off → ``estate_admin=true``, ``can_create_project=true`` + ``projects=[]`` (dev
-         *     parity). With FGA on, the lookups are display-only and DEGRADE per relation on an OpenFGA
-         *     outage/brownout — this endpoint never 5xxes over authz-lookup health, and names each lookup that did not answer in
-         *     ``unanswered``.
+         *     Any verified token is answered; a call without one is refused with 401. When an authorization lookup does not answer in
+         *     time, the call still succeeds: `unanswered` names the lookup, and its field reads as false or empty. With authorization
+         *     switched off, `estate_admin` and `can_create_project` are true and `projects` is empty.
          *
-         *     It is the one door that writes the caller's profile, from its own verified token, which a granter finds it by
-         *     (`POST /management/v1/principals/search`); a profile not written never fails the self-describe.
+         *     The call also records the caller's name and email from the token, so that others can find them with
+         *     `POST /management/v1/principals/search`.
          */
         get: operations["get_me_management_v1_me_get"];
         put?: never;
@@ -771,7 +757,12 @@ export interface paths {
         put?: never;
         /**
          * Check Namespace Access
-         * @description Simulate 'does <user> hold <relation> on this namespace?' — the router asks ``can_review_access``.
+         * @description Tell whether `user` holds `relation` on the namespace.
+         *
+         *     Requires `can_review_access`. `relation` is a `can_*` action of a namespace, and any other is refused with 400
+         *     (code 13). A role's assignees (`role:<id>#assignee`) are answered for one assignee who holds nothing else. Refused
+         *     with 403 (code 15) for no such namespace, as without the permission, 406 where authorization is off, and 503 when
+         *     the authorization service does not answer.
          */
         post: operations["check_namespace_access_management_v1_namespace__id__access_check_post"];
         delete?: never;
@@ -789,8 +780,13 @@ export interface paths {
         };
         /**
          * Namespace Declared Grants
-         * @description The rungs the declaring identity granted on the namespace, as the project's door answers them: the router admits
-         *     that identity, and anyone else holding ``can_read_assignments`` there.
+         * @description List the grants on the namespace that git declares.
+         *
+         *     Requires `can_read_assignments` on the namespace, or `can_declare_grants` on the estate, which the identity that
+         *     applies git's declaration holds. `held` says whether the grant stands without a time limit, and `written` whether that
+         *     identity made it: false where the subject already held it. Refused with 403 (code 15) for no such namespace, as
+         *     without the permission (404 for the identity that applies git's declaration), 406 where authorization is off, and
+         *     503 when a store does not answer.
          */
         get: operations["namespace_declared_grants_management_v1_namespace__id__access_declared_get"];
         put?: never;
@@ -812,7 +808,17 @@ export interface paths {
         put?: never;
         /**
          * Grant Namespace Access
-         * @description Grant a base rung on the namespace to a subject — gated per rung (``can_grant_<relation>``).
+         * @description Grant one relation on the namespace to a user or to a role's assignees.
+         *
+         *     Requires `can_grant_<relation>`: a holder of `manage_grants` may grant any relation, and a holder of `pass_grants`
+         *     only one it holds itself without a time limit, and never `owner`, `manage_grants` or `pass_grants`.
+         *
+         *     The identity that applies git's declaration needs `can_declare_grants` on the estate instead, and its grant is
+         *     recorded as git's. Refused with 403 (code 15) for a relation that cannot be granted on a namespace and for a grant
+         *     that would raise the caller's own access, 400 (code 13) for a subject of an unknown issuer or a role of another
+         *     project, 403 (code 15) for no such namespace, as without the permission (404 for the identity that applies git's
+         *     declaration), 406 where authorization is off, and 503 when the authorization service does not answer. A repeat
+         *     answers `changed: false`. Announced as `grant_added`.
          */
         post: operations["grant_namespace_access_management_v1_namespace__id__access_grant_post"];
         delete?: never;
@@ -832,7 +838,11 @@ export interface paths {
         put?: never;
         /**
          * Graph Namespace Access
-         * @description One hop of the authorization graph around the namespace — the router asks ``can_review_access``.
+         * @description Return the namespace's direct grants and the namespace or warehouse that contains it, as a graph.
+         *
+         *     An edge runs from a subject to the namespace for a grant, and from the namespace to its container. Ask again on the
+         *     container for what is inherited. Requires `can_review_access`. Refused with 403 (code 15) for no such namespace, as
+         *     without the permission, 406 where authorization is off, and 503 when the authorization service does not answer.
          */
         post: operations["graph_namespace_access_management_v1_namespace__id__access_graph_post"];
         delete?: never;
@@ -852,7 +862,11 @@ export interface paths {
         put?: never;
         /**
          * List Namespace Access
-         * @description Effective access on the namespace, per ``can_*`` action — the router asks ``can_review_access``.
+         * @description List who may do what on the namespace: the subjects holding each `can_*` action.
+         *
+         *     Requires `can_review_access`. Counts what is held through a role or through the namespace, warehouse or project above.
+         *     `truncated` is true where an action's list may be missing holders. Refused with 406 where authorization is off, 403
+         *     (code 15) for no such namespace, as without the permission, and 503 when the authorization service does not answer.
          */
         post: operations["list_namespace_access_management_v1_namespace__id__access_list_post"];
         delete?: never;
@@ -872,7 +886,10 @@ export interface paths {
         put?: never;
         /**
          * My Namespace Permissions
-         * @description What the caller may do on this namespace — reader-gated by the router (``can_get_metadata``).
+         * @description Tell the caller which `can_*` actions it holds on the namespace.
+         *
+         *     Requires `can_get_metadata`. Refused with 404 (code 1) for no such namespace, 406 where authorization is off, and 503
+         *     when the authorization service does not answer.
          */
         post: operations["my_namespace_permissions_management_v1_namespace__id__access_my_permissions_post"];
         delete?: never;
@@ -892,7 +909,18 @@ export interface paths {
         put?: never;
         /**
          * Revoke Namespace Access
-         * @description Revoke a base rung on the namespace from a subject — gated per rung, identically to grant.
+         * @description Revoke one relation on the namespace from a user or from a role's assignees.
+         *
+         *     Requires `can_revoke_grant`, whatever the relation: a holder of `pass_grants` may grant and not revoke. Where no
+         *     namespace has the name, the revoke acts on the dropped namespace that had it, because restoring it would bring the
+         *     grant back. Where several had it, name one with `uuid`, or the request is refused with 409 (code 19) and lists them.
+         *
+         *     The identity that applies git's declaration needs `can_declare_grants` on the estate instead. It removes only a grant
+         *     it made, on the namespace that has the name and on every dropped one that had it.
+         *
+         *     Refused with 403 (code 15) for no such namespace, as without the permission (404 for the identity that applies git's
+         *     declaration), 406 where authorization is off, and 503 when the authorization service does not answer. A revoke of a
+         *     relation the subject does not hold answers `changed: false`. Announced as `grant_revoked`.
          */
         post: operations["revoke_namespace_access_management_v1_namespace__id__access_revoke_post"];
         delete?: never;
@@ -910,8 +938,12 @@ export interface paths {
         };
         /**
          * List Namespace Grants
-         * @description Every grant on the namespace and on each table and namespace beneath it, paged by object; the router asks
-         *     ``can_review_access``, the rung its access listing asks. Audited as an access review.
+         * @description List every grant made on the namespace and on each namespace and table beneath it.
+         *
+         *     Requires `can_review_access` on the namespace. A dropped object that can still be restored is listed only where you
+         *     hold that permission on it too. Refused with 403 (code 15) for no such namespace, as without the permission, 400
+         *     (code 13) for a malformed `user` or a `relation` nobody can be granted there, 406 where authorization is off, and 503
+         *     when a store does not answer.
          */
         get: operations["list_namespace_grants_management_v1_namespace__id__grants_get"];
         put?: never;
@@ -933,7 +965,10 @@ export interface paths {
         put?: never;
         /**
          * Describe Namespace Labels
-         * @description The labels the namespace carries. Read at ``can_get_metadata``.
+         * @description The labels the namespace carries, and the labels of its project it could carry.
+         *
+         *     Requires `can_get_metadata`. The root and a warehouse carry no labels: the root is refused with 403, a warehouse
+         *     with 400.
          */
         post: operations["describe_namespace_labels_management_v1_namespace__id__labels_describe_post"];
         delete?: never;
@@ -953,7 +988,9 @@ export interface paths {
         put?: never;
         /**
          * Remove Namespace Label
-         * @description Remove a label from the namespace (idempotent). Asked at ``can_label``.
+         * @description Remove a label from the namespace, and answer the labels it still carries.
+         *
+         *     Requires `can_label`. A label the namespace does not carry is answered the same way.
          */
         post: operations["remove_namespace_label_management_v1_namespace__id__labels_remove_post"];
         delete?: never;
@@ -973,7 +1010,10 @@ export interface paths {
         put?: never;
         /**
          * Set Namespace Label
-         * @description Attach a label the namespace's project defines; the namespace's labels after. Asked at ``can_label``.
+         * @description Attach a label to the namespace, or change the value it carries, and answer the namespace's labels.
+         *
+         *     Requires `can_label`. Refused with 400 when the namespace's project does not define the label for namespaces, or the
+         *     definition does not allow the value. Setting the value the label already has changes nothing and is not announced.
          */
         post: operations["set_namespace_label_management_v1_namespace__id__labels_set_post"];
         delete?: never;
@@ -993,7 +1033,11 @@ export interface paths {
         put?: never;
         /**
          * Get Namespace Managed Access
-         * @description Whether granting on this namespace is centralized — reader-gated (``can_get_metadata``).
+         * @description Tell whether managed access is on for the namespace: whether owners beneath it have lost the right to grant.
+         *
+         *     Requires `can_get_metadata`. Answers for this namespace's own setting, and not for one inherited from above. False
+         *     where authorization is off. Refused with 404 (code 1) for no such namespace, and 503 when the authorization service
+         *     does not answer.
          */
         post: operations["get_namespace_managed_access_management_v1_namespace__id__managed_access_describe_post"];
         delete?: never;
@@ -1013,13 +1057,13 @@ export interface paths {
         put?: never;
         /**
          * Set Namespace Managed Access
-         * @description Centralize granting for this namespace and everything beneath it — gated on
-         *     ``can_set_managed_access`` (which derives from ``manage_grants``).
+         * @description Switch managed access on or off for everything beneath the namespace.
          *
-         *     With it on, owners BELOW keep every data power and lose only the ability to hand access out; a
-         *     grant-manager at or above this namespace keeps it. Note the consequence for clearing it: inside an
-         *     already-managed scope the owner's ``manage_grants`` is withdrawn, so they cannot switch it off —
-         *     which is what makes it a policy rather than a suggestion.
+         *     While it is on, owners of what lies beneath keep their data and may no longer grant access to it, nor may a holder of
+         *     `pass_grants` there. A holder of `manage_grants` on this namespace or above still may. Requires
+         *     `can_set_managed_access`, which an owner of this namespace lacks while managed access is on above it. Refused with
+         *     403 (code 15) for no such namespace, as without the permission, 406 where authorization is off, and 503 when the
+         *     authorization service does not answer. A repeat changes nothing.
          */
         post: operations["set_namespace_managed_access_management_v1_namespace__id__managed_access_set_post"];
         delete?: never;
@@ -1039,7 +1083,7 @@ export interface paths {
         put?: never;
         /**
          * Delete Namespace Policy
-         * @description Remove the namespace's maintenance policy (idempotent) — owner-gated by the router.
+         * @description Remove the namespace's maintenance policy; one with none answers the same. Asks `can_delete` on the namespace.
          */
         post: operations["delete_namespace_policy_management_v1_namespace__id__policy_delete_post"];
         delete?: never;
@@ -1059,7 +1103,7 @@ export interface paths {
         put?: never;
         /**
          * Describe Namespace Policy
-         * @description The namespace's maintenance policy (reader-gated), or ``set: false`` when none is set.
+         * @description The namespace's maintenance policy, or `set: false` when it has none. Asks `can_get_metadata` on the namespace.
          */
         post: operations["describe_namespace_policy_management_v1_namespace__id__policy_describe_post"];
         delete?: never;
@@ -1079,8 +1123,11 @@ export interface paths {
         put?: never;
         /**
          * Set Namespace Policy
-         * @description Set (or replace) a namespace-level policy — applies to every table under the namespace, at any depth, unless
-         *     a table policy or a nearer namespace's overrides it. Owner-gated by the router (``can_delete``).
+         * @description Set the namespace's maintenance policy, for every table under it at any depth.
+         *
+         *     A field the body omits keeps the value it has. A table's own policy, or a nearer namespace's, applies instead of
+         *     this one. Asks `can_delete` on the namespace; one that ends meanwhile answers 409 (code 14), and the root is
+         *     refused 403.
          */
         post: operations["set_namespace_policy_management_v1_namespace__id__policy_set_post"];
         delete?: never;
@@ -1098,16 +1145,20 @@ export interface paths {
         };
         /**
          * Get Namespace Protection
-         * @description Read the namespace's deletion-protection flag (#123) — the table door's read, one rung up.
+         * @description Return whether a namespace is protected from being dropped, and who protected it.
+         *
+         *     Requires `can_get_protection` on the namespace. Refused with 404 when it does not exist.
          */
         get: operations["get_namespace_protection_management_v1_namespace__id__protection_get"];
         put?: never;
         /**
          * Set Namespace Protection
-         * @description Set or clear deletion protection on namespace ``id`` (#73). Owner-gated by the router
-         *     (``protection`` maps to ``can_set_protection``, held by the namespace's owner, so a writer cannot arm or disarm the
-         *     safety on what it writes). The table door's contract: a column of the namespace's own row, armed or cleared in one
-         *     transaction with its announcement.
+         * @description Protect a namespace from being dropped, or stop protecting it.
+         *
+         *     Requires `can_set_protection` on the namespace. A drop of a protected namespace, or of a namespace above it, is
+         *     refused with 409 unless it is forced. Refused with 403 when the namespace does not exist, as without the
+         *     permission, and with 409 when it was replaced while the request ran. Protecting it is refused with 409 too while it is
+         *     being dropped.
          */
         post: operations["set_namespace_protection_management_v1_namespace__id__protection_post"];
         delete?: never;
@@ -1125,10 +1176,10 @@ export interface paths {
         };
         /**
          * Namespace Tasks
-         * @description What is queued for THIS namespace — a pending trash expiry after a recoverable cascade (#96).
-         *     Same contract as the table door: an undrop deadline the owner cannot see is not a safety
-         *     feature. Reader-gated by the router (``tasks`` is a metadata read). One entry per dropped
-         *     namespace that held the name and that the caller may see, each with its uuid ([[LH-525]]).
+         * @description List the dropped namespaces that held a name, with the time each can be restored until.
+         *
+         *     Requires `can_get_metadata` on the dropped namespace. Several namespaces may have held the name, one after another; each
+         *     entry's uuid tells them apart, and `uuid` narrows the answer to one.
          */
         get: operations["namespace_tasks_management_v1_namespace__id__tasks_get"];
         put?: never;
@@ -1150,28 +1201,21 @@ export interface paths {
         put?: never;
         /**
          * Undrop Namespace
-         * @description Recover a cascade-dropped SUBTREE from the trash (#96) — the plural undrop.
+         * @description Restore a dropped namespace and everything dropped with it.
          *
-         *     The unit of a cascade is the subtree, so the unit of its recovery is too. The door claims every row the cascade
-         *     marked under (and including) ``id`` in one statement, each where it is still restorable, so an undrop and the
-         *     trash's release of the same subtree have one winner (ADR 0230 §1). It then re-creates each namespace
-         *     shallowest-first and re-registers each table at its old id from its still-present bytes, and returns the rows to live
-         *     objects', in the transaction that owes its event. Owner-gated like the table door (``undrop`` maps
-         *     to the delete rung).
+         *     Requires `can_delete` on the dropped namespace. The namespace, the ones inside it and their tables come back under their
+         *     old names with their data, grants and protection. When several dropped namespaces held the name, `uuid` says which.
          *
-         *     Not atomic: an undrop that fails part-way finishes what it restored and gives the rest back to the trash, where
-         *     each branch and table is restored by an undrop of its own; one that stops is settled so by the catalog
-         *     (`catalog.api.owed_steps`). Namespace creates keep a namespace already there and an already-registered table is
-         *     treated as recovered. 404 when no drop keeps the namespace: an expired or never-trashed drop is unrecoverable, and
-         *     saying so beats a 200 that recovers nothing. A declared-only table (no recorded location) is skipped with a
-         *     warning: there were no bytes to lose.
+         *     An undrop that fails part way keeps what it restored and leaves the rest in the trash, to be restored by undrops of its
+         *     own, except where the parent changed while it ran: then all it restored goes back to the trash.
          *
-         *     THE UNDROP RESTORES ONE CASCADE ([[LH-525]], ADR 0173 §9). A name is free once its namespace is dropped, so the door
-         *     restores the namespace its caller names (``?uuid=`` when several held the name, 409 listing each one's uuid and
-         *     deadline otherwise) and what the cascade that dropped it filed under it, each object under its own uuid. While
-         *     another namespace holds the name, or the parent's name is held by a namespace other than the one it was dropped
-         *     from, it answers 409, and so it does (code 14) under a namespace a cascade is dropping, what it restored detached
-         *     and dropped again.
+         *     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
+         *     the first response. The key is refused with 400 for any other request.
+         *
+         *     Refused with 403, as without the permission, when neither a dropped namespace nor an existing one has the name, and
+         *     with 404 when only an existing one has it; with 409 when its time to be restored has ended, when several held the
+         *     name and `uuid` is missing (the answer lists them), when another object has taken the name of the namespace, of its
+         *     parent or of something in it, or when a namespace above it is being dropped.
          */
         post: operations["undrop_namespace_management_v1_namespace__id__undrop_post"];
         delete?: never;
@@ -1191,30 +1235,13 @@ export interface paths {
         put?: never;
         /**
          * Name Principals
-         * @description The name and email behind each key asked, to a caller who can already see that key, and none to anyone else.
+         * @description The name and email behind each principal key, where the caller may already see that key.
          *
-         *     The rule is the owner's (2026-12-13, "Name where key is visible"): a name is shown only where its key already is. A
-         *     caller sees the name of: itself; anyone, when it is the estate admin (``can_administer_authz`` on the root); an
-         *     assignee of a role of a project where it holds ``can_list_roles``, since a member lists the project's roles and
-         *     their assignees; and a member, directly or through a role, of a project where it holds ``can_read_assignments``,
-         *     since a security admin lists the project's members. A plain member is not shown a direct co-member's name: the
-         *     members listing is a security admin's, so the member never sees that key.
+         *     A caller may see itself, the assignees of roles in a project where it holds `can_list_roles`, and the members of a
+         *     project where it holds `can_read_assignments`. An estate admin may see everybody.
          *
-         *     A key the caller may not see, a key with no profile, a machine's key (a machine's token gives no name; the console
-         *     names a service account from its key) and a departed principal's key are each answered with no name and no email,
-         *     so nothing here tells a hidden principal from an unknown one, and no key is refused for being either.
-         *
-         *     The names are only those each principal's own verified token gave at ``/management/v1/me``. A principal granted
-         *     access and never signed in has none: a grant carries no claim any token verified, so the door that grants writes no
-         *     profile, and a name a granter typed would be one nobody vouched for.
-         *
-         *     Each answer is audited as a read of identities (``principal_names``) with how many keys were asked and how many were
-         *     answered with a name or an email, never a name or an email.
-         *
-         *     Raises:
-         *         InvalidInputError: A key is not a principal key (`<idp-id>~<subject>`), as a grant door refuses it.
-         *         ServiceUnavailableError: OpenFGA did not answer, or authorization is on and not wired.
-         *         UnauthenticatedError: Authorization is on and nobody is signed in.
+         *     A key the caller may not see is answered like an unknown one, with no name and no email. A machine has neither, and a
+         *     person has them only after calling `GET /management/v1/me`. A malformed key is refused with 400.
          */
         post: operations["name_principals_management_v1_principals_names_post"];
         delete?: never;
@@ -1234,14 +1261,11 @@ export interface paths {
         put?: never;
         /**
          * Search Principals
-         * @description The principals whose key, name or email holds the text searched, a page at a time, to a caller who may grant somewhere.
+         * @description Find principals to grant to, by part of their key, name or email, a page at a time.
          *
-         *     Each name and email is what that principal's own verified token said when it last opened the console; a principal
-         *     that never did is found by nothing here. The page token is opaque; one this door did not give is refused 400.
-         *
-         *     Raises:
-         *         InvalidInputError: The text searched holds a NUL, which no profile holds, or ``page_token`` is no token this door gave.
-         *         PermissionDeniedError: The caller may grant nowhere.
+         *     Open to a caller who may grant on at least one object. A principal is found only once it has called
+         *     `GET /management/v1/me`, which records the name and email in its own token. A text with a NUL character and a
+         *     `page_token` this endpoint did not give are refused with 400.
          */
         post: operations["search_principals_management_v1_principals_search_post"];
         delete?: never;
@@ -1261,7 +1285,7 @@ export interface paths {
         put?: never;
         /**
          * Delete Project Policy
-         * @description Remove the project's maintenance policy (idempotent) — admin-gated.
+         * @description Remove the project's maintenance policy; a project with none answers the same. Asks `can_administer` on the project.
          */
         post: operations["delete_project_policy_management_v1_project__id__policy_delete_post"];
         delete?: never;
@@ -1281,8 +1305,9 @@ export interface paths {
         put?: never;
         /**
          * Describe Project Policy
-         * @description The project's maintenance policy — admin-gated like set/delete (``project`` defines no
-         *     reader-tier relation) — or ``set: false`` when none is set; a project the registry does not know is not found.
+         * @description The project's maintenance policy, or `set: false` when it has none.
+         *
+         *     Asks `can_administer` on the project; to a caller who holds it, a project that does not exist answers 404.
          */
         post: operations["describe_project_policy_management_v1_project__id__policy_describe_post"];
         delete?: never;
@@ -1302,18 +1327,11 @@ export interface paths {
         put?: never;
         /**
          * Set Project Policy
-         * @description Set (or replace) the project-level maintenance policy (#84) — the tenant-wide default the sweep
-         *     falls back to when no table or namespace policy matches. Admin-gated (``can_administer`` on
-         *     ``project:<id>``, checked explicitly — see the module docstring).
+         * @description Set the project's maintenance policy, for every table that no table or namespace policy governs.
          *
-         *     The record's ``buckets`` are the project's ACTIVE warehouse buckets, resolved from the warehouse
-         *     registry NOW: a warehouse provisioned after this set is not covered until the policy is re-set
-         *     (the same set-time-resolution stance as the table policy's physical path). Staleness runs the OTHER
-         *     way too: a warehouse deactivated AFTER this set stays on the stored record — the policy keeps
-         *     governing that bucket's datasets until the policy is re-set (or deleted); a deactivation does not
-         *     rewrite existing policy records. A project with no active warehouse is refused — a policy that
-         *     could never match anything should fail loudly at set time, not lie dormant. A bucket backs one warehouse, by the
-         *     registry's own constraint (ADR 0230 §1), so no bucket resolved here is another tenant's.
+         *     It covers every warehouse of the project, those made later included. A field the body omits keeps the value it has.
+         *     Asks `can_administer` on the project. A malformed project id, and a project with no active warehouse, are refused 400
+         *     (code 13).
          */
         post: operations["set_project_policy_management_v1_project__id__policy_set_post"];
         delete?: never;
@@ -1331,28 +1349,27 @@ export interface paths {
         };
         /**
          * List Projects
-         * @description A page of the caller's tenants, in their order of creation: every tenant for the estate admin, else the ones the
-         *     caller is a member of; and the token that resumes after it.
+         * @description List the projects the caller is a member or an admin of, oldest first, a page at a time.
          *
-         *     ``admins`` is ``[]`` when FGA is off, and ``[]`` with ``admins_unanswered`` when the ``list_users`` lookup is
-         *     unavailable: the registry facts still serve; the visibility decision itself fails closed (``_sees_every_project``).
+         *     A caller with `can_list_all_projects` on the estate gets every project. `admins` names everyone who may administer
+         *     the project, through roles included. It is empty with `admins_unanswered: true` when that could not be looked up, and
+         *     empty when authorization is off.
+         *
+         *     A page may be short, or empty, while more projects follow: read on while the answer has a `page_token`.
          */
         get: operations["list_projects_management_v1_projects_get"];
         put?: never;
         /**
          * Create Project
-         * @description Mint a tenant: its row + the creator's ``admin`` tuple, in one transaction. Estate-admin gated.
+         * @description Create a project and make its creator an admin of it.
          *
-         *     The gate is ``can_create_project`` on the fixed root object, the estate admin's. Idempotent: re-POSTing an existing
-         *     id keeps its ``created_at``/``created_by`` and its deletion protection and re-asserts the admin tuple (a duplicate
-         *     FGA write is a no-op), so a retry converges instead of erroring. The grant is audited and published like any other
-         *     ACL change, only when it was actually written; what the create announces is filed before the row, so a create that
-         *     fails after it still announces it ([[LH-576]]).
+         *     Requires `can_create_project` on the estate. A person becomes the project's admin and may not send `admin`; a machine
+         *     must name a person in `admin`. Creating a project that already exists changes nothing but grants the admin again, so
+         *     a retry is safe. Refused with 403 when git declares the existing project, and with 409 while it is being deleted.
          *
-         *     **A create that declares the project as git's** (``managed_by: git``, ADR 0235) is gated on ``can_declare_projects``
-         *     there instead, the verb of the identity that reconciles the estate's declaration. It seeds no admin: the project's
-         *     admins are grants git declares. A new project is made marked; one git already declares is answered as it stands;
-         *     one made at its doors is refused 409 and left as it stood, unless the create says ``adopt``.
+         *     With `managed_by: git` the project is one that git declares: the call requires `can_declare_projects` instead and
+         *     grants no admin. If the project exists and git does not declare it, the call is refused with 409 and changes nothing,
+         *     unless `adopt` is set.
          */
         post: operations["create_project_management_v1_projects_post"];
         delete?: never;
@@ -1372,7 +1389,12 @@ export interface paths {
         put?: never;
         /**
          * Check Project Access
-         * @description Whether ``user`` holds ``relation`` on the project, to its security admins.
+         * @description Tell whether `user` holds `relation` on the project.
+         *
+         *     Requires `can_read_assignments`, which the project's security admins hold. `relation` is a `can_*` action of a
+         *     project, and any other is refused with 400 (code 13). A role's assignees (`role:<id>#assignee`) are answered for one
+         *     assignee who holds nothing else. Refused with 406 where authorization is off, and 503 when the authorization service
+         *     does not answer.
          */
         post: operations["check_project_access_management_v1_projects__id__access_check_post"];
         delete?: never;
@@ -1390,8 +1412,12 @@ export interface paths {
         };
         /**
          * Project Declared Grants
-         * @description The rungs the declaring identity granted on the project and has not taken back, each with whether the store
-         *     holds it (ADR 0235 §8): read by that identity, which holds no rung here, and by the project's security admin.
+         * @description List the grants on the project that git declares.
+         *
+         *     Requires `can_read_assignments` on the project, or `can_declare_grants` on the estate, which the identity that applies
+         *     git's declaration holds. `held` says whether the grant stands without a time limit, and `written` whether that
+         *     identity made it: false where the subject already held it. Refused with 406 where authorization is off, and 503 when a
+         *     store does not answer.
          */
         get: operations["project_declared_grants_management_v1_projects__id__access_declared_get"];
         put?: never;
@@ -1413,12 +1439,19 @@ export interface paths {
         put?: never;
         /**
          * Grant Project Access
-         * @description Grant a rung on the project to a subject, gated by :func:`require_project_grant` ([[LH-563]]), written while the
-         *     grant holds the project's row, so no delete of it ends it meanwhile (``row_holds``).
+         * @description Grant one relation on the project to a user or to a role's assignees.
          *
-         *     The rung is ``decider`` (a service's own identity may then ask the decision door about the project's objects, and
-         *     nothing beyond them), or one of the project's two data rungs, ``modifier`` and ``describer``, which reach every
-         *     warehouse of the project ([[LH-570]]). Who belongs to the project is the members door's.
+         *     The relations are `decider`, which lets a user ask what others may do on the project's objects and names a user only;
+         *     `security_admin` and `role_creator`, over the project's grants and roles without its data; and `modifier` and
+         *     `describer`, which reach every warehouse of the project. `admin` and `member` are granted at the project's members and
+         *     refused here with 400 (code 13).
+         *
+         *     Requires `can_grant_<relation>`. The identity that applies git's declaration needs `can_declare_grants` on the estate
+         *     instead, and its grant is recorded as git's. Refused with 403 (code 15) for any other relation and for a grant that
+         *     would raise the caller's own access, 400 (code 13) for a subject of an unknown issuer or a role of another project, 403
+         *     (code 15) for no such project, as without the permission (404 for the identity that applies git's declaration), 409
+         *     (code 14) once its deletion has started, 406 where authorization is off, and 503 when the authorization service does
+         *     not answer. A repeat answers `changed: false`. Announced as `grant_added`.
          */
         post: operations["grant_project_access_management_v1_projects__id__access_grant_post"];
         delete?: never;
@@ -1438,7 +1471,10 @@ export interface paths {
         put?: never;
         /**
          * Graph Project Access
-         * @description One hop of the authorization graph around the project: its direct grants, members and roles, to its security admins.
+         * @description Return the project's direct grants, its admins and members included, as a graph.
+         *
+         *     An edge runs from a subject to the project. Requires `can_read_assignments`, which the project's security admins hold.
+         *     Refused with 406 where authorization is off, and 503 when the authorization service does not answer.
          */
         post: operations["graph_project_access_management_v1_projects__id__access_graph_post"];
         delete?: never;
@@ -1458,9 +1494,11 @@ export interface paths {
         put?: never;
         /**
          * List Project Access
-         * @description Effective access on the project, per ``can_*`` action, to who may see its grants: its security admins ([[LH-563]]).
+         * @description List who may do what on the project: the subjects holding each `can_*` action.
          *
-         *     Lists who may ask the decision door about the project's objects (``can_decide_access``) beside its other actions.
+         *     Requires `can_read_assignments`, which the project's security admins hold. Counts what is held through a role.
+         *     `truncated` is true where an action's list may be missing holders. Refused with 406 where authorization is
+         *     off, and 503 when the authorization service does not answer.
          */
         post: operations["list_project_access_management_v1_projects__id__access_list_post"];
         delete?: never;
@@ -1480,26 +1518,11 @@ export interface paths {
         put?: never;
         /**
          * My Project Permissions
-         * @description What the caller may do on this project — same self-view, same explicit gate as the warehouse
-         *     rung (``/management/v1/projects/…`` is likewise outside ``_RESOURCES``).
+         * @description Tell the caller which `can_*` actions it holds on the project.
          *
-         *     The project rung is where the estate's most irreversible action lives (`DELETE /management/v1/projects/{id}`
-         *     has no cascade at all), so this is the one whose absence forced the UI to show a delete button and
-         *     discover the answer from a 403.
-         *
-         *     GATED ON `member`, A BASE RUNG, and that is a deliberate departure worth reading. Every other
-         *     surface here gates on a `can_*` action, but the `project` type defines NO reader-tier action — its
-         *     whole action surface is `can_administer` / `can_create_warehouse` / `can_grant_*` /
-         *     `can_read_assignments`, all admin tier. `can_get_metadata`, the analogy with table and namespace,
-         *     does not exist on this type, and OpenFGA rejects an undefined relation with a 400 that fails closed
-         *     to a 503 for every caller, so gating on it would make this endpoint permanently unavailable.
-         *
-         *     `member` is the reader-equivalent for this type: it is the tier ordinary tenant work sits at, and a
-         *     caller with no relationship to the project still gets a 403 rather than learning the tenant exists.
-         *     So a 200 here is how any client learns, on a person's own token, that the person is a member of the
-         *     tenant, and `can_administer` that they administer it (ADR 0171). The alternative — adding
-         *     `can_get_metadata: member` to the model for symmetry — is a MODEL change with `.fga.yaml` updates
-         *     and a migration story behind it, which is not something a UI-gating endpoint should drag in.
+         *     Requires `member`, so a 200 also says that the caller belongs to the project, and `can_administer` that it administers
+         *     it. Anybody else is refused with 403 (code 15), whether or not the project exists. Refused with 406 where
+         *     authorization is off, and 503 when the authorization service does not answer.
          */
         post: operations["my_project_permissions_management_v1_projects__id__access_my_permissions_post"];
         delete?: never;
@@ -1519,7 +1542,13 @@ export interface paths {
         put?: never;
         /**
          * Revoke Project Access
-         * @description Revoke a rung on the project from a subject, gated by :func:`require_project_revoke` ([[LH-563]]).
+         * @description Revoke one relation on the project from a user or from a role's assignees.
+         *
+         *     Requires `can_revoke_grant`, which the project's security admins hold. The identity that applies git's declaration
+         *     needs `can_declare_grants` on the estate instead, and removes only a grant it made. `admin` and `member` are revoked at
+         *     the project's members and refused here with 400 (code 13). Refused with 406 where authorization is off, and 503 when
+         *     the authorization service does not answer. A revoke of a relation the subject does not hold answers `changed: false`.
+         *     Announced as `grant_revoked`.
          */
         post: operations["revoke_project_access_management_v1_projects__id__access_revoke_post"];
         delete?: never;
@@ -1537,15 +1566,14 @@ export interface paths {
         };
         /**
          * List Project Grants
-         * @description What one subject holds inside the project, the caller by default: its grants on the project, its roles, its
-         *     warehouses and every table and namespace named in them, each named as it is now, paged by object.
+         * @description List what one subject was granted on the project, its roles and warehouses, and every namespace and table in them.
          *
-         *     A caller asking about itself is answered as a ``member`` of the project, and shown its grants on the objects it can
-         *     see (``_SEEN_BY``). A caller asking about anyone else needs ``can_read_assignments`` on the project, the rung its
-         *     access listing asks, and is shown the subject's grants only on the objects whose own assignments it may read
-         *     (``_ASSIGNMENTS_READ_BY``), every object judged before the listing pages, so no page and no page token names one it
-         *     may not be shown: the project's security admin reads its assignments and
-         *     none of its warehouses', namespaces' or tables'. Audited as an access review.
+         *     The subject is the caller unless `user` names another. To ask about yourself you must be a `member` of the project,
+         *     and you are shown your grants on the objects you can see. To ask about anybody else requires `can_read_assignments` on
+         *     the project, and shows their grants only on objects where you hold that permission too: a security admin of the
+         *     project does not hold it on the warehouses, namespaces and tables by that role. Refused with 400 (code 13) for a
+         *     malformed `user` or a `relation` nobody can be granted there, 406 where authorization is off, and 503 when a store does
+         *     not answer.
          */
         get: operations["list_project_grants_management_v1_projects__id__grants_get"];
         put?: never;
@@ -1565,7 +1593,9 @@ export interface paths {
         };
         /**
          * List Label Definitions
-         * @description Every label the project defines, by name, for a member of it or the estate admin.
+         * @description Every label the project defines, in the order of their names.
+         *
+         *     Open to a member of the project and to whoever may list every project; anyone else is answered 404.
          */
         get: operations["list_label_definitions_management_v1_projects__id__labels_get"];
         put?: never;
@@ -1587,9 +1617,11 @@ export interface paths {
         put?: never;
         /**
          * Define Label
-         * @description Define a label, or evolve the definition its name holds: its scope and allowed values only grow and its kind
-         *     never changes, so every label already attached stays valid. A definition applied again as it stands announces
-         *     nothing. The project's admin's act.
+         * @description Define a label in the project, or extend the definition of that name.
+         *
+         *     Requires `can_administer` on the project. Labels already attached must stay valid, so a change of the label's kind, or
+         *     a smaller scope or set of allowed values, is refused with 400. Sending the definition again as it stands changes
+         *     nothing.
          */
         post: operations["define_label_management_v1_projects__id__labels_define_post"];
         delete?: never;
@@ -1607,9 +1639,11 @@ export interface paths {
         };
         /**
          * List Labelled Objects
-         * @description The project's labelled tables and namespaces the caller may see (``can_get_metadata`` on each, judged on its
-         *     uuid), each named as it is named now, with its labels. An object that is gone or in the trash is listed to nobody.
-         *     Paged in the order of the objects' kinds and uuids, a keyset read of the project's own labels.
+         * @description The project's labelled tables and namespaces with their labels, a page at a time.
+         *
+         *     Open to a member of the project and to whoever may list every project; anyone else is answered 404. An object is
+         *     listed when the caller holds `can_get_metadata` on it, under its current name. One in the trash is not listed. A page
+         *     may be short, or empty, while more objects follow: read on while the answer has a `page_token`.
          */
         get: operations["list_labelled_objects_management_v1_projects__id__labels_objects_get"];
         put?: never;
@@ -1631,12 +1665,11 @@ export interface paths {
         put?: never;
         /**
          * Delete Label Definition
-         * @description Delete a label the project defines, once no standing object of the project carries it (409 otherwise, naming
-         *     each as it is named now), with every label attached under it: an object in the trash does not hold the definition,
-         *     and restored after the delete, it shows no such label. The project's admin's act.
+         * @description Delete a label definition of the project.
          *
-         *     A carrying namespace its name no longer holds ended while its label was being attached, and nobody can address it to
-         *     remove the label, so it is not counted: each carrying namespace's name is read before the delete.
+         *     Requires `can_administer` on the project. Refused with 409 while a table or namespace of the project carries the
+         *     label; the refusal says how many and names up to five. An object in the trash does not count, and has lost the
+         *     label if it is restored later.
          */
         post: operations["delete_label_definition_management_v1_projects__id__labels__name__delete_post"];
         delete?: never;
@@ -1654,17 +1687,10 @@ export interface paths {
         };
         /**
          * List Project Policies
-         * @description Every maintenance policy governing data inside this project (#65) — the tenant-scoped VIEW.
+         * @description Every maintenance policy set on the project and on the tables and namespaces of its warehouses.
          *
-         *     Admin-gated on ``project:<id>#can_administer``, exactly like ``describe_project_policy``: the trio
-         *     already set that bar, and a second (estate-observer) door for the same information would split the
-         *     tier — a tenant admin could then be shown one of their records and denied the list of all of them.
-         *
-         *     ALL warehouse statuses count, not just active ones. ``set_project_policy`` filters to active because
-         *     it is WRITING coverage (a policy over a bucket that no live warehouse serves could never match); this
-         *     READS coverage, and a deactivated warehouse's data — plus any policy still governing it — remains the
-         *     tenant's. Narrowing here would hide exactly the retention record an operator is looking for while
-         *     offboarding.
+         *     Deactivated warehouses are included, and a table is listed under the name it has now. Asks `can_administer` on the
+         *     project.
          */
         get: operations["list_project_policies_management_v1_projects__id__policies_get"];
         put?: never;
@@ -1684,48 +1710,30 @@ export interface paths {
         };
         /**
          * Get Project
-         * @description One tenant, in the list's shape, for the callers the list shows it to, the estate admin or a member of it; one
-         *     git declares is also read by the identity that reconciles the declaration, to find where it drifted (ADR 0235).
+         * @description Describe one project, with its warehouses and its admins.
          *
-         *     Anyone else is answered the missing project's 404, so the door tells no caller which project ids exist (the rule
-         *     :func:`administered_project` states), and the trail records the refusal on each door it asked.
+         *     Answered to a member or an admin of the project and to a caller with `can_list_all_projects` on the estate. A project
+         *     git declares is also answered to a caller with `can_declare_projects`. Anyone else gets 404, as for a project that
+         *     does not exist.
          */
         get: operations["get_project_management_v1_projects__project_id__get"];
         put?: never;
         post?: never;
         /**
          * Delete Project
-         * @description Retire a tenant: refuse while warehouses name it, else revoke its tuples, end its roles and its maintenance policy,
-         *     and drop its row.
+         * @description Delete an empty project, with its grants, its roles, its label definitions and its maintenance policy.
          *
-         *     Gated on ``project:<id>#can_administer`` while its own doors manage it, the tenant's OWN admin bar: the rungs that
-         *     open its reads, the estate observer's and membership, retire nothing (module docstring). Order, fail-closed and each step earning the next:
-         *     id shape (400) → existence and authz (both 404, :func:`project_to_delete`) → deletion protection (409) →
-         *     emptiness (409) → the delete recorded on the project's row → revoke tuples → end its roles → end its maintenance
-         *     policy → delete its row → audit + event.
+         *     Requires `can_administer` on the project; anyone else gets 404. While git declares the project, only a caller with
+         *     `can_declare_projects` on the estate may delete it, without `force`, and its admins are refused with 403.
          *
-         *     **A delete that failed part-way is finished by asking again** ([[LH-576]]): the row names the caller who started
-         *     it, whose own admin grant the revoke takes, and :func:`project_to_delete` lets that caller, an admin the revoke has
-         *     not reached, or the estate's owner finish it. Every later step is idempotent, and each attempt judges the protection
-         *     and emptiness again as it records itself on the row: from the first record on, the project is absent to every other
-         *     door (``project_registry.get_project``), so no warehouse, role or grant is made for it meanwhile.
+         *     Refused with 409 while the project is protected, unless `force=true`, and while it still has warehouses, which
+         *     `holds` in the answer names. A deleted warehouse whose bucket still holds its data counts too. Delete each with
+         *     `DELETE /management/v1/warehouses/{id}` first; there is no option that deletes them together with the project.
          *
-         *     **One attempt runs it at a time** (``delete_runs``): a second delete while one runs is told to retry, and an attempt
-         *     another took over past its lease changes nothing more and answers 409.
-         *
-         *     **Its roles go with it** ([[LH-557]]): a role belongs to one project and holds no data, so it is no content to
-         *     empty first. Each is ended as its own delete door ends it (every tuple naming it and on it, then its row), so no
-         *     role of a retired tenant keeps a grant.
-         *
-         *     **Emptiness is bottom-up**: a project that warehouses name refuses 409 and NAMES them, one deleted with its bucket's
-         *     bytes kept among them, which its purge removes — a refusal that does not say what blocks it just moves the search to
-         *     the user. The database holds the same rule: a warehouse names its project by a foreign key. **There is deliberately no ``cascade`` parameter on this route at all.** A project cascade would
-         *     reach warehouses, and a warehouse's own delete can purge a bucket; one request must never be able to
-         *     destroy a tenant's storage transitively. Emptying goes one rung at a time through
-         *     ``DELETE /management/v1/warehouses/{id}``, where the purge is its own separate opt-in.
-         *
-         *     ``force=true`` overrides deletion PROTECTION only (Decision 5) — the FGA gate above ran first and runs
-         *     identically with or without it, so forcing cannot delete a project the caller may not administer.
+         *     If the delete fails part-way, send it again to finish it. Until then the project answers 404 everywhere else, and only
+         *     the caller who started the delete, a remaining admin or a caller with `can_finish_project_delete` on the estate can
+         *     finish it. A second delete while one runs is refused with 409; retry it later. A repeat with the same
+         *     `Idempotency-Key` is answered as the first was and deletes nothing.
          */
         delete: operations["delete_project_management_v1_projects__project_id__delete"];
         options?: never;
@@ -1742,46 +1750,35 @@ export interface paths {
         };
         /**
          * List Members
-         * @description Who holds which rung directly on this tenant — gated on ``can_read_assignments``, and read by the declaring
-         *     identity, which hands these rungs out here (ADR 0235 §8) and compares them with what git declares.
+         * @description Who holds `admin` or `member` directly on the project, and whether git declares each grant.
          *
-         *     DIRECT grants only. A person who holds a rung through a role is not listed: the role is, and it is revoked
-         *     here; who is in it is the role's assignees door.
+         *     Requires `can_read_assignments`, or `can_declare_grants` on the estate. A role is listed as itself; the people in it
+         *     are listed by the role's assignees. The list is empty when authorization is switched off.
          */
         get: operations["list_members_management_v1_projects__project_id__members_get"];
         /**
          * Grant Member
-         * @description Grant one tenant rung to one subject — gated PER RUNG (``can_grant_admin`` / ``can_grant_member``).
+         * @description Grant `admin` or `member` on the project to a user or a role, and answer the project's members.
          *
-         *     A role is granted only on its own project: one another project owns is refused 400 (code 13), as every grant door
-         *     refuses it (:func:`grant_authority.refuse_a_cross_tenant_role_grant`), since that project's security admins decide who is
-         *     in it ([[LH-557]]).
+         *     Requires `can_grant_admin` or `can_grant_member`, or `can_declare_grants` on the estate, whose holder may not grant to
+         *     itself. A grant made with `can_declare_grants` is listed as declared by git; one that existed before stays as it was.
          *
-         *     Idempotent: re-granting what someone already holds is a no-op. That is not an optimisation — an
-         *     OpenFGA Write is transactional and REJECTS an existing tuple, so without the read this would 400
-         *     on the second call. An ``admin`` is granted in one Write with the project's ``admin_revision``
-         *     (:func:`project_admins.confer`), since it changes who administers the project.
-         *
-         *     The declaring identity is admitted in place of the rung's own gate (ADR 0235 §8) and may not name itself. A rung it
-         *     grants is recorded as git's; one somebody already held is recorded as one it did not write, which its revoke leaves.
+         *     Granting what the subject already holds changes nothing. A role of another project is refused with 400 (code 13),
+         *     because that project decides who is in it, and so is a subject that is neither a user nor a role's assignees
+         *     (`role:<id>#assignee`). Refused with 409 when the project's administrators are being changed by
+         *     another request, or the project is being deleted, and with 404 when it was deleted meanwhile. With authorization
+         *     switched off, or not answering, the answer is 503.
          */
         put: operations["grant_member_management_v1_projects__project_id__members_put"];
         post?: never;
         /**
          * Revoke Member
-         * @description Revoke one tenant rung — gated identically to granting it.
+         * @description Revoke `admin` or `member` on the project from a user or a role, and answer the members left.
          *
-         *     REFUSES the last administrator: an ``admin`` after whose removal the project's ``admin`` tuples reach no
-         *     person, directly or through a role (:func:`project_admins.withdraw`). That leaves a tenant nobody inside can
-         *     administer, grant on, or delete — recoverable only by estate intervention, which is exactly the state the API
-         *     exists to avoid. Named rather than discovered later.
-         *
-         *     Revoking a rung that is not there is a no-op, not a 404: the caller asked for a state and that
-         *     state already holds.
-         *
-         *     The declaring identity's revoke removes a rung it wrote and no other (ADR 0235 §8): a rung granted at this door
-         *     stays, its record dropped where the identity had asked for it, and the last-administrator rule refuses the
-         *     identity as it refuses anyone. A rung it recorded that anybody else revokes here is no longer its own.
+         *     Requires the same permission as granting it. Refused with 409 when it would leave the project without an
+         *     administrator, counting the people who hold `admin` through a role. Revoking what the subject does not hold changes
+         *     nothing. A caller with `can_declare_grants` revokes only what it granted itself; any other grant stays. With
+         *     authorization switched off, or not answering, the answer is 503.
          */
         delete: operations["revoke_member_management_v1_projects__project_id__members_delete"];
         options?: never;
@@ -1800,13 +1797,13 @@ export interface paths {
         put?: never;
         /**
          * Set Project Protection
-         * @description Arm or clear the project's deletion protection ([[LH-549]]), the lock its delete turns only with ``force=true``.
+         * @description Turn the project's deletion protection on or off. A protected project is deleted only with `force=true`.
          *
-         *     Gated as its delete is (:func:`administered_project`): arming or clearing the lock on a tenant's destruction is the
-         *     authority that destruction needs, as the delete door asks it. A caller without it is answered the missing project's 404, as
-         *     the delete answers one, so the door tells nobody which tenants exist. The write is to the project's row as it stands.
-         *     Re-arming an armed project keeps who armed it. Announced as ``project_protected`` or
-         *     ``project_unprotected`` on every call, as the warehouse, namespace and table doors announce theirs.
+         *     Requires `can_administer` on the project; anyone else gets 404. While git declares the project, only a caller with
+         *     `can_declare_projects` on the estate may change it, and its admins are refused with 403.
+         *
+         *     A change is announced as a `project_protected` or `project_unprotected` event, and a call that changes nothing is not.
+         *     Protecting a protected project keeps who protected it first.
          */
         post: operations["set_project_protection_management_v1_projects__project_id__protection_post"];
         delete?: never;
@@ -1826,12 +1823,14 @@ export interface paths {
         put?: never;
         /**
          * Release Project
-         * @description Hand a project git declares back to its own doors (ADR 0235): its mark is cleared, and it keeps its warehouses,
-         *     its data, its grants and its deletion protection. The grants the declaring identity made on it are the doors' from
-         *     then on: its record of them is forgotten with the mark, so no later declaration takes one back as its own.
+         * @description Stop a project from being declared in git, so that its own admins manage it again.
          *
-         *     The one way a mark ends: the identity that reconciles the estate's declaration calls it when the declaration stops
-         *     naming the project and keeps it. A project its own doors already manage is answered as it stands.
+         *     The project keeps its warehouses, data, grants and deletion protection. A later declaration does not take back the
+         *     grants that git had made on it. A project git does not declare is answered unchanged.
+         *
+         *     Requires `can_declare_projects` on the estate while git declares the project, and `can_administer` on the project
+         *     otherwise. An admin of a project git declares is refused with 403, and anyone else gets 404. Refused with 409 while
+         *     the project holds a role git declares.
          */
         post: operations["release_project_management_v1_projects__project_id__release_post"];
         delete?: never;
@@ -1849,25 +1848,27 @@ export interface paths {
         };
         /**
          * List Roles
-         * @description The project's standing roles, ordered by name, gated on ``can_list_roles``; a role's assignees are its own read.
+         * @description List a project's roles by name, without who is in them.
+         *
+         *     Requires `can_list_roles` on the project. Refused with 404 when the project does not exist or the caller may not list
+         *     its roles.
          */
         get: operations["list_roles_management_v1_projects__project_id__roles_get"];
         put?: never;
         /**
          * Create Role
-         * @description Mint a role in the project, gated on ``can_create_role``: its ``project`` edge, then its row.
+         * @description Create a role in a project, with nobody in it.
          *
-         *     A name a standing role of the project holds is refused 409 (code 2). The edge is written first, and removed again
-         *     when the row is not written, so a role is listed only once it can be governed; an edge left by a request that died
-         *     between the two, or whose insert's outcome is unknown, names a uuid no row holds, which grants nothing. The role
-         *     starts with no assignee: filling it is the security admins' (``can_manage_assignees``), a different authority from
-         *     minting it.
+         *     Requires `can_create_role` on the project; adding people to the role needs `can_manage_assignees` on it. Refused with 404
+         *     when the project does not exist or the caller may not create roles in it, 409 (code 2) when the project already has a
+         *     role of the name, and 400 when the name is not valid.
          *
-         *     A create with ``managed_by: git`` is the declaring identity's (``can_declare_roles`` on the estate root, ADR 0235)
-         *     and makes the role as git's. Where a role of the name stands, it is answered 200 as it stands, given the
-         *     description the create names: one git declares already, and one it does not only when the create says ``adopt``,
-         *     which marks it with whoever is in it; without ``adopt`` such a role is refused 409 (code 2) and left as it stood.
-         *     A role that ended or changed hands while the create claimed it is answered 409 (code 14), to be sent again.
+         *     `managed_by: git` declares the role as managed from git. It requires `can_declare_roles` on the estate: without it
+         *     a caller who may create roles in the project is refused with 403, and anyone else with 404. The project must be one
+         *     that git declares, or it is refused with 409. When a declared role of the name exists, it is given the description
+         *     sent and answered with 200. A role of the name that git does not declare is refused with 409 and left unchanged,
+         *     unless `adopt` is sent: it is then declared with the people already in it, provided every role it holds is declared
+         *     too. A 409 with code 14 means the role changed during the call: send it again.
          */
         post: operations["create_role_management_v1_projects__project_id__roles_post"];
         delete?: never;
@@ -1885,20 +1886,22 @@ export interface paths {
         };
         /**
          * Get Role
-         * @description One role and its direct assignees, gated on the role's ``can_read``.
+         * @description Return one role with the people and roles directly in it.
+         *
+         *     Requires `can_read` on the role. Refused with 404 when the role does not exist or the caller may not read it.
          */
         get: operations["get_role_management_v1_projects__project_id__roles__role_id__get"];
         put?: never;
         post?: never;
         /**
          * Delete Role
-         * @description End a role, gated on its ``can_delete``, and on the project's ``can_grant_admin`` while the project's ``admin``
-         *     reaches the role: every tuple naming it and on it, and its row (:func:`role_grants.end_role`). A role git declares
-         *     is ended by the declaring identity alone.
+         * @description Delete a role and every grant made to it.
          *
-         *     Refused 409 (code 14) while ending it would leave a project whose ``admin`` reaches nobody, before anything is revoked. An
-         *     ending that fails part-way leaves the role listed and deletable, so calling the door again finishes it, and what it
-         *     took is announced though the ending failed after it ([[LH-576]]).
+         *     Requires `can_delete` on the role, and `can_grant_admin` on each project the role makes people admins of. A role git
+         *     declares is deleted only by the identity that applies the declaration, with 403 for others who could otherwise delete
+         *     it. Refused with 404 when the role does not exist or the caller may not delete it, and with 409 (code 14), before
+         *     anything is revoked, when a project would be left without an admin. A delete that fails part-way may have revoked some
+         *     of the grants; the role is still listed, and deleting it again finishes the work.
          */
         delete: operations["delete_role_management_v1_projects__project_id__roles__role_id__delete"];
         options?: never;
@@ -1916,21 +1919,27 @@ export interface paths {
         get?: never;
         /**
          * Assign Role
-         * @description Assign one principal or standing role of the project to the role, gated on its ``can_manage_assignees``, and on
-         *     the project's ``can_grant_admin`` while the project's ``admin`` reaches the role. Idempotent. Who is in a role git
-         *     declares is the declaring identity's alone to change.
+         * @description Add a person, or another role of the project, to a role.
          *
-         *     The assignment is one Write with the project's ``admin_revision`` (:func:`project_admins.confer`), judged on the
-         *     read that found whether ``admin`` reaches the role.
+         *     Requires `can_manage_assignees` on the role, and `can_grant_admin` on each project the role makes people admins of. Adding
+         *     someone already in the role changes nothing. Name a role as `role:<id>#assignee`.
+         *
+         *     Refused with 404 when the role does not exist or the caller may not fill it; with 403 when it would raise the caller's own
+         *     access, or when git declares the role and the caller is not the identity that applies the declaration; with 400 when the
+         *     assignee is neither a person nor another role of the project, when git declares this role but not that one, and when the
+         *     roles would contain each other or be nested too deep; and with 409 (code 14) when the project's admins changed during the
+         *     call: send it again.
          */
         put: operations["assign_role_management_v1_projects__project_id__roles__role_id__assignees_put"];
         post?: never;
         /**
          * Unassign Role
-         * @description Remove one assignee from the role, gated as an assignment is; removing one it does not hold is a no-op.
+         * @description Remove a person or a role from a role.
          *
-         *     Refused 409 (code 14) when the project's ``admin`` would reach nobody without it
-         *     (:func:`project_admins.withdraw`, arbitrated by the store as the members door's revoke is).
+         *     Requires `can_manage_assignees` on the role, and `can_grant_admin` on each project the role makes people admins of.
+         *     Removing someone who is not in the role changes nothing. Refused with 404 when the role does not exist or the caller may
+         *     not change it, 403 when git declares the role and the caller is not the identity that applies the declaration, and 409
+         *     (code 14) when a project would be left without an admin.
          */
         delete: operations["unassign_role_management_v1_projects__project_id__roles__role_id__assignees_delete"];
         options?: never;
@@ -1949,12 +1958,12 @@ export interface paths {
         put?: never;
         /**
          * Release Role
-         * @description Hand a role git declares back to its project's role doors (ADR 0235): its mark is cleared, and it keeps its
-         *     assignees and every grant made to it.
+         * @description Stop managing a role from git, keeping the people in it and its grants.
          *
-         *     The declaring identity calls it when the declaration stops naming the role and keeps it; the catalog's converge
-         *     releases every declared role once git names no declaring identity.
-         *     A role its own doors already manage is answered as it stands, to whoever may fill it.
+         *     Requires the identity that applies git's declaration, which holds `can_declare_roles` on the estate. For a role git does
+         *     not declare, a caller holding `can_manage_assignees` is answered the role unchanged. Refused with 404 when the role does
+         *     not exist or the caller may not change it, 403 when git declares it and the caller is not that identity, and 409, naming
+         *     them in `holds`, while the role is in roles git declares: take it out of them first.
          */
         post: operations["release_role_management_v1_projects__project_id__roles__role_id__release_post"];
         delete?: never;
@@ -1974,7 +1983,12 @@ export interface paths {
         put?: never;
         /**
          * Check Table Access
-         * @description Simulate 'does <user> hold <relation> on this table?' — the router asks ``can_review_access``.
+         * @description Tell whether `user` holds `relation` on the table.
+         *
+         *     Requires `can_review_access`. `relation` is a `can_*` action of a table, and any other is refused with 400 (code 13).
+         *     A role's assignees (`role:<id>#assignee`) are answered for one assignee who holds nothing else. Refused with 403
+         *     (code 15) for no such table, as without the permission, 406 where authorization is off, and 503 when the
+         *     authorization service does not answer.
          */
         post: operations["check_table_access_management_v1_table__id__access_check_post"];
         delete?: never;
@@ -1994,10 +2008,14 @@ export interface paths {
         put?: never;
         /**
          * Grant Table Access
-         * @description Grant a base rung on the table to a subject — gated PER RUNG by the router
-         *     (``can_grant_<relation>``, read from the body). Granting is its own axis now: a `manage_grants`
-         *     holder may hand out access without holding the data, and a `pass_grants` delegate may hand on only
-         *     what they already hold.
+         * @description Grant one relation on the table to a user or to a role's assignees.
+         *
+         *     Requires `can_grant_<relation>`: a holder of `manage_grants` may grant any relation, and a holder of `pass_grants`
+         *     only one it holds itself without a time limit, and never `owner`, `manage_grants` or `pass_grants`. Refused with 403
+         *     (code 15) for a relation that cannot be granted on a table and for a grant that would raise the caller's own access,
+         *     400 (code 13) for a subject of an unknown issuer or a role of another project, 403 (code 15) for no such table,
+         *     as without the permission, 406 where authorization is off, and 503 when the authorization service does not answer. A
+         *     repeat answers `changed: false`. Announced as `grant_added`.
          */
         post: operations["grant_table_access_management_v1_table__id__access_grant_post"];
         delete?: never;
@@ -2017,7 +2035,11 @@ export interface paths {
         put?: never;
         /**
          * Graph Table Access
-         * @description One hop of the authorization graph around the table — the router asks ``can_review_access``.
+         * @description Return the table's direct grants and the namespace that contains it, as a graph.
+         *
+         *     An edge runs from a subject to the table for a grant, and from the table to its container. Ask again on the container
+         *     for what is inherited. Requires `can_review_access`. Refused with 403 (code 15) for no such table, as
+         *     without the permission, 406 where authorization is off, and 503 when the authorization service does not answer.
          */
         post: operations["graph_table_access_management_v1_table__id__access_graph_post"];
         delete?: never;
@@ -2037,7 +2059,11 @@ export interface paths {
         put?: never;
         /**
          * List Table Access
-         * @description Effective access on the table, per ``can_*`` action — the router asks ``can_review_access``, the owner's and the grant manager's.
+         * @description List who may do what on the table: the subjects holding each `can_*` action.
+         *
+         *     Requires `can_review_access`. Counts what is held through a role or through the namespace, warehouse or project above.
+         *     `truncated` is true where an action's list may be missing holders. Refused with 406 where authorization is off, 403
+         *     (code 15) for no such table, as without the permission, and 503 when the authorization service does not answer.
          */
         post: operations["list_table_access_management_v1_table__id__access_list_post"];
         delete?: never;
@@ -2057,7 +2083,10 @@ export interface paths {
         put?: never;
         /**
          * My Table Permissions
-         * @description What the caller may do on this table — reader-gated by the router (``can_get_metadata``).
+         * @description Tell the caller which `can_*` actions it holds on the table.
+         *
+         *     Requires `can_get_metadata`. Refused with 404 (code 4) for no such table, 406 where authorization is off, and 503 when
+         *     the authorization service does not answer.
          */
         post: operations["my_table_permissions_management_v1_table__id__access_my_permissions_post"];
         delete?: never;
@@ -2077,8 +2106,14 @@ export interface paths {
         put?: never;
         /**
          * Revoke Table Access
-         * @description Revoke a base rung on the table from a subject — gated per rung, identically to grant: taking a
-         *     rung away is the same authority as handing it out.
+         * @description Revoke one relation on the table from a user or from a role's assignees.
+         *
+         *     Requires `can_revoke_grant`, whatever the relation: a holder of `pass_grants` may grant and not revoke. Where no table
+         *     has the name, the revoke acts on the dropped table that had it, because restoring the table would bring the grant
+         *     back. Where several had it, name one with `uuid`, or the request is refused with 409 (code 19) and lists them. Refused
+         *     with 403 (code 15) for no such table, as without the permission, 406 where authorization is off, and 503 when the
+         *     authorization service does not answer. A revoke of a relation the subject does not hold answers `changed: false`.
+         *     Announced as `grant_revoked`.
          */
         post: operations["revoke_table_access_management_v1_table__id__access_revoke_post"];
         delete?: never;
@@ -2096,29 +2131,17 @@ export interface paths {
         };
         /**
          * Read Table Blob
-         * @description Serve one blob payload over plain HTTP — the credential-less consumer path (§9 P1).
+         * @description Return the bytes of one blob, without needing storage credentials.
          *
-         *     A browser/notebook/service with NO storage credentials fetches blob bytes straight from the
-         *     catalog: ``GET /management/v1/table/{id}/blobs?column=payload&row=3[&version=N]``. ``Range: bytes=…`` is
-         *     honoured (206 + ``Content-Range``), an unsatisfiable range gets the RFC 416 + ``bytes *\/size``,
-         *     and every response carries ``Accept-Ranges: bytes`` plus a strong ``ETag``
-         *     (``"<version>-<column>-<row>"``) so clients can resume safely: an ``If-Range`` that no longer
-         *     matches (the table was overwritten mid-download) downgrades the range to a full 200 instead of
-         *     silently splicing bytes from two incarnations. The body is STREAMED in bounded windows (each a
-         *     lazy ``BlobFile.read_range``), so a multi-GB payload never buffers in the catalog — the
-         *     read-side mirror of the write-side body-limit OOM guard. ``row`` is the POSITIONAL index at the
-         *     served version (pin ``version`` for a stable address across overwrites).
+         *     Requires `can_read_data` on the table. `row` is the row's position in the version read, counted from 0. Positions change
+         *     between versions, so name a `version` to read the same row again; without one the latest is read.
          *
-         *     ONE ROW PER REQUEST, and a client wanting the same byte range from MANY rows should not loop here
-         *     ([[LH-035]]). pylance's ``LanceDataset.read_blob_ranges(blob_column, requests, selector=…)`` takes a
-         *     sequence of ``(row, offset, length)`` tuples and plans them as ONE call — verified against
-         *     pylance 11.0.0, and its signature unchanged on 13.0.0 — so N loops over this endpoint become N round trips and N independent
-         *     plans where the batched API makes one. This door is deliberately the credential-less SINGLE-blob
-         *     path; it is not the shape to build a scan on, and nothing here would tell a caller that.
+         *     `Range` takes one range of bytes. To resume a download, send the response's `ETag` back as `If-Range`: if the table has
+         *     changed, the whole blob is sent. To read many blobs, get storage credentials for the table and read them with Lance,
+         *     which plans them together.
          *
-         *     Authz: the router-level ``authorize`` maps the ``blobs`` suffix to reader-tier ``can_read_data``
-         *     (same rung as ``/query``) — this endpoint serves DATA, so credential-vending tiers apply
-         *     unchanged; it just removes the need for the credentials themselves.
+         *     Refused with 400 when the column holds no blobs or the row does not exist, and with 404 when the table, version or
+         *     column does not exist.
          */
         get: operations["read_table_blob_management_v1_table__id__blobs_get"];
         put?: never;
@@ -2140,11 +2163,9 @@ export interface paths {
         put?: never;
         /**
          * List Deleted Table Branches
-         * @description List the table's branches a recoverable delete keeps, each with when it is deleted for good ([[LH-603]]).
+         * @description List the deleted branches of the table that can still be restored, each with the time it is deleted for good.
          *
-         *     A metadata read (``can_get_metadata``), as the branch listing is. One past its deadline is left out, as a restore of it
-         *     is refused. It names who deleted none of them: that is in the
-         *     audit trail. A table no uuid identifies keeps none.
+         *     Requires `can_get_metadata`.
          */
         post: operations["list_deleted_table_branches_management_v1_table__id__branches_deleted_list_post"];
         delete?: never;
@@ -2164,12 +2185,12 @@ export interface paths {
         put?: never;
         /**
          * Restore Table Branch
-         * @description Bring back a branch a recoverable delete hid, with every commit made on it ([[LH-429]]).
+         * @description Bring back a deleted branch, with every commit made on it.
          *
-         *     Asks what the delete asks (``can_drop``). Refused 404 (code 22) when no deleted branch of that name is kept, and 409
-         *     once its deadline has passed or while an erasure of the table is in flight. Each branch brought back is announced as created, naming the incarnation it still is.
-         *     A restore the store or the catalog's database stops part-way answers 503 and announces what it brought back before;
-         *     the catalog finishes the rest and announces each branch it brings back.
+         *     Requires `can_drop`. Answered 404 (code 22) when no deleted branch of that name is kept. Refused with 409 once its
+         *     deadline has passed, while an erasure of the table is open, and while its delete is still being finished. Each branch
+         *     brought back is announced as a `table_branch_created` event. If the store or the database fails part-way the answer
+         *     is 503, and the catalog finishes the restore itself.
          */
         post: operations["restore_table_branch_management_v1_table__id__branches_restore_post"];
         delete?: never;
@@ -2189,25 +2210,17 @@ export interface paths {
         put?: never;
         /**
          * Table Changes
-         * @description Rows that changed in ``(begin_version, end_version]`` — Arrow-IPC, like ``query``.
+         * @description Return the rows that changed after one version and up to another, as an Arrow IPC file.
          *
-         *     Answers the change data feed `lance_docs/lance/format/table/row_id_lineage.md:426-454` documents, from one snapshot at
-         *     the window's end, and refuses a window the version columns cannot describe; the rules and the
-         *     consumer contract live in `catalog.services.changes`, the read in `tables.reads.read_changes`.
+         *     Requires `can_read_data` on the table. The range leaves out `begin_version` and includes `end_version`, which is the
+         *     latest version when omitted. `kind` chooses the rows inserted, updated or deleted; for deleted rows only their row ids
+         *     are answered. Every row is read as it is at the end of the range. The file is streamed and has no size limit.
          *
-         *     A CHANGE FEED IS A READ, which settles both policy questions: it is gated like one and audited like
-         *     one (§ J1), because following every row a table ever received is the most disclosing read
-         *     available, not a metadata lookup.
-         *
-         *     It names no person a notifier addresses: a version advance changes an OBJECT, not
-         *     what any particular person may do, so it is an untargeted control event like the other 31 and
-         *     reaches a feed rather than a person.
-         *
-         *     THE GATE IS NOT AUTOMATIC — `read_actions.DATA_READ_ACTIONS` must name `changes`, or the router
-         *     refuses the route for every caller. Any rung above the reader's refuses the feed's whole audience
-         *     and records a write in the audit trail: measured 2026-09-08 at the writer rung, `can_write_data
-         *     ALLOW` beside the `read_data` record for the same call. Pinned by
-         *     `services/catalog/tests/test_fga_model_contract.py::test_a_door_admits_the_rung_its_tier_names_and_refuses_the_one_below`.
+         *     Refused with 400 when `begin_version` is negative or after the end, or when the range starts after version 0 and
+         *     holds more than 1000 versions, 404 when the table, branch or version does not exist, and 409 (code 19) when the
+         *     changes cannot be told: the table was created without stable row ids, a version of the range has been cleaned up,
+         *     or one replaced the whole table or rewrote a column in place. In the last two cases, start again from
+         *     `begin_version` 0, which answers every row as inserted.
          */
         post: operations["table_changes_management_v1_table__id__changes_post"];
         delete?: never;
@@ -2227,8 +2240,9 @@ export interface paths {
         put?: never;
         /**
          * Delete Table Contract
-         * @description Delete the table's data contract (idempotent): its commits are held to no contract after. Asked at
-         *     ``can_set_contract``.
+         * @description Delete the table's data contract, so that its commits are held to none.
+         *
+         *     Requires `can_set_contract`. A table without a contract is answered the same way.
          */
         post: operations["delete_table_contract_management_v1_table__id__contract_delete_post"];
         delete?: never;
@@ -2248,8 +2262,9 @@ export interface paths {
         put?: never;
         /**
          * Describe Table Contract
-         * @description The data contract the table holds, as the ODCS v3 document its owner set; ``contract`` is null for a table
-         *     holding none. Read at ``can_get_metadata``.
+         * @description The table's data contract, an ODCS v3 document; `contract` is null when it has none.
+         *
+         *     Requires `can_get_metadata`.
          */
         post: operations["describe_table_contract_management_v1_table__id__contract_describe_post"];
         delete?: never;
@@ -2269,17 +2284,17 @@ export interface paths {
         put?: never;
         /**
          * Set Table Contract
-         * @description Set the table's data contract: an ODCS v3 document naming the columns its consumers rely on. Asked at
-         *     ``can_set_contract``, the table owner's.
+         * @description Set the table's data contract: an ODCS v3 document naming the columns its consumers rely on.
          *
-         *     The document is read strictly: a quality or service-level rule is refused 406, since the catalog checks a
-         *     contract's schema on every commit and nothing else. The table must meet the contract now, and a contract that takes
-         *     back what the standing one promises carries a higher major version. From then on a commit that drops, renames,
-         *     retypes or loosens a contracted column is refused 409 (code 19), through every door and from a stock client alike.
+         *     Requires `can_set_contract`, which the table's owner and modifiers hold. From then on, any commit that drops, renames,
+         *     retypes or loosens a contracted column is refused with 409 (code 19).
          *
-         *     The set is one transaction: it reads the contract the table holds, writes the new one over it while it is still the
-         *     one read (two sets at once: the second is answered 409, code 14, to set again), and reads the table again before it
-         *     commits, so a refusal leaves the contract exactly as it was.
+         *     A quality or service-level rule is refused with 406, because the catalog checks only the schema. The table must
+         *     meet the contract now, on every branch, or it is refused with 409 (code 19). A changed contract must carry a higher
+         *     version than the current one, and a higher major version when it takes back what the current one promises, or it is
+         *     refused with 400. Of two sets at once the second is refused with 409 (code 14) and can be sent again. A refusal
+         *     leaves the current contract as it was. Setting the contract the table already has changes nothing and is not
+         *     announced.
          */
         post: operations["set_table_contract_management_v1_table__id__contract_set_post"];
         delete?: never;
@@ -2299,14 +2314,18 @@ export interface paths {
         put?: never;
         /**
          * Vend Credentials
-         * @description Vend scoped ``storage_options`` for direct object-store access to this table at ``tier``.
+         * @description Vend a short-lived storage credential for one table.
          *
-         *     The credential is a session the catalog's own token is exchanged for, named at the store for the verified caller
-         *     it is vended to; the caller's own token never leaves the catalog.
+         *     Requires the permission of the tier asked for. With `mode` `direct`, the answer holds storage options limited to
+         *     the table's files, the table's `location`, and the version a writer's commit follows. With `mode` `server_mediated`
+         *     it holds no credential: read and write the table through its data endpoints. That is the answer for a table with a
+         *     classified column, except in the `maintain` tier, for one that keeps files where no credential can be given, and in
+         *     an estate that vends none.
          *
-         *     It is scoped to the location the door resolved, never to the name, and answered only while that location still
-         *     holds the table authorized: a credential for a location is a grant on whatever table holds it ([[LH-530]]). The
-         *     maintain tier is refused 409 (code 19) for a table whose maintenance policy keeps its whole history.
+         *     Refused with 404 when the branch does not exist; when the table does not, with 404 for the `read` tier and with 403
+         *     for the others, as without the permission; with 409 when the table was replaced while the call ran, when it refers
+         *     to a storage location the catalog has not approved for it, and for the `maintain` tier when its maintenance policy
+         *     keeps the whole history (code 19); and with 503 when the store does not issue the credential.
          */
         post: operations["vend_credentials_management_v1_table__id__credentials_post"];
         delete?: never;
@@ -2324,8 +2343,11 @@ export interface paths {
         };
         /**
          * Table Downstream
-         * @description What was written from the table: every table a confirmed link leads to it from within ``depth`` links, and the
-         *     links among them, as ``upstream`` answers them. The describer's ``can_get_metadata`` on the table.
+         * @description List the tables that were written from a table, and the links between them.
+         *
+         *     Requires `can_get_metadata` on the table. The answer goes forward at most `depth` links and holds at most 500 tables,
+         *     and each link carries the newest commit that declared it. Tables the caller may not see are left out with their links.
+         *     `complete` is false when any was left out or more lie beyond.
          */
         get: operations["table_downstream_management_v1_table__id__downstream_get"];
         put?: never;
@@ -2347,25 +2369,23 @@ export interface paths {
         put?: never;
         /**
          * Erase Subject
-         * @description Record an erasure obligation for every row matching the predicate on every ref; 202 with the obligation.
+         * @description Record the obligation to erase every row that matches a predicate, on main and every branch.
          *
-         *     Owner-gated (``can_drop``): the erasure it starts destroys history, which is a stronger claim than the drop rung
-         *     guards, and there is no rung above it.
+         *     Requires `can_drop`. No row is deleted here: run your own job, which deletes the rows, compacts the fragments that held
+         *     them and drops the table's indexes, then call `POST /management/v1/table/{id}/erasure/{obligation_id}/verify`, and
+         *     rebuild the indexes once the obligation is released. The obligation keeps a digest of the predicate and never the
+         *     predicate itself, so keep it: the verification needs the same text. Open obligations are listed with their deadline at
+         *     `GET /management/v1/erasures`.
          *
-         *     It commits no data. The predicate is planned on main first, so one Lance refuses answers 400 and one the store
-         *     cannot plan answers 503, with nothing recorded. Every ref is disarmed ([[LH-245]]): `version/create` refuses a
-         *     commit whose manifest config arms Lance's auto-cleanup, so the job's commits on an armed ref would all be refused.
-         *     The obligation keeps the predicate's digest, never the predicate, and is due the chart's
-         *     `erasure.deadlineDays` from now; it is listed on `GET /management/v1/erasures` and released by
-         *     `POST /management/v1/table/{id}/erasure/{obligation_id}/verify`.
+         *     Two things change at once. Every `lance.auto_cleanup.*` config key is removed from every branch, because the job's
+         *     commits would be refused with one set. Every deleted branch that could still be restored is deleted for good, because
+         *     its files may hold the rows.
          *
-         *     ``follows`` names the obligation, on a table this one was derived from, that this one follows ([[LH-332]]), which its
-         *     verification holds open until every table derived from its table holds one; one naming no recorded obligation answers
-         *     400 with nothing recorded.
+         *     `follows` names an obligation on a table this one was derived from, which stays open until every derived table has an
+         *     obligation following it.
          *
-         *     ``branch`` is accepted and IGNORED rather than refused, and the description says so on the wire. Refusing would
-         *     suggest a per-ref erasure exists; honouring it would let a caller believe they had erased a subject when they had
-         *     narrowed the obligation to one ref.
+         *     A predicate Lance cannot parse, and a `follows` that names no obligation, are refused with 400. If the store cannot be
+         *     read the answer is 503. Either way no obligation is recorded.
          */
         post: operations["erase_subject_management_v1_table__id__erasure_post"];
         delete?: never;
@@ -2385,33 +2405,26 @@ export interface paths {
         put?: never;
         /**
          * Verify Erasure
-         * @description Verify what the bring-your-own job left, and release the obligation when nothing but a scheduled release remains.
+         * @description Check the table's stored files for the erased rows, and release the obligation when they are gone.
          *
-         *     Maintainer-gated (``can_maintain``): the job that rewrites holds it, and so does the table's owner. The caller
-         *     supplies nothing the verification trusts but the predicate, and only once its digest matches the obligation's:
-         *     a predicate nothing matches would verify clean, so one other than the requester's is refused 400. An obligation
-         *     of another table, or one already released, answers 409.
+         *     Requires `can_maintain`. Send the predicate the obligation was recorded with; another one is refused with 400. An
+         *     obligation of another table, or one already released, is refused with 409.
          *
-         *     **THE RESPONSE IS THE POINT, and a 200 is not the answer.** `report.settled` is True only when every ref's head
-         *     is clean on bytes (no row that answers, none behind a deletion vector, no index segment the catalog cannot prove:
-         *     one committed since the obligation was recorded never proves itself, so the job drops its indexes and rebuilds
-         *     them after the release) and every residual left is held by the refs `report.pinned_by` names and nothing else. The obligation
-         *     is then released and, when anything pins a residual, the release of it is scheduled (ADR 0138): the requester and
-         *     each table owner receive a targeted `erasure_release_scheduled` event. Otherwise the obligation stays open and
-         *     `obligation.open_surfaces` names every surface the job still owes or the catalog could not settle.
+         *     A 200 does not mean the erasure is done: read `report.settled`. It is true when no branch's current version holds the
+         *     rows, deleted rows and indexes included, and whatever is left in older versions is held only by the tags and branches
+         *     `report.pinned_by` names. The obligation is then released. If anything is still held, the release of what holds it is
+         *     scheduled, and the requester and each owner of the table are named in an `erasure_release_scheduled` event.
+         *     Otherwise the obligation stays open and `obligation.open_surfaces` names what is still owed. An index built after the
+         *     obligation was recorded always keeps it open, so drop the table's indexes and rebuild them after the release.
          *
-         *     Each tag it drops is announced as the tag door announces a deletion, a `table_tag_deleted` control event naming the
-         *     tag, the ref it pinned and this obligation, and `report.untagged` lists them.
+         *     The call deletes the tags that hold the rows, lists them in `report.untagged` and announces each as deleted. It also
+         *     deletes the old versions nothing holds any more.
          *
-         *     Every table the catalog's provenance records as derived from this one is a `derived:<uuid>` surface, open until an
-         *     obligation recorded on it follows this one ([[LH-332]]): this predicate cannot judge another table's columns. A derived
-         *     table the caller may not see (``can_get_metadata``) is left out of both the report and the obligation they are shown,
-         *     and those of them holding it open are counted in one `derived` surface.
+         *     Each table derived from this one is a surface `derived:<uuid>`, open until an obligation recorded on that table
+         *     follows this one. Derived tables the caller may not see are not named, only counted in one surface `derived`.
          *
-         *     `report.complete` is evidence about every retained version of every ref, and about nothing else: a data file no
-         *     version references that is younger than 7 days, an aborted write's residue, is neither reclaimed nor probed,
-         *     because Lance keeps it as possibly an in-flight write's (`lance_docs/lance/guide/read_and_write.md` cleanup_old_versions
-         *     `delete_unverified`).
+         *     `report.complete` covers every version kept on every branch. A data file that no version names and that is younger
+         *     than 7 days is not checked, because it may belong to a write still running.
          */
         post: operations["verify_erasure_management_v1_table__id__erasure__obligation_id__verify_post"];
         delete?: never;
@@ -2429,32 +2442,10 @@ export interface paths {
         };
         /**
          * Table History
-         * @description The table's commit log, a page at a time — one row per version, newest first: **what** changed, **when**, and
-         *     **who** committed it.
+         * @description The commit log of the table's main branch, newest first, a page at a time: what changed, when and by whom.
          *
-         *     WHAT and WHEN come from the format itself: ``versions()`` gives the timestamps and the transaction log the substance
-         *     (the operation kind, the delete predicate exactly as the caller wrote it, which fields an update rewrote, fragment
-         *     deltas, whether the schema was set). WHO is the catalog's own record, not the format's: every commit the catalog
-         *     announces leaves its provenance as a row of its database (ADR 0231), and the page's versions are joined to those rows
-         *     of the table's main in one statement, so each row carries the ``author`` the catalog verified and the ``run_id``,
-         *     ``job_namespace`` and ``job`` its writer named, each absent where none is recorded.
-         *
-         *     The describer's: ``can_get_metadata`` on the table, the same rung as describe/list-versions. A commit log is
-         *     metadata about the data, so it is gated exactly like the schema is rather than being treated as public. One field
-         *     of it is data: a delete's or an update's ``predicate`` names row values, so a row carries it only for a caller who
-         *     may read the table's rows (``can_read_data``, [[LH-570]]).
-         *
-         *     THE RUNG IS THE ROUTER'S, and this route has to be NAMED in ``read_actions.META_READ_ACTIONS`` to get it:
-         *     ``authorize`` is a router-wide dependency, so an unnamed suffix is refused for every caller and no reader
-         *     ever arrives. Pinned by
-         *     ``services/catalog/tests/test_fga_model_contract.py::test_a_door_admits_the_rung_its_tier_names_and_refuses_the_one_below``.
-         *
-         *     ``limit`` bounds one page's transaction reads, at most 200, so a table with 10k versions never turns a UI page
-         *     into 10k object-store round trips; ``page_token`` reaches every version below, with no ceiling on the history.
-         *
-         *     Raises:
-         *         InvalidInputError: ``page_token`` is not a token this door gave.
-         *         ServiceUnavailableError: The catalog's database did not answer the provenance read.
+         *     Requires `can_get_metadata`. A delete's or an update's `predicate` names row values, so it is left out for a caller
+         *     without `can_read_data`. A `page_token` that is not a version number is refused with 400.
          */
         get: operations["table_history_management_v1_table__id__history_get"];
         put?: never;
@@ -2476,7 +2467,9 @@ export interface paths {
         put?: never;
         /**
          * Describe Table Labels
-         * @description The labels the table carries, each with its value (``None`` for a marker). Read at ``can_get_metadata``.
+         * @description The labels the table carries, and the labels of its project it could carry.
+         *
+         *     Requires `can_get_metadata`. A label that is only a marker has no value.
          */
         post: operations["describe_table_labels_management_v1_table__id__labels_describe_post"];
         delete?: never;
@@ -2496,7 +2489,9 @@ export interface paths {
         put?: never;
         /**
          * Remove Table Label
-         * @description Remove a label from the table (idempotent); the table's labels after. Asked at ``can_label``.
+         * @description Remove a label from the table, and answer the labels it still carries.
+         *
+         *     Requires `can_label`. A label the table does not carry is answered the same way.
          */
         post: operations["remove_table_label_management_v1_table__id__labels_remove_post"];
         delete?: never;
@@ -2516,8 +2511,11 @@ export interface paths {
         put?: never;
         /**
          * Set Table Label
-         * @description Attach a label the table's project defines, or change the value it carries; the table's labels after. Asked at
-         *     ``can_label``, the table owner's.
+         * @description Attach a label to the table, or change the value it carries, and answer the table's labels.
+         *
+         *     Requires `can_label`, which the table's owner and modifiers hold. Refused with 400 when the table's project does not
+         *     define the label for tables, or the definition does not allow the value. Setting the value the label already has
+         *     changes nothing and is not announced.
          */
         post: operations["set_table_label_management_v1_table__id__labels_set_post"];
         delete?: never;
@@ -2537,11 +2535,10 @@ export interface paths {
         put?: never;
         /**
          * Disarm Commit Path Cleanup
-         * @description Remove every ``lance.auto_cleanup.*`` key from the ref, so no commit on it deletes versions inside itself ([[LH-245]]).
+         * @description Remove every `lance.auto_cleanup.*` key from the branch's config, and answer the keys removed.
          *
-         *     Lance runs version cleanup inside a commit whose manifest carries those keys, past every hold and with nothing
-         *     recording it; every door disarms its ref before it commits, and this is the backstop maintenance asks for a table no
-         *     door commits on. A config-only commit, made only when a key is set; the answer names the keys it removed.
+         *     Requires `can_maintain`. While such a key is set, Lance deletes old versions inside an ordinary commit, whatever
+         *     should have kept them. A new version is committed only when a key was set.
          */
         post: operations["disarm_commit_path_cleanup_management_v1_table__id__maintenance_disarm_post"];
         delete?: never;
@@ -2561,17 +2558,9 @@ export interface paths {
         put?: never;
         /**
          * Preview Maintenance
-         * @description Dry-run the old-version cleanup — the versions GC would reclaim + the tags protecting others. Owner-
-         *     gated (``can_drop``); never mutates.
+         * @description The old versions `maintenance/run` would delete with the same body, and the tags that protect others.
          *
-         *     ``branch`` IS HONOURED, as on every door here (see the module header), and this is the one that
-         *     needs no containment argument: it mutates nothing —
-         *     ``preview_gc`` reads ``ds.version``, ``ds.versions()`` and the tag and child-branch pins and returns.
-         *
-         *     Previewing MAIN and labelling it the branch's answer is the failure this replaces, not a lesser
-         *     version of it: the caller acts on the version list, so
-         *     ``test_the_gc_preview_names_exactly_what_the_run_deletes.py`` compares the ANSWER, per ref, with
-         *     what ``/run`` deletes on that ref rather than asserting which ref the door opened.
+         *     Requires `can_drop`. Changes nothing.
          */
         post: operations["preview_maintenance_management_v1_table__id__maintenance_preview_post"];
         delete?: never;
@@ -2591,15 +2580,10 @@ export interface paths {
         put?: never;
         /**
          * Run Maintenance
-         * @description Reclaim old versions on demand (DESTRUCTIVE; tag-pinned versions are exempt). Owner-gated
-         *     (``can_drop``) — the same bar as scheduling it via the retention policy.
+         * @description Delete the table's old versions and the files only they use. This cannot be undone.
          *
-         *     ``branch`` IS HONOURED, and the containment is the LAYOUT's rather than this door's — see the
-         *     module header for the measurement.
-         *
-         *     Reclaiming MAIN's history and reporting it as the branch's is the failure this replaces, and it is
-         *     irreversible, so ``test_the_gc_run_reclaims_the_ref_the_request_names`` asserts what SURVIVED — the
-         *     parent's data files, counted before and after — rather than which ref the door opened.
+         *     Requires `can_drop`. A tagged version is kept, and so is one that a credential the catalog issued may still be
+         *     reading. Refused with 409 (code 14) while a tag or branch of the table is being written.
          */
         post: operations["run_maintenance_management_v1_table__id__maintenance_run_post"];
         delete?: never;
@@ -2619,7 +2603,7 @@ export interface paths {
         put?: never;
         /**
          * Delete Table Policy
-         * @description Remove the table's maintenance policy (idempotent) — owner-gated by the router.
+         * @description Remove the table's maintenance policy; a table with none answers the same. Asks `can_drop` on the table.
          */
         post: operations["delete_table_policy_management_v1_table__id__policy_delete_post"];
         delete?: never;
@@ -2639,7 +2623,10 @@ export interface paths {
         put?: never;
         /**
          * Describe Table Policy
-         * @description The table's maintenance policy (reader-gated), or ``set: false`` when none is set.
+         * @description The table's maintenance policy, or `set: false` when it has none, and what governs the table now.
+         *
+         *     That is its own policy, else its nearest namespace's, else its project's, else the estate's defaults. Asks
+         *     `can_get_metadata` on the table.
          */
         post: operations["describe_table_policy_management_v1_table__id__policy_describe_post"];
         delete?: never;
@@ -2659,7 +2646,10 @@ export interface paths {
         put?: never;
         /**
          * Set Table Policy
-         * @description Set (or replace) the table's maintenance policy — owner-gated by the router (``can_drop``).
+         * @description Set the table's maintenance policy; a field the body omits keeps the value it has.
+         *
+         *     Asks `can_drop` on the table, since a policy decides which versions are deleted. A table that ends meanwhile answers
+         *     409 (code 14).
          */
         post: operations["set_table_policy_management_v1_table__id__policy_set_post"];
         delete?: never;
@@ -2677,25 +2667,19 @@ export interface paths {
         };
         /**
          * Get Table Protection
-         * @description Read the deletion-protection flag (#123). The SET door shipped a year of writes with NO read:
-         *     an operator could not arm, disarm-check, or audit protection — they discovered it by eating a
-         *     409. Owner-gated like the set door (the observer of a safety is whoever might trip it), and who
-         *     armed it comes back as `set_by`, so a refused drop can name them.
+         * @description Read whether a table is protected from being dropped.
+         *
+         *     Requires `can_get_protection` on the table. `set_by` names who protected it.
          */
         get: operations["get_table_protection_management_v1_table__id__protection_get"];
         put?: never;
         /**
          * Set Table Protection
-         * @description Set or clear deletion protection on the table at ``id`` (#73 — the warehouse contract on the
-         *     rung where a drop deletes bytes). Owner-gated by the router (``protection`` maps to
-         *     ``can_set_protection``, a computed userset over ``owner``: whoever may destroy the table decides
-         *     whether destroying it needs a second thought). Its OWN relation at the drop's tier rather than
-         *     ``can_drop`` itself, because `#41` audits by the relation and the route suffix is not in the
-         *     record — sharing the name made arming the safety and destroying the table one audit line. The flag is
-         *     a column of the table's own row in the catalog's database (ADR 0230 §1), deliberately not schema
-         *     metadata — control-plane state that never creates a table version, readable even when the dataset is
-         *     corrupted, and unreachable from the future properties write door (#78). It is armed or cleared in one
-         *     transaction with its announcement, and each arm names its caller as the armer the read answers.
+         * @description Protect a table from being dropped, or stop protecting it.
+         *
+         *     Requires `can_set_protection` on the table. While it is protected, dropping, deregistering or renaming it is refused
+         *     with 409 unless the request sends `force=true`. It can still be written to. The table gets no new version. Protecting
+         *     it is refused with 409 while it is being dropped or deregistered.
          */
         post: operations["set_table_protection_management_v1_table__id__protection_post"];
         delete?: never;
@@ -2713,16 +2697,13 @@ export interface paths {
         };
         /**
          * Version Provenance
-         * @description The commit behind ``version`` of the table, on ``branch``: its operation, author, time, run and job, and each table
-         *     it declared it read, those the caller may not see left out (``complete`` false then). A branch is answered in the
-         *     incarnation it has now, read off the table's own branch listing: one created again under its name numbers its
-         *     versions again, so a version only an earlier incarnation reached is not answered. The describer's
-         *     ``can_get_metadata`` on the table.
+         * @description Describe the commit that made one version of a table, and the tables it read.
          *
-         *     Raises:
-         *         TableVersionNotFoundError: The catalog recorded no commit of that version.
-         *         TableBranchNotFoundError: The table lists no such branch.
-         *         ServiceUnavailableError: The store did not answer the branch listing.
+         *     Requires `can_get_metadata` on the table. Tables the caller may not see are left out, and `complete` is then false. A
+         *     branch that was deleted and created again under its name answers only for the versions it has had since.
+         *
+         *     Refused with 404 when the table has no such branch or no commit of that version is recorded, and with 503 when the
+         *     table's branches cannot be read.
          */
         get: operations["version_provenance_management_v1_table__id__provenance_get"];
         put?: never;
@@ -2742,18 +2723,12 @@ export interface paths {
         };
         /**
          * Table Tasks
-         * @description What is pending or last ran for THIS table (#75 brings §2.4): each pending trash expiry under its name, and the
-         *     last maintenance pass of the table the name holds now. An undrop deadline the owner cannot see is not a safety
-         *     feature, and a table whose maintenance keeps failing must say so to whoever reads it, since the estate's other task
-         *     surfaces are estate-global. Reader-gated by the router alongside describe.
+         * @description Read what is pending for a table and how its last maintenance went.
          *
-         *     `expires_at` is when recovery ends (ADR 0146): past it the undrop is refused, maintenance's reconcile tick revokes
-         *     the table's grants, and the bytes wait for the purge. `expired` says which side of it the drop is on.
-         *
-         *     One trash entry per dropped table that held the name and that the caller may see, each with its uuid, which an
-         *     undrop names when there are several ([[LH-525]]). ``maintenance`` is the row maintenance keeps of its last pass
-         *     (`lakehouse.records.maintenance_outcomes`), its failure told by step, class and a fixed summary, never by the
-         *     failure's own message; a request naming a dropped table by ``?uuid=`` is about that one, and is answered none.
+         *     Requires `can_get_metadata` on the table. `trash` holds one entry for each dropped table of this name that the caller
+         *     may see, with the `uuid` an undrop takes. After its `expires_at` it cannot be restored, its grants are revoked and its
+         *     data is deleted. `maintenance` is the last maintenance pass of the table that holds the name now, and is left out when
+         *     there was none, or when `uuid` names a dropped table.
          */
         get: operations["table_tasks_management_v1_table__id__tasks_get"];
         put?: never;
@@ -2775,21 +2750,18 @@ export interface paths {
         put?: never;
         /**
          * Undrop Table
-         * @description Recover a dropped table from the trash (#75) — re-register its still-present bytes at its old
-         *     id and clear the record. Owner-gated (``undrop`` maps to the drop rung: restoring an object into
-         *     the namespace is the same authority as removing it).
+         * @description Restore a dropped table under the name it had.
          *
-         *     404 when there is no trash record — a never-trashed or already-PURGED drop is genuinely
-         *     unrecoverable, and saying so plainly beats a 200 that recovers nothing. 409 past the record's
-         *     `expires_at`: the drop is then DropTable's, its data deleted asynchronously, even while its bytes
-         *     stand (ADR 0146).
+         *     Requires `can_drop` on the dropped table. Its data, versions, grants and records come back as they were; the caller is
+         *     granted nothing. When several tables were dropped under the name, `uuid` says which one.
          *
-         *     THE NAME IS FREE ONCE ITS TABLE IS DROPPED ([[LH-525]], ADR 0173 §9), so the door restores exactly the trashed table
-         *     its caller names: the one dropped under the name, or, when several were, the one ``?uuid=`` names (409 listing each
-         *     one's uuid and deadline otherwise). It restores that table's uuid, and so its grants and records. While another
-         *     table holds the name the undrop answers 409: two tables cannot share it, and so it does (code 14) under a namespace a
-         *     cascade is dropping, the name detached again. What it announces is filed before it takes the location back, so a
-         *     door failing after the re-registration still announces it ([[LH-576]]).
+         *     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
+         *     the first response. The key is refused with 400 for any other request.
+         *
+         *     Refused with 403, as without the permission, when neither a dropped table nor an existing one has the name, and
+         *     with 404 when only an existing one has it. It is refused with 409 after the recovery window ended, when several
+         *     tables were dropped under the name and `uuid` is not sent (the error lists them), when another table holds the
+         *     name, and when the namespace was replaced or is being dropped. A refused restore leaves the table in the trash.
          */
         post: operations["undrop_table_management_v1_table__id__undrop_post"];
         delete?: never;
@@ -2807,10 +2779,11 @@ export interface paths {
         };
         /**
          * Table Upstream
-         * @description What the table was written from: every table a confirmed link leads to from it within ``depth`` links, and the
-         *     links among them with the newest commit that declared each, the tables the caller may not see left out
-         *     (``complete`` false then, and when more lies beyond ``depth`` or past 500 tables). The describer's
-         *     ``can_get_metadata`` on the table.
+         * @description List the tables a table was written from, and the links between them.
+         *
+         *     Requires `can_get_metadata` on the table. The answer goes back at most `depth` links and holds at most 500 tables, and
+         *     each link carries the newest commit that declared it. Tables the caller may not see are left out with their links.
+         *     `complete` is false when any was left out or more lie beyond.
          */
         get: operations["table_upstream_management_v1_table__id__upstream_get"];
         put?: never;
@@ -2830,11 +2803,11 @@ export interface paths {
         };
         /**
          * Search Tables
-         * @description The tables the caller may see that every filter given matches, a page at a time; none given lists every one.
+         * @description Search the tables of every warehouse, a page at a time.
          *
-         *     Each table is judged on ``can_get_metadata`` on its own uuid, the rung the table listing (`GET /v1/table`) asks, so
-         *     the answer names only tables the caller could describe, and a page fills from those. The page token is opaque and
-         *     resumes after the last table served; one this door did not give is refused 400.
+         *     A table is answered when it matches every filter given and the caller holds `can_get_metadata` on it. With no
+         *     filter, every such table is listed. A page may be short, or empty, while more tables follow: read on while the answer
+         *     has a `page_token`. A page token this search did not give is refused with 400.
          */
         get: operations["search_tables_management_v1_tables_get"];
         put?: never;
@@ -2857,13 +2830,14 @@ export interface paths {
         post?: never;
         /**
          * End Trash
-         * @description End a trash record whose object holds no byte: revoke the grants it still holds, end the records it keeps under
-         *     its uuid, a table's base record, and the record last.
+         * @description Remove a trash entry whose bytes are gone, with every grant and record still kept for the object.
          *
-         *     Refused 409 (code 19) while its place, or a data directory its row holds, holds an object (the purge deletes them
-         *     first), while a record naming no bytes is short of its deadline, at a place another table's row holds or none
-         *     holds, and while a live object holds the place or the name again. Audited as it lands or as it fails (``trash_end``):
-         *     it revokes grants and ends records on the catalog's own session, for whoever asked.
+         *     `event` is the signed event that tells the object is purged. The catalog publishes it once the entry is removed, and
+         *     refuses with 400 a request without one and an event that names another object or another action.
+         *
+         *     Requires `can_reclaim_trash`. Refused with 409 (code 19) while the object's location or one of its data directories
+         *     still holds a file, before the entry is released, for a location that is not the trashed table's own, and when a
+         *     live object holds its name or location again. A uuid with no trash entry is answered 404.
          */
         delete: operations["end_trash_management_v1_trash__kind___uuid__delete"];
         options?: never;
@@ -2882,12 +2856,11 @@ export interface paths {
         put?: never;
         /**
          * Vend Reclaim Credentials
-         * @description Vend the session that deletes one trashed table's bytes: every object at its location, in both spellings, and in
-         *     its own data directories, and nothing on the control root.
+         * @description Issue a credential that can delete the bytes of one trashed table, at its location and in its data directories only.
          *
-         *     Vended for a table record past its deadline, at a place the record's own row holds, crossing no control
-         *     prefix, held by no live table and read by no registered clone; anything else is refused 409 (code 19). The record and what it keeps are ended at
-         *     ``DELETE /management/v1/trash/{kind}/{uuid}`` once the bytes are gone.
+         *     Requires `can_reclaim_trash`. Refused with 409 (code 19) before the entry is released, for a location that is not
+         *     the trashed table's own, and while a live table or a registered clone still uses the bytes. A uuid with no trash
+         *     entry is answered 404. Once the bytes are gone, end the entry with `DELETE /management/v1/trash/{kind}/{uuid}`.
          */
         post: operations["vend_reclaim_credentials_management_v1_trash__kind___uuid__credentials_post"];
         delete?: never;
@@ -2907,8 +2880,10 @@ export interface paths {
         put?: never;
         /**
          * Note Trash Refusal
-         * @description Note maintenance's own refusal of a trash record, so a record refused tick after tick sorts behind the ones that
-         *     move. Bookkeeping the catalog never judges on.
+         * @description Count a failed attempt to reclaim a trash entry, with its reason, and answer the number of attempts.
+         *
+         *     Requires `can_reclaim_trash`. Entries refused often are taken up after the others; the count decides nothing else. A
+         *     uuid with no trash entry is answered 404.
          */
         post: operations["note_trash_refusal_management_v1_trash__kind___uuid__refusals_post"];
         delete?: never;
@@ -2928,16 +2903,15 @@ export interface paths {
         put?: never;
         /**
          * Release Trash
-         * @description Release a drop past its deadline (ADR 0146): revoke every grant on its object, tell each person who lost one, and
-         *     stamp its row released; its bytes wait for the purge. What it tells is filed before the revoke, so a release that
-         *     fails after the revoke still tells them ([[LH-576]]).
+         * @description Release a dropped table or namespace whose undrop deadline has passed: every grant on it is revoked, for good.
          *
-         *     The release claims the object's row in one statement whose condition is its whole judgement, on the database's
-         *     clock: past its deadline, unreleased, owed no step. An undrop claims the same row the same way, so of the two racing
-         *     at the deadline exactly one acts (ADR 0230 §1). Refused 409 (code 19) short of the deadline, while another request's
-         *     step on the object is owed, while a door's announcements on the object stand unsent, and while a live object holds
-         *     the record's place or name again. Audited as it lands or as it fails (``trash_release``): it revokes grants on the
-         *     catalog's own session, for whoever asked.
+         *     Requires `can_reclaim_trash`. Each person who loses a grant is named in an event. The bytes stay until the trash entry
+         *     is reclaimed.
+         *
+         *     Refused with 409 (code 19) before the deadline, while another request is still acting on the object or its events are
+         *     not sent yet, and when a live object holds its name or location again. An undrop racing this at the deadline is
+         *     decided for exactly one of them. A uuid with no trash entry is answered 404. After a failure the release can be sent
+         *     again.
          */
         post: operations["release_trash_management_v1_trash__kind___uuid__release_post"];
         delete?: never;
@@ -2957,7 +2931,11 @@ export interface paths {
         put?: never;
         /**
          * Check Warehouse Access
-         * @description Whether ``user`` holds ``relation`` on the warehouse, to who may see its grants.
+         * @description Tell whether `user` holds `relation` on the warehouse.
+         *
+         *     Requires `can_read_assignments`. `relation` is a `can_*` action of a warehouse, and any other is refused with 400
+         *     (code 13). A role's assignees (`role:<id>#assignee`) are answered for one assignee who holds nothing else. Refused
+         *     with 406 where authorization is off, and 503 when the authorization service does not answer.
          */
         post: operations["check_warehouse_access_management_v1_warehouse__id__access_check_post"];
         delete?: never;
@@ -2975,8 +2953,12 @@ export interface paths {
         };
         /**
          * Warehouse Declared Grants
-         * @description The rungs the declaring identity granted on the warehouse, as the project's door answers them: read by that
-         *     identity and by whoever may manage the warehouse's grants.
+         * @description List the grants on the warehouse that git declares.
+         *
+         *     Requires `can_read_assignments` on the warehouse, or `can_declare_grants` on the estate, which the identity that
+         *     applies git's declaration holds. `held` says whether the grant stands without a time limit, and `written` whether that
+         *     identity made it: false where the subject already held it. Refused with 406 where authorization is off, and 503 when a
+         *     store does not answer.
          */
         get: operations["warehouse_declared_grants_management_v1_warehouse__id__access_declared_get"];
         put?: never;
@@ -2998,8 +2980,17 @@ export interface paths {
         put?: never;
         /**
          * Grant Warehouse Access
-         * @description Grant a base rung on the warehouse to a subject, gated by :func:`require_warehouse_grant` ([[LH-555]]), written while
-         *     the grant holds the warehouse's row, so no delete of it ends it meanwhile (``row_holds``).
+         * @description Grant one relation on the warehouse to a user or to a role's assignees.
+         *
+         *     Requires `can_grant_<relation>`: a holder of `manage_grants` may grant any relation, and a holder of `pass_grants`
+         *     only one it holds itself without a time limit, and never `owner`, `decider`, `manage_grants` or `pass_grants`.
+         *
+         *     The identity that applies git's declaration needs `can_declare_grants` on the estate instead, and its grant is
+         *     recorded as git's. Refused with 403 (code 15) for a relation that cannot be granted on a warehouse and for a grant
+         *     that would raise the caller's own access, 400 (code 13) for a subject of an unknown issuer or a role of another
+         *     project, 403 (code 15) for no such warehouse, as without the permission (404 for the identity that applies git's
+         *     declaration), 409 (code 14) once its deletion has started, 406 where authorization is off, and 503 when the
+         *     authorization service does not answer. A repeat answers `changed: false`. Announced as `grant_added`.
          */
         post: operations["grant_warehouse_access_management_v1_warehouse__id__access_grant_post"];
         delete?: never;
@@ -3019,7 +3010,11 @@ export interface paths {
         put?: never;
         /**
          * Graph Warehouse Access
-         * @description One hop of the authorization graph around the warehouse: its direct grants and its project, to who may see its grants.
+         * @description Return the warehouse's direct grants and its project, as a graph.
+         *
+         *     An edge runs from a subject to the warehouse for a grant, and from the warehouse to its project. Requires
+         *     `can_read_assignments`. Refused with 406 where authorization is off, and 503 when the authorization service does not
+         *     answer.
          */
         post: operations["graph_warehouse_access_management_v1_warehouse__id__access_graph_post"];
         delete?: never;
@@ -3039,7 +3034,11 @@ export interface paths {
         put?: never;
         /**
          * List Warehouse Access
-         * @description Effective access on the warehouse, per ``can_*`` action, to who may manage its grants ([[LH-555]]).
+         * @description List who may do what on the warehouse: the subjects holding each `can_*` action.
+         *
+         *     Requires `can_read_assignments`. Counts what is held through a role or through the project. `truncated` is true where
+         *     an action's list may be missing holders. Refused with 406 where authorization is off, and 503 when the
+         *     authorization service does not answer.
          */
         post: operations["list_warehouse_access_management_v1_warehouse__id__access_list_post"];
         delete?: never;
@@ -3059,17 +3058,10 @@ export interface paths {
         put?: never;
         /**
          * My Warehouse Permissions
-         * @description What the caller may do on this warehouse — the self-view the UI needs to render a DISABLED
-         *     action with its reason instead of a button that 403s on click.
+         * @description Tell the caller which `can_*` actions it holds on the warehouse.
          *
-         *     GATED EXPLICITLY, unlike its table/namespace siblings. Warehouse is not in `rungs._RESOURCES`
-         *     (`namespace`, `table`, `materialized_view`, `transaction`), so the router-level `authorize`
-         *     returns early for every `/management/v1/warehouse/…` path and a route mounted here that forgets its own check
-         *     is simply ungated — the hazard this module's own header comment names.
-         *
-         *     Reader tier (`can_get_metadata`), matching `_my_permissions`' rule rather than the owner bar its
-         *     two siblings on this router use: "what may I do here" discloses nothing about any other principal,
-         *     and gating it at the owner bar would mean only the people who already know the answer could ask.
+         *     Requires `can_get_metadata`. Refused with 406 where authorization is off, and 503 when the authorization service does
+         *     not answer.
          */
         post: operations["my_warehouse_permissions_management_v1_warehouse__id__access_my_permissions_post"];
         delete?: never;
@@ -3089,7 +3081,12 @@ export interface paths {
         put?: never;
         /**
          * Revoke Warehouse Access
-         * @description Revoke a base rung on the warehouse from a subject, gated by :func:`require_warehouse_revoke` ([[LH-555]]).
+         * @description Revoke one relation on the warehouse from a user or from a role's assignees.
+         *
+         *     Requires `can_revoke_grant`, whatever the relation: a holder of `pass_grants` may grant and not revoke. The identity
+         *     that applies git's declaration needs `can_declare_grants` on the estate instead, and removes only a grant it made.
+         *     Refused with 406 where authorization is off, and 503 when the authorization service does not answer. A revoke of a
+         *     relation the subject does not hold answers `changed: false`. Announced as `grant_revoked`.
          */
         post: operations["revoke_warehouse_access_management_v1_warehouse__id__access_revoke_post"];
         delete?: never;
@@ -3109,8 +3106,10 @@ export interface paths {
         put?: never;
         /**
          * Get Warehouse Managed Access
-         * @description The same for a warehouse. Gated EXPLICITLY — `warehouse` is not in ``_RESOURCES``, so
-         *     ``authorize`` returns early and a route added here without this call is ungated.
+         * @description Tell whether managed access is on for the warehouse: whether owners in it have lost the right to grant.
+         *
+         *     Requires `can_get_metadata`. False where authorization is off. Refused with 503 when the authorization service does not
+         *     answer.
          */
         post: operations["get_warehouse_managed_access_management_v1_warehouse__id__managed_access_describe_post"];
         delete?: never;
@@ -3130,26 +3129,12 @@ export interface paths {
         put?: never;
         /**
          * Set Warehouse Managed Access
-         * @description The same, for a whole warehouse — the scope root, so this governs every stage and table in it,
-         *     **and the warehouse itself**.
+         * @description Switch managed access on or off for the warehouse and everything in it.
          *
-         *     That last clause was not true until 2026-08-16. ``warehouse#manage_grants`` was the one rung
-         *     missing the ``but not managed_access_inheritance`` subtraction, so turning this on locked down
-         *     every namespace and table below and left the warehouse OWNER still able to grant on the warehouse —
-         *     the widest grant there is, since ``reader from parent`` cascades from here to everything beneath.
-         *
-         *     Who can still grant here once it is on: an explicitly appointed ``manage_grants`` holder (the
-         *     records manager this exists for), and the PROJECT admin above. The project admin is not a new
-         *     power — they already reached it through ``owner: [...] or admin from project`` — but the clause is
-         *     load-bearing: ``can_set_managed_access`` derives from ``manage_grants``, so without a path from
-         *     above, the flag would withdraw the only relation able to clear it and freeze this bucket's access
-         *     administration permanently. Unlike a namespace, a warehouse has no managed parent scope to
-         *     unlock it from.
-         *
-         *     Gated EXPLICITLY rather than through the router's suffix map: ``warehouse`` is not in
-         *     ``_RESOURCES``, so ``authorize`` returns early for these paths (the same reason ``warehouses.py``
-         *     and ``projects.py`` call ``require_relation`` by hand). A route added here without that call would
-         *     be authenticated and ungated.
+         *     While it is on, the warehouse's owners and the owners of what is in it keep their data and may no longer grant access,
+         *     nor may a holder of `pass_grants`. A holder of `manage_grants` and the project's admins still may, and only they can
+         *     switch it off. Requires `can_set_managed_access`. Refused with 406 where authorization is off, and 503 when the
+         *     authorization service does not answer. A repeat changes nothing.
          */
         post: operations["set_warehouse_managed_access_management_v1_warehouse__id__managed_access_set_post"];
         delete?: never;
@@ -3167,40 +3152,35 @@ export interface paths {
         };
         /**
          * List Warehouses
-         * @description A page of the warehouses the caller can read, in their order of creation, and the token that resumes after it.
-         *     Governed like the metadata feeds: with FGA on, each warehouse a page considers is judged on ``can_get_metadata``
-         *     ([[LH-223]]), so the listing never discloses another tenant's bucket names. Each page reads its candidates by key,
-         *     from the token on, and no more of them than it judges.
+         * @description List the warehouses the caller may see, oldest first.
+         *
+         *     Only those the caller holds `can_get_metadata` on are answered. A page may be short, or empty, while more warehouses
+         *     follow: read on while the answer has a `page_token`.
          */
         get: operations["list_warehouses_management_v1_warehouses_get"];
         put?: never;
         /**
          * Create Warehouse
-         * @description Provision a warehouse: create its physical bucket + register it + seed FGA. Admin-gated.
+         * @description Create a warehouse and its bucket.
          *
-         *     Order (fail-closed): the request's shape (400), then the project must EXIST (``require_project_exists`` — 404 naming
-         *     ``POST /management/v1/projects`` as the fix; existence is the registry's answer, identical for every caller, so
-         *     it runs before authz), THEN authorize ``can_create_warehouse`` on the project, then :func:`establish_warehouse`
-         *     makes it. A warehouse git declares is not changed here ([[XC-213]]): its declaration is. A re-run with the same id is
-         *     idempotent.
+         *     Requires `can_create_warehouse` on the project, and `can_administer` too when `protected` is sent; the caller becomes
+         *     the warehouse's owner. The bucket is created, named after the warehouse unless `bucket` says otherwise, and its store
+         *     is tested first. Sending the request again is safe: a warehouse that stands is changed only in the fields that are
+         *     sent, and one that was deleted with its data kept is brought back.
          *
-         *     **A create that declares the warehouse as git's** (``managed_by: git``, ADR 0235) is gated on
-         *     ``can_declare_warehouses`` on the estate root instead, the verb of the identity that reconciles the estate's
-         *     declaration, and grants its caller nothing: the project's admins own the warehouse through the project. A new
-         *     warehouse is made marked; one git already declares converges onto the body; one made at its doors is refused 409
-         *     and left as it stood, unless the create says ``adopt``.
+         *     A bucket that already exists is taken only when it was made for this warehouse. `adopt_bucket` takes another that
+         *     belongs to no warehouse, and requires `can_adopt_bucket` on the estate.
          *
-         *     **A bucket that stands** is admitted only when it carries this warehouse's mark, the tag the catalog writes on a bucket
-         *     it makes (:func:`catalog.services.warehouses.provision_bucket`); any other is refused 409 before the probe, with no
-         *     row, grant or catalog row written. ``adopt_bucket`` takes over one that carries no mark, and asks
-         *     ``can_adopt_bucket`` on the estate root besides the create's own gate.
+         *     `managed_by: git` creates a warehouse that is managed by a declaration. It requires `can_declare_warehouses` on the
+         *     estate instead, and grants the caller nothing. A warehouse that is not managed that way is taken over only with `adopt`.
          *
-         *     **A create first holds the warehouse's row**: the row of a warehouse that stands or was deleted with its bytes kept,
-         *     or, where no row holds the id or the bucket, a claim it files on both. Only the create holding the row touches the
-         *     store, and a delete of the warehouse is refused 409 code 14 while it does, until the create's write or its
-         *     withdrawal ends the hold. Another create of the same warehouse while it runs is answered 409 code 14 before any store
-         *     call: send it again, and it answers the warehouse once the first has made it. A hold whose create stopped is taken
-         *     over by the next create after a request's lease, which judges the bucket by its mark.
+         *     Refused with 400 when an id is malformed or reserved, when `endpoint` names another object store, or when the store
+         *     fails its test, which `POST /management/v1/warehouses/{warehouse_id}/validate` describes. It is refused with 403 when
+         *     the warehouse is managed by a declaration and the request is not, 404 when the project does not exist, 406 when the
+         *     warehouse stands in another object store and the request sends no `endpoint`, and 409 when the id or the bucket belongs
+         *     to another warehouse, the warehouse has another bucket, or the bucket or the warehouse stands and may be taken over only
+         *     as described above. 409 with code 14 means that the warehouse is being created or deleted by another request, and 503
+         *     that the store could not be tested: send the request again.
          */
         post: operations["create_warehouse_management_v1_warehouses_post"];
         delete?: never;
@@ -3218,72 +3198,43 @@ export interface paths {
         };
         /**
          * Get Warehouse
-         * @description One warehouse — reader-gated on ``warehouse:<id>`` (fail-closed on an OpenFGA outage). One git declares is also
-         *     read by the identity that reconciles the declaration, to find where it drifted (ADR 0235); that identity is refused
-         *     every other warehouse as any caller without the rung is.
+         * @description Read a warehouse.
+         *
+         *     Requires `can_get_metadata` on the warehouse. One that is managed by a declaration can also be read by the identity that
+         *     applies the declaration. Refused with 404 when the caller may read it and it does not exist.
          */
         get: operations["get_warehouse_management_v1_warehouses__warehouse_id__get"];
         put?: never;
         post?: never;
         /**
          * Delete Warehouse
-         * @description Delete a warehouse: its namespaces (on ``?cascade=true``), its trash and its tuples, and end its row; its BUCKET
-         *     goes only if asked, and its row with it.
+         * @description Delete a warehouse.
          *
-         *     Gated on ``project#can_administer``, NOT on a relation of the
-         *     warehouse itself: destroying a tenant's storage is a tenant-level act, so it clears the tenant's own
-         *     admin bar rather than a rung someone could hold on this one warehouse.
+         *     Requires `can_administer` on its project. The warehouse must be empty and unprotected, unless the request says otherwise:
          *
-         *     Order, and every step is load-bearing:
+         *     - `cascade=true` removes its namespaces and tables with it, and what is in its trash can no longer be restored.
+         *     - `purge_bucket=true` deletes the bucket and all its data for good. Without it the bucket and the data stay, and
+         *       both the id and the bucket stay reserved: creating the same warehouse again brings it back, and deleting it again
+         *       with `purge_bucket=true` frees them.
+         *     - `force=true` also deletes a protected warehouse and, with `cascade=true`, the protected namespaces and tables in
+         *       it.
          *
-         *     A warehouse git declares is deleted only by the identity that reconciles the declaration (ADR 0235), and only
-         *     while it is empty and unprotected: ``cascade``, ``purge_bucket`` and ``force`` are refused 400 for it, and so is
-         *     a warehouse whose trash still holds a dropped object (409 naming them), whose undrop the delete would end.
+         *     A warehouse that is managed by a declaration is deleted only by the identity that applies the declaration, and only when
+         *     it is empty: these three options are refused with 400 for it.
          *
-         *     1. The warehouse must stand (404), read by :func:`_to_delete`; with ``?purge_bucket=true`` it may also be one an
-         *        earlier delete ended with its bytes kept, whose purge this delete is.
-         *     2. **Authorize first**, in that same read. The gate runs before the protection and emptiness checks, so an unauthorized
-         *        caller never learns whether the warehouse is protected or what it holds — a 409 listing another
-         *        tenant's namespace names is a disclosure a 403 must beat to.
-         *     3. Deletion protection (Decision 5) refuses 409 unless ``force=true``. ``force`` overrides the
-         *        PROTECTION ONLY — step 2 has already run, identically, with or without it.
-         *     4. Emptiness: a warehouse still holding namespaces refuses 409 **naming them**; a refusal that does not
-         *        say what blocks it just moves the search to the user. ``?cascade=true`` removes exactly those, with
-         *        everything in them. Before anything is removed, every namespace's subtree is enumerated and held to
-         *        its protection (:func:`_cascade_subtrees`): a protected namespace or table refuses 409 naming it unless
-         *        ``force=true``, and that refusal changes nothing.
-         *     5. A delete keeping its bucket refuses 409, naming them, while a destroyed table's bytes wait there for the purge
-         *        (:func:`_require_no_bytes_awaiting_the_purge`), judged before anything is removed and again in the transaction
-         *        that ends the warehouse's row, for a drop landed in between (:func:`_require_nothing_dropped_since_the_plan`).
-         *        The warehouse's own trash is ended first
-         *        (``warehouses.trash_owned_by``): each trashed object's kept grants,
-         *        policy, claim and base record, its trash record last. A record is the warehouse's when its name begins with the
-         *        warehouse's id, so a re-issue after a failure here selects the same records. Then the cascade removes each
-         *        namespace's subtree against the warehouse's OWN bucket-rooted connection, one namespace fully finished before
-         *        the next: every table detached (:func:`warehouse_removal.detach_table`; the bytes stay unless step 7 purges them) and the
-         *        namespaces dropped deepest first, and only then what each object held ended, its records before its grants
-         *        (``object_grants.end_removed_subtree``), and the warehouse's own row in its catalog last.
-         *        ``namespaces_dropped`` names every namespace removed, nested ones included. The `dir` backend drops a
-         *        namespace Restrict whatever ``behavior`` says (measured: ``behavior="Cascade"`` is ignored, not
-         *        refused), so emptying it first is what lets the drop land. A failure part-way leaves every object not
-         *        yet removed with every grant it had, and every step tolerates what an earlier attempt already removed,
-         *        so re-issuing the call finishes it.
-         *     6. Before step 5 removes anything, the warehouse's row is marked as being deleted, the row the delete read and no
-         *        other, unchanged in its protection and in git's declaration of it since the checks above, and held by no create
-         *        of the warehouse (409 code 14 otherwise, with nothing changed: a create of it holds its row while it provisions
-         *        and probes the bucket and writes the warehouse, or, where it stopped, for a request's lease and a tick of the
-         *        catalog's timer), so no create, no door's change and no tick's adoption acts on the warehouse until the
-         *        delete has ended it. Last, after the bucket's purge (step 7), the tuples on ``warehouse:<id>`` and the row end in
-         *        one transaction holding the marked row: the row is what this door is addressed by, so a failure before it leaves
-         *        the warehouse marked for the re-issue that finishes it.
-         *     7. **Bytes only on ``?purge_bucket=true``.** A catalog entry is recoverable, a customer's bucket is not, so the two
-         *        never share a default. A purge of reserved platform storage refuses BEFORE the cascade
-         *        (:func:`warehouse_removal.require_bucket_purgeable`). A delete keeping the bytes keeps the warehouse's row, marked
-         *        deleted, as the claim that keeps the bucket its project's, so no other project registers a bucket that still holds
-         *        this project's data; a delete with purge removes the row once the bytes are gone, and the bucket is free.
+         *     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
+         *     the first response. The key is refused with 400 for any other request, and with 409 when it is not known whether the
+         *     first attempt finished: look at the warehouse, then use a new key.
          *
-         *     Routing reads the warehouse's row on every request, so once it is ended no name beneath the warehouse reaches its
-         *     bucket.
+         *     Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 409 when it is protected
+         *     or still holds something, which `holds` in the error lists: namespaces, tables, objects in the trash, or, without
+         *     `purge_bucket`, data of dropped tables that is still to be deleted. A purge is refused with 409 when a clone outside the
+         *     warehouse reads one of its tables. 409 with code 14 means that another request is creating, changing or deleting it.
+         *
+         *     A refusal changes nothing, unless another delete took this one over half way (code 14): that one then finishes it. A
+         *     delete that fails half way is answered with 503, and the error lists what was removed (`namespaces_dropped`,
+         *     `tables_removed`, `trash_ended`). What is left keeps its grants, and nothing new can be added to the warehouse. Send
+         *     the request again to finish.
          */
         delete: operations["delete_warehouse_management_v1_warehouses__warehouse_id__delete"];
         options?: never;
@@ -3302,8 +3253,12 @@ export interface paths {
         put?: never;
         /**
          * Activate Warehouse
-         * @description Reactivate a quarantined warehouse (#3-A lifecycle) — restores routing to the names beneath it.
-         *     Admin-gated on the warehouse's project. Idempotent.
+         * @description Put a suspended warehouse back in use.
+         *
+         *     Requires `can_create_warehouse` on its project. A warehouse that is already active is answered as it is.
+         *
+         *     Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 403 when it is managed by
+         *     a declaration, which only the identity that applies the declaration may change.
          */
         post: operations["activate_warehouse_management_v1_warehouses__warehouse_id__activate_post"];
         delete?: never;
@@ -3323,9 +3278,14 @@ export interface paths {
         put?: never;
         /**
          * Deactivate Warehouse
-         * @description Quarantine a warehouse (#3-A lifecycle): the resolver then refuses EVERY op on a name beneath it
-         *     (403), so no new tables are created and existing ones are suspended — the tenant-offboarding first step.
-         *     Admin-gated on the warehouse's project. Idempotent (re-deactivating is a no-op).
+         * @description Suspend a warehouse.
+         *
+         *     Requires `can_create_warehouse` on its project. Until it is activated again, every operation on a namespace or table in
+         *     it is refused with 403, except revoking a grant. Its data and grants stay. A warehouse that is already suspended is
+         *     answered as it is.
+         *
+         *     Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 403 when it is managed by
+         *     a declaration, which only the identity that applies the declaration may change.
          */
         post: operations["deactivate_warehouse_management_v1_warehouses__warehouse_id__deactivate_post"];
         delete?: never;
@@ -3343,8 +3303,10 @@ export interface paths {
         };
         /**
          * List Warehouse Grants
-         * @description Every grant on the warehouse and on each table and namespace named in it, paged by object, to who may see who
-         *     holds what on it (``can_read_assignments``, the rung its access listing asks). Audited as an access review.
+         * @description List every grant made on the warehouse and on each namespace and table in it.
+         *
+         *     Requires `can_read_assignments` on the warehouse. Refused with 400 (code 13) for a malformed `user` or a `relation`
+         *     nobody can be granted there, 406 where authorization is off, and 503 when a store does not answer.
          */
         get: operations["list_warehouse_grants_management_v1_warehouses__warehouse_id__grants_get"];
         put?: never;
@@ -3366,14 +3328,13 @@ export interface paths {
         put?: never;
         /**
          * Set Warehouse Protection
-         * @description Arm or clear the warehouse's deletion protection ([[LH-548]]), the lock its delete turns only with ``force=true``.
+         * @description Protect a warehouse from being deleted, or stop protecting it.
          *
-         *     Gated on ``project#can_administer`` of the warehouse's own project, read from its record: arming or clearing the
-         *     lock on a warehouse's destruction is the authority that destruction needs, as the delete door asks it. A caller
-         *     without it is answered the missing warehouse's 404, as the delete and lifecycle doors answer one, so the door tells
-         *     nobody which ids exist. The write is to the row of the warehouse of that project as it stands. Re-arming an armed
-         *     warehouse keeps who armed it. Announced as
-         *     ``warehouse_protected`` or ``warehouse_unprotected`` on every call, as the table and namespace doors announce theirs.
+         *     Requires `can_administer` on its project. While it is protected, deleting it is refused with 409 unless the request sends
+         *     `force=true`. Protecting it again keeps the name of who did so first.
+         *
+         *     Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 403 when it is managed by
+         *     a declaration, which only the identity that applies the declaration may change.
          */
         post: operations["set_warehouse_protection_management_v1_warehouses__warehouse_id__protection_post"];
         delete?: never;
@@ -3393,13 +3354,14 @@ export interface paths {
         put?: never;
         /**
          * Release Warehouse
-         * @description Hand a warehouse git declares back to its own doors (ADR 0235): its mark is cleared, and it keeps its namespaces,
-         *     its data, its grants, its status and its deletion protection. The grants the declaring identity made on it are the
-         *     doors' from then on: its record of them is forgotten with the mark.
+         * @description Stop managing a warehouse by a declaration.
          *
-         *     The one way a mark ends: the identity that reconciles the estate's declaration calls it when the declaration stops
-         *     naming the warehouse and keeps it. A warehouse its own doors already manage is answered as it stands. One whose
-         *     delete started and stopped is released too, and its project's admin finishes that delete.
+         *     Requires `can_declare_warehouses` on the estate. The warehouse keeps its namespaces, data, grants, status and protection,
+         *     and from then on its project's administrators change and delete it. A warehouse that no declaration manages is answered
+         *     as it is, to an administrator of its project.
+         *
+         *     Refused with 403 when the caller administers the project and the warehouse is managed by a declaration, 404 when the
+         *     warehouse does not exist or the caller may not change it, and 409 while it is being deleted.
          */
         post: operations["release_warehouse_management_v1_warehouses__warehouse_id__release_post"];
         delete?: never;
@@ -3417,19 +3379,15 @@ export interface paths {
         };
         /**
          * Warehouse Statistics
-         * @description Every table and namespace standing beneath the warehouse, or beneath ``namespace`` in it, and the same counts for
-         *     each namespace directly there that the caller may describe.
+         * @description Count the tables and namespaces beneath a warehouse, or beneath one namespace in it.
          *
-         *     **The counts include tables and namespaces the caller may not see**: they are read from the catalog's rows and the
-         *     warehouse's index, not judged one by one. So the door asks ``can_get_metadata`` on the warehouse, and, where a
-         *     namespace is named, on that namespace too, a namespace the caller may not describe answered as one that is not there.
-         *     A table stands from the door that makes it until its drop; one in the trash is not counted.
+         *     Requires `can_get_metadata` on the warehouse, and on the namespace when one is named. The counts include tables and
+         *     namespaces the caller may not see, but not a table in the trash. The same counts are given for each namespace directly
+         *     there that the caller may describe.
          *
-         *     Raises:
-         *         PermissionDeniedError: The caller may not describe the warehouse.
-         *         NamespaceNotFoundError: No such warehouse, or no such namespace in it the caller may describe.
-         *         InvalidInputError: ``namespace`` does not lie in the warehouse.
-         *         ServiceUnavailableError: The catalog's database or the warehouse's store did not answer.
+         *     Refused with 403 without the permission on the warehouse, whether or not it exists; 404 when the namespace does not exist
+         *     or the caller may not describe it; 400 when the namespace is not in the warehouse; and 503 when the counts cannot be
+         *     read.
          */
         get: operations["warehouse_statistics_management_v1_warehouses__warehouse_id__statistics_get"];
         put?: never;
@@ -3449,20 +3407,13 @@ export interface paths {
         };
         /**
          * List Warehouse Trash
-         * @description Every recoverable drop under this warehouse its caller holds a grant on: the way back to a dropped object whose
-         *     name is lost, and what is waiting to be purged ([[LH-556]]).
+         * @description List the dropped tables and namespaces of a warehouse.
          *
-         *     The undrop and tasks doors are addressed by name; this is the door that answers the names. The route asks
-         *     ``can_get_metadata`` on the warehouse, as its namespace listing does, and each trashed table and namespace is judged
-         *     on its own uuid (``table:<uuid>``, ``namespace:<uuid>``), the object its grants are held by and the undrop and tasks
-         *     doors ask on (``decisions.require_trashed``): the warehouse's rung opens upward from any one child, so it says nothing
-         *     about the siblings, and a listing judges its own candidates ([[LH-223]]). A record naming no uuid holds no grant and
-         *     is listed to no one ([[LH-534]]).
+         *     Requires `can_get_metadata` on the warehouse, and answers only the dropped objects the caller holds it on too, by name.
+         *     Each entry has the name and `uuid` that an undrop takes, and the time after which it cannot be restored. A page may be
+         *     short, or empty, while more objects follow: read on while the answer has a `page_token`.
          *
-         *     The candidates are the trash a delete of this warehouse would end (``warehouses.trash_owned_by``), and with
-         *     ``namespace`` what was dropped beneath that namespace of this warehouse. They are read a page's worth at a time in the
-         *     order of their names and then their uuids, the key the opaque page token resumes after (``trash_doors.listing_key``,
-         *     `lance_docs/ns_catalog/spec.yaml` PageToken), so a page costs about the drops it serves or passes over.
+         *     Refused with 403 when the warehouse does not exist, as without the permission.
          */
         get: operations["list_warehouse_trash_management_v1_warehouses__warehouse_id__trash_get"];
         put?: never;
@@ -3484,28 +3435,16 @@ export interface paths {
         put?: never;
         /**
          * Validate Warehouse Credentials
-         * @description Prove this warehouse's vended credentials are actually SCOPED, by using one.
+         * @description Test that a warehouse's object store confines the credentials issued for it.
          *
-         *     THE CONTROL THIS ASSERTS IS THE WHOLE STORAGE POSTURE. `core/vending.py::build_session_policy`
-         *     restricts every credential to one bucket + prefix, and the goal names STS as the answer for
-         *     storage — so if the object store ACCEPTS the inline session policy and IGNORES it, every credential
-         *     the estate has ever vended reached the whole bucket, every log line reads normal, and no audit
-         *     record could reconstruct which of them over-reached. Nothing asserted it: every vending defect in
-         *     this estate's history was found by a client failing later, never by the catalog.
+         *     Requires `can_create_warehouse` on its project. The test issues credentials for a new path under `_validate/` in the
+         *     bucket, writes and reads there, and tries what the store must refuse: writing outside the path, writing an object a
+         *     second time when the write says it must be new, and, with a writer's credentials, writing a final manifest or a tag or
+         *     branch. What it wrote is removed. Every check is reported, also after one failed, and the answer is 200 either way:
+         *     read `outcome`. `enforced` is left out when the store could not be asked.
          *
-         *     IT WRITES, and that is the point — a policy document can be inspected without learning anything
-         *     about the store that receives it. The probe vends a real credential for `_validate/<uuid4>` under
-         *     the warehouse's own root, writes and reads inside it, then attempts a write to the PARENT prefix
-         *     which MUST be refused. Under a second credential, vended at the WRITE tier for the same prefix, it stages a
-         *     manifest and attempts a final manifest and a put under `_refs/`, which MUST both be refused ([[LH-511]]). It removes
-         *     what it made. The refusals are the finding.
-         *
-         *     Admin-gated on the warehouse's own project and collapsing denied → 404, the same
-         *     no-existence-oracle rule the lifecycle doors follow (audit #4): this door writes to a tenant's
-         *     bucket, so its gate is the create/lifecycle rung and not a read one.
-         *
-         *     Reports every check even after one fails (see :func:`summarize_probe`) — an over-permissive store
-         *     and an unreachable one need different answers, and a first-failure exit cannot tell them apart.
+         *     Refused with 404 when the warehouse does not exist or the caller lacks the permission, and with 406 when it is in
+         *     another object store than the catalog's.
          */
         post: operations["validate_warehouse_credentials_management_v1_warehouses__warehouse_id__validate_post"];
         delete?: never;
@@ -3542,17 +3481,7 @@ export interface paths {
         put?: never;
         /**
          * Create Materialized View
-         * @description Create a materialized view via the native backend's ``create_materialized_view``.
-         *
-         *     Nothing is seeded: the ``dir`` backend answers 406 for every create, so no view exists to own, and the catalog
-         *     mints no uuid for one (ADR 0173 §3 keys tables and namespaces). The backend that serves views gets its seed with
-         *     its uuid.
-         *
-         *     No OpenLineage is emitted here (unlike the cascade): the MV's source arrives ONLY as an opaque
-         *     ``source_query`` blob the namespace server stores without interpreting, so there is no structured list
-         *     of source tables to name in a lineage event. Emitting MV lineage is a decision-gate (WONTFIX until an
-         *     MV consumer needs it) — it requires either a query parser or a structured ``source_tables`` request
-         *     field; do NOT fabricate an edge from the view's own output schema. See docs/adr/0017-38b-mv-lineage-is-wontfix-no-source-tables.md #38b.
+         * @description Not supported (406): the catalog serves no materialized views.
          */
         post: operations["create_materialized_view_v1_materialized_view__id__create_post"];
         delete?: never;
@@ -3572,7 +3501,7 @@ export interface paths {
         put?: never;
         /**
          * Refresh Materialized View
-         * @description Rematerialize a materialized view via the native backend's ``refresh_materialized_view``.
+         * @description Not supported (406): the catalog serves no materialized views.
          */
         post: operations["refresh_materialized_view_v1_materialized_view__id__refresh_post"];
         delete?: never;
@@ -3592,12 +3521,23 @@ export interface paths {
         put?: never;
         /**
          * Create Namespace
-         * @description Create a namespace via ``create_namespace``, owned by its creator and joined to its parent before it is recorded.
+         * @description Create a namespace.
          *
-         *     Its ``namespace_created`` event is filed before the backend records it, with the evidence that ends a create the
-         *     request stopped short of finishing (`NamespaceCreated`): a door that stopped after its write is completed by the
-         *     catalog's relay, which names the namespace its parent's child and then sends the event, and a keyed resend is
-         *     answered the create's success once that evidence holds.
+         *     Requires `can_create_namespace` on the warehouse or namespace it is created in; the caller becomes its owner. `mode`
+         *     says what happens when the namespace exists: `Create`, the default, is refused with 409, `ExistOk` keeps it unchanged
+         *     and grants the caller nothing, and `Overwrite`, which needs `can_delete` on the namespace, drops it when it is empty and
+         *     creates a new one.
+         *
+         *     The property `rask.requires_run` set to `true` makes every write that adds data beneath the namespace name its run. Only
+         *     an administrator of the project may declare it, only when the namespace is created, or remove it with an `Overwrite`.
+         *
+         *     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
+         *     the first response. The key is refused with 400 for any other request.
+         *
+         *     Refused with 400 when the name, `mode` or a property is not valid or the namespace would be nested too deep, 403
+         *     when the parent does not exist, as without the permission, and 409 when an `Overwrite` finds the namespace holding
+         *     something, protected, or with dropped objects that could still be restored into it. Refused with 409 (code 14), to be
+         *     sent again, while the parent, or the namespace an `Overwrite` replaces, is being dropped.
          */
         post: operations["create_namespace_v1_namespace__id__create_post"];
         delete?: never;
@@ -3617,7 +3557,9 @@ export interface paths {
         put?: never;
         /**
          * Describe Namespace
-         * @description Return the metadata/properties of namespace ``id`` via ``describe_namespace``.
+         * @description Return a namespace's properties.
+         *
+         *     Requires `can_get_metadata` on the namespace. Refused with 404 when it does not exist.
          */
         post: operations["describe_namespace_v1_namespace__id__describe_post"];
         delete?: never;
@@ -3637,22 +3579,33 @@ export interface paths {
         put?: never;
         /**
          * Drop Namespace
-         * @description Drop namespace ``id`` (``drop_namespace``); revoke its FGA tuples — and, for a Cascade drop, every
-         *     dropped child's — so a reused id can't inherit stale grants.
+         * @description Drop a namespace, and with `behavior` `Cascade` everything in it.
          *
-         *     Deletion protection (#73): a protection armed on the namespace's row refuses 409 unless ``force=true``.
-         *     A CASCADE is checked against the whole SUBTREE before the native call — its children are destroyed
-         *     inside that one call and never reach this door, so a protected table under a cascaded namespace
-         *     would otherwise die silently. ``force`` turns the protection lock; over the namespace's own protection the FGA gate
-         *     that ran first is the whole question, and over a protected descendant's it asks the warehouse owner's
-         *     ``can_override_descendant_protection`` on the namespace ([[LH-633]]).
+         *     Requires `can_delete` on the namespace. `behavior` is `Restrict`, the default, which drops only an empty namespace,
+         *     or `Cascade`.
          *
-         *     With a grace period configured (#96), a CASCADE becomes RECOVERABLE: the subtree is detached —
-         *     tables deregistered, namespaces emptied then dropped — with a trash record per destroyed object,
-         *     and ``POST /management/v1/namespace/{id}/undrop`` rebuilds the whole subtree. ``purge=true`` is the same
-         *     explicit opt-out the table door has, and asks the same ``can_skip_recovery_window``, here on the namespace. A plain
-         *     RESTRICT drop stays destructive-but-cheap: the namespace it removes is empty by definition, and re-creating an empty
-         *     namespace needs no trash.
+         *     A namespace that does not exist is refused with 403, as without the permission. With `mode` `Skip`, a caller who can see
+         *     a namespace or the warehouse above it is answered success instead, and nothing is dropped. A namespace that exists and
+         *     that the caller cannot see is answered the same, so to learn that a namespace is gone, look for it. With authorization
+         *     switched off, `Fail`, the default, answers 404 and `Skip` answers success.
+         *
+         *     Where the warehouse has a recovery window, a `Cascade` can be undone until it ends: the namespace and all it held go to
+         *     the trash, and `transaction_id` names each table's later deletion. `purge=true` deletes them now and needs
+         *     `can_skip_recovery_window` on the namespace. A `Cascade` that fails part way leaves what it had not reached; send it
+         *     again to finish.
+         *
+         *     A namespace that is protected, or whose `Cascade` would reach something protected, is refused with 409 unless
+         *     `force=true`, which for what is inside it needs `can_override_descendant_protection` on the namespace.
+         *
+         *     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
+         *     the first response. The key is refused with 400 for any other request, and with 409 when it is not known whether the
+         *     first attempt finished: look at the namespace, then use a new key.
+         *
+         *     Also refused with 403 at the root, and with 409 (code 3) when a `Restrict` finds the namespace not empty, or when
+         *     dropped objects could still be restored into a namespace this drop ends for good. `holds` names those objects.
+         *     Restore them first, or hold `can_skip_recovery_window`. Refused with 409 (code 14), to be sent again, while another
+         *     request is dropping the namespace, and for about 15 minutes after one that stopped before it was done. A drop that
+         *     can be undone is refused the same way while a namespace above this one, or one inside it, is being dropped.
          */
         post: operations["drop_namespace_v1_namespace__id__drop_post"];
         delete?: never;
@@ -3672,7 +3625,9 @@ export interface paths {
         put?: never;
         /**
          * Namespace Exists
-         * @description Check that namespace ``id`` exists via ``namespace_exists`` — 200 on success (spec 0.9), else error.
+         * @description Answer 200 with an empty body when a namespace exists, and 404 when it does not.
+         *
+         *     Requires `can_get_metadata` on the namespace.
          */
         post: operations["namespace_exists_v1_namespace__id__exists_post"];
         delete?: never;
@@ -3690,27 +3645,10 @@ export interface paths {
         };
         /**
          * List Namespaces
-         * @description List the child namespaces under ``id``; when FGA is on, filtered to what the caller can see.
+         * @description List the namespaces directly inside a namespace, or the warehouses at the root.
          *
-         *     **THE SAME SPLIT ``list_tables`` BELOW APPLIES, and this route is why it is a split rather than a
-         *     one-off.** ``authorize`` resolves this route's ``list`` action to ``can_get_metadata``, which C1
-         *     redefined on a container as ``reader or can_get_metadata from child`` — correct for what it was
-         *     for, since without it a grantee cannot resolve the breadcrumb to their own table. The consequence
-         *     is that holding ``reader`` on ONE deep leaf opens this route on every ancestor, and the body
-         *     answered with every sibling child-namespace name. Measured against the live store 2026-08-31: a
-         *     holder of one leaf table checked ``can_get_metadata`` True on the parent and False on its sibling,
-         *     and the sibling's NAME came back regardless.
-         *
-         *     A namespace name is not a harmless header: a listing names data someone may not know exists, and a
-         *     namespace name additionally leaks how a tenant organises data.
-         *
-         *     So: the ROUTE still opens (narrowing it to 403 would restore the broken breadcrumb C1 fixed) and
-         *     each ITEM is checked on the object itself, on ``can_get_metadata`` — the relation that governs
-         *     seeing a namespace, as it governs seeing a table in the table listing ([[LH-570]]).
-         *
-         *     Pagination is applied AFTER the filter for the reason ``list_tables`` records: a backend ``limit``
-         *     truncates first, so a page could answer short and hand out a cursor that skips everything the
-         *     filter removed.
+         *     Requires `can_get_metadata` on the namespace. Only the namespaces the caller holds `can_get_metadata` on are answered,
+         *     in name order. A page may be short, or empty, while more namespaces follow: read on while the answer has a `page_token`.
          */
         get: operations["list_namespaces_v1_namespace__id__list_get"];
         put?: never;
@@ -3730,30 +3668,11 @@ export interface paths {
         };
         /**
          * List Tables
-         * @description List the tables under namespace ``id``; when FGA is on, filtered to what the caller may see
-         *     (``can_get_metadata``). ``include_declared=false`` lists only the tables that hold a committed version, each judged by
-         *     its own storage (:func:`catalog.api.listings.holding_a_version`, [[LH-528]]).
+         * @description List the tables directly inside a namespace.
          *
-         *     **WHY THIS FILTERS AT ALL — the route's gate stopped implying its contents.** The router mounts
-         *     every endpoint here under ``authorize``, which resolves this route's ``list`` action to
-         *     ``can_get_metadata``; C1 (upward visibility) then redefined that on a namespace as
-         *     ``reader or can_get_metadata from child``. The widening is correct for what it was for — without
-         *     it a grantee could not resolve the breadcrumb to their own table and every list above it 403'd —
-         *     but it means holding ``reader`` on ONE table opens this route, and the route used to answer with
-         *     every SIBLING table's name. Measured against both compiled models: before ``14a84022`` the check
-         *     was ``false`` (403); after it, ``true`` (200, full listing). A table list is not a harmless header:
-         *     it names data someone may not know exists.
-         *
-         *     So the route and the item are checked apart: the ROUTE may open on
-         *     ``can_get_metadata``, each ITEM is checked on the object itself. ``list_all_tables`` (``tables.py``)
-         *     has always done this; that this route did not was the inconsistency, not the policy.
-         *
-         *     **Pagination moved off the native call, for the reason it moved there too (#141).** A backend
-         *     ``limit`` truncates BEFORE the filter, so ``limit=10`` could answer 2 and hand out a cursor that
-         *     skips everything the filter removed — pages that silently drop tables the caller CAN read. The
-         *     native call is therefore unpaginated and the keyset cursor is applied to the filtered list. The
-         *     list is sorted and deduped first because the cursor is the last NAME of the previous page and is
-         *     stable only over an ordered one.
+         *     Requires `can_get_metadata` on the namespace. Only the tables the caller holds `can_get_metadata` on are answered, in
+         *     name order. `include_declared=false` leaves out the tables that were declared and never written to. A page may be
+         *     short, or empty, while more tables follow: read on while the answer has a `page_token`.
          */
         get: operations["list_tables_v1_namespace__id__table_list_get"];
         put?: never;
@@ -3773,15 +3692,15 @@ export interface paths {
         };
         /**
          * List All Tables
-         * @description List every table of every warehouse; when FGA is on, only those the caller may see (``can_get_metadata``).
+         * @description List the tables of every warehouse.
          *
-         *     ``include_declared=false`` lists only the tables that hold a committed version, each judged by its own storage
-         *     (:func:`catalog.api.listings.holding_a_version`, [[LH-528]]).
+         *     Only the tables the caller holds `can_get_metadata` on are answered, by full name and in name order.
+         *     `include_declared=false` leaves out the tables that were declared and never written to; one whose bucket is gone or
+         *     refuses the catalog stays in. A page may be short, or empty, while more tables follow: read on while the answer has a
+         *     `page_token`. The tables of a deactivated warehouse are listed too, though every operation on them except revoking
+         *     access is refused.
          *
-         *     Pagination is applied to the merged, sorted result, never to a native call, whose ``limit`` would truncate one
-         *     warehouse's walk and drop tables from every page. The cursor is keyset-style: ``page_token`` is the last name of
-         *     the page, stateless and stable across pages. The walk costs the full estate server-side per call, acceptable at
-         *     admin frequency.
+         *     Refused with 503 when a warehouse's storage has to be read and does not answer.
          */
         get: operations["list_all_tables_v1_table_get"];
         put?: never;
@@ -3803,9 +3722,9 @@ export interface paths {
         put?: never;
         /**
          * Batch Commit Tables
-         * @description Not supported (406): no sub-operation runs, ``declare_table`` and ``deregister_table`` included. Those two
-         *     have their own doors, which carry the protection, ownership and lineage a batch would skip, and a version is
-         *     committed per table through ``CreateTableVersion``.
+         * @description Not supported (406), and none of the operations in the body is run.
+         *
+         *     Commit each table with `POST /v1/table/{id}/version/create`, and declare or deregister each with its own call.
          */
         post: operations["batch_commit_tables_v1_table_batch_commit_post"];
         delete?: never;
@@ -3825,7 +3744,7 @@ export interface paths {
         put?: never;
         /**
          * Batch Create Table Versions
-         * @description Not supported (406): a batch finalizes several tables at once, and the catalog judges one at a time.
+         * @description Not supported (406). Commit each table with `POST /v1/table/{id}/version/create`.
          */
         post: operations["batch_create_table_versions_v1_table_version_batch_create_post"];
         delete?: never;
@@ -3845,8 +3764,9 @@ export interface paths {
         put?: never;
         /**
          * Add Columns
-         * @description Add SQL-expression-computed columns to the table — wraps ``alter_table_add_columns``; emits an
-         *     ADD_COLUMNS event carrying the NEW per-version schema, so the feed records the add at its version.
+         * @description Add columns computed from SQL expressions, as one new version of the table.
+         *
+         *     A column computed from a classified one also needs `can_classify`.
          */
         post: operations["add_columns_v1_table__id__add_columns_post"];
         delete?: never;
@@ -3866,8 +3786,7 @@ export interface paths {
         put?: never;
         /**
          * Alter Columns
-         * @description Rename, re-type, or change nullability of existing columns — wraps ``alter_table_alter_columns``;
-         *     emits an ALTER_COLUMNS event with the post-evolution schema, so renames and re-types reach the feed.
+         * @description Rename columns, or change their type or nullability, as one new version of the table.
          */
         post: operations["alter_columns_v1_table__id__alter_columns_post"];
         delete?: never;
@@ -3887,7 +3806,11 @@ export interface paths {
         put?: never;
         /**
          * Analyze Table Query Plan
-         * @description Return the analyzed query plan with runtime metrics — ``analyze_table_query_plan``; plain text, served once the name still resolves to the door's location.
+         * @description Run a query and return its plan with the measured cost of each step, as a JSON string.
+         *
+         *     Requires `can_read_data` on the table. The query is held to the same size limit as one that returns rows. Refused with
+         *     400 when it exceeds the limit or is not valid, 404 when the table or version does not exist, and 406 for a branch other
+         *     than main. The problem body of a query refused for its size gives the largest `k` that fits as `rows_that_fit`.
          */
         post: operations["analyze_table_query_plan_v1_table__id__analyze_plan_post"];
         delete?: never;
@@ -3907,11 +3830,7 @@ export interface paths {
         put?: never;
         /**
          * Backfill Column
-         * @description Backfill values into columns via the native driver — wraps ``alter_table_backfill_columns``.
-         *
-         *     No lineage is emitted here: the response carries a ``job_id`` (the backfill runs asynchronously), so the
-         *     Lance version it eventually produces isn't known at request time — a synchronous emit would assert a
-         *     version that hasn't been written. The version the job lands is not announced from here.
+         * @description Not supported (406): the catalog runs no backfill.
          */
         post: operations["backfill_column_v1_table__id__backfill_column_post"];
         delete?: never;
@@ -3931,13 +3850,9 @@ export interface paths {
         put?: never;
         /**
          * Create Table Branch
-         * @description Create a branch from main (or a source branch/version) — wraps pylance ``create_branch``.
+         * @description Create a branch from main, or from the branch and version the body names.
          *
-         *     ANNOUNCED ON THE CONTROL LANE ([[LH-056]]) and UNTARGETED. The rule the estate codified is that a
-         *     control event is targeted when it changes what a specific PERSON may do or must do, not when it
-         *     changes an object; a branch appearing changes an object, so it joins the 31 members that name
-         *     nobody, so no notifier targets it. A console invalidating a branch list is
-         *     the consumer this serves.
+         *     Announced as a `table_branch_created` event.
          */
         post: operations["create_table_branch_v1_table__id__branches_create_post"];
         delete?: never;
@@ -3957,27 +3872,19 @@ export interface paths {
         put?: never;
         /**
          * Delete Table Branch
-         * @description Delete a branch from the table — wraps the pylance ``delete_branch`` data-plane op.
+         * @description Delete a branch, with the branches nested inside it.
          *
-         *     Where the table's warehouse keeps what is dropped for a while (its delete profile, else ``LANCE_TRASH_GRACE_DAYS``),
-         *     the branch is HIDDEN for that long instead of destroyed ([[LH-429]]): no listing names it and no door opens it, and
-         *     ``POST /management/v1/table/{id}/branches/restore`` brings it back with every commit made on it. It is announced as
-         *     deleted either way, since it is gone from every reader's view.
+         *     Requires `can_drop`; the table's deletion protection does not prevent it. When the table's warehouse keeps deleted
+         *     objects for a time, the branch can be brought back until then with `POST
+         *     /management/v1/table/{id}/branches/restore`. Otherwise, or while an erasure of the table is open, it is gone at
+         *     once, and the files only it held can be cleaned up.
          *
-         *     ``purge=true`` destroys the branch at once whatever the warehouse keeps ([[LH-604]]), as on a table's drop, and where
-         *     the warehouse keeps it for a while, skipping that window asks ``can_skip_recovery_window`` on the table, the
-         *     warehouse owner's, before anything changes.
+         *     `purge=true` deletes for good at once. Where the warehouse would have kept the branch, that also requires
+         *     `can_skip_recovery_window`.
          *
-         *     The disappearance is the half worth announcing: a console holding a branch list has no other way
-         *     to learn the branch is gone, and a reader that polls discovers it by a failing read. So EVERY branch the
-         *     delete removes is announced, each with the incarnation it was ([[LH-413]]): the branches nested inside the
-         *     named one go with it, and a delete that stops part-way still announces those it removed before stopping. A branch it
-         *     hides is announced with the step that hid it, in that step's own transaction, so the announcement outlives a request
-         *     that stops or dies after it.
-         *
-         *     Authorization alone governs it (``can_drop``): a branch holds the files it references against cleanup, so
-         *     deleting one makes them reclaimable, which is history reclaim, and deletion protection guards dropping the
-         *     table, not its history (ADR 0150).
+         *     Each branch removed is announced as a `table_branch_deleted` event, also when the delete stops part-way. Refused
+         *     with 409 (code 19) while a tag names a version on the branch or another branch was created from it: delete that
+         *     first. Refused with 409 (code 14) when the branches change or an erasure of the table starts meanwhile: retry it.
          */
         post: operations["delete_table_branch_v1_table__id__branches_delete_post"];
         delete?: never;
@@ -3997,7 +3904,7 @@ export interface paths {
         put?: never;
         /**
          * List Table Branches
-         * @description List a table's Git-like branches (paginated) — wraps the pylance ``list_branches`` data-plane op.
+         * @description List the table's branches, a page at a time. Main and deleted branches are not listed.
          */
         post: operations["list_table_branches_v1_table__id__branches_list_post"];
         delete?: never;
@@ -4017,11 +3924,11 @@ export interface paths {
         put?: never;
         /**
          * Count Table Rows
-         * @description Count the table's rows on the ref the request names — ``count_table_rows``; answers a bare JSON integer.
+         * @description Count the rows of a table, answered as a bare number.
          *
-         *     Routed through `tables.reads` rather than straight to `native.call` so that `branch` is honoured. It
-         *     was not: the parameter reached the upstream implementation, which answered from main regardless,
-         *     so a branch-scoped count returned a plausible number for the wrong dataset with a 200.
+         *     Requires `can_read_data` on the table. `predicate` counts only the rows matching a SQL condition, and `version` and
+         *     `branch` choose what is counted. Refused with 400 when the condition is not valid, and with 404 when the table, version
+         *     or branch does not exist.
          */
         post: operations["count_table_rows_v1_table__id__count_rows_post"];
         delete?: never;
@@ -4041,30 +3948,24 @@ export interface paths {
         put?: never;
         /**
          * Create Table
-         * @description Create a Lance table from an Arrow-IPC stream — ``create_table``; seeds ownership + lineage.
+         * @description Create a table from the rows of an Arrow IPC stream.
          *
-         *     ``mode=Overwrite`` over an existing table writes a new version of it ([[LH-242]],
-         *     ``table_create``'s module docstring). Protection guards a table's drop, not its rows (ADR 0221), so a protected
-         *     table takes it as any table does.
+         *     Requires `can_create_table` on the namespace; the caller becomes the table's owner. `mode` says what happens when the
+         *     table exists: `Create`, the default, is refused with 409, `ExistOk` keeps it unchanged, and `Overwrite`, which needs
+         *     `can_drop` on the table, replaces its rows and schema in a new version, keeping its grants and earlier versions. A
+         *     protected table can be overwritten, since protection only stops a drop. `properties` is a JSON object of strings.
          *
-         *     ``properties`` is the spec-0.9 JSON-encoded query parameter. Client-supplied ``storage_options``
-         *     are refused 400 (code 13), never dropped unread: storage access is the catalog's to vend (two-tier
-         *     secret model), so callers can't redirect writes or splice credentials, and a caller who sent them is
-         *     told they did not apply.
+         *     `data_base`, which may be repeated, spreads the table's files over other buckets, and `external_blob_base` names one
+         *     location its blob columns may point into. The catalog must have approved each.
          *
-         *     ``data_base`` (#3-B, repeatable) spreads the table's fragments across the named approved buckets (Lance
-         *     multi-base). Each MUST be on the ``LANCE_MULTIBASE_DATA_BASES`` allowlist — a caller can never point a
-         *     base at an arbitrary bucket. Omitted → a single-location table exactly as before.
+         *     The `x-rask-*` headers name the run that writes the table and the tables it read. A namespace may require them.
          *
-         *     ``external_blob_base`` ([[LH-209]]) asks to register ONE external blob base, so the table's blob
-         *     columns may hold ``Blob.from_uri`` pointers under it. It must lie inside a ``LANCE_EXTERNAL_BLOB_BASES``
-         *     entry approved for the table's warehouse and outside governed storage
-         *     (``table_bases.requested_external_blob_base``). Omitted → no
-         *     external base, and a pointer in the rows is refused.
+         *     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
+         *     the first response. The key is refused with 400 for any other request, and with 409 (code 14) when it is not known
+         *     whether an `Overwrite` sent under it was written: read the table, then use a new key.
          *
-         *     The run the request's Context names (:mod:`catalog.core.run_context`) is stamped into the commit and its inputs
-         *     become the create event's version-pinned inputs; the write judge has already refused a create under a namespace requiring a run that
-         *     names none, and an input the caller cannot read.
+         *     Refused with 400 when the body is not an Arrow IPC stream, when `storage_options` are sent, or when the properties
+         *     ask for a format other than Lance, and with 403 when the namespace does not exist, as without the permission.
          */
         post: operations["create_table_v1_table__id__create_post"];
         delete?: never;
@@ -4084,7 +3985,9 @@ export interface paths {
         put?: never;
         /**
          * Create Index
-         * @description Refused 406: a vector index is built on the caller's compute and committed through ``version/create``.
+         * @description Not supported (406): build the vector index on your own compute, by calling pylance's `create_index` on the table.
+         *
+         *     Open the table through this catalog, and pylance commits the index through `POST /v1/table/{id}/version/create`.
          */
         post: operations["create_index_v1_table__id__create_index_post"];
         delete?: never;
@@ -4104,7 +4007,9 @@ export interface paths {
         put?: never;
         /**
          * Create Scalar Index
-         * @description Refused 406: a scalar index is built on the caller's compute and committed through ``version/create``.
+         * @description Not supported (406): build the index on your own compute, by calling pylance's `create_scalar_index` on the table.
+         *
+         *     Open the table through this catalog, and pylance commits the index through `POST /v1/table/{id}/version/create`.
          */
         post: operations["create_scalar_index_v1_table__id__create_scalar_index_post"];
         delete?: never;
@@ -4124,16 +4029,18 @@ export interface paths {
         put?: never;
         /**
          * Declare Table
-         * @description Declare a new (empty) table at ``id``, at the namespace root under the uuid the catalog mints for it
-         *     (``tables.creation.declare_table``, [[LH-520]]), then seed the caller's FGA ownership and emit a versionless
-         *     DECLARE_TABLE marker (the table's first provenance — who reserved it + where).
+         * @description Reserve a name and a storage location for a table that has no data yet.
          *
-         *     The catalog chooses a declared table's location, which the spec leaves to the implementation
-         *     (`lance_docs/ns_catalog/spec.yaml:3831-3835`), so a request naming one is refused. The declaration keeps no
-         *     ``properties``: it is recorded through RegisterTable, which keeps none (`spec.yaml:2719-2724`).
+         *     Requires `can_create_table` on the namespace; the caller becomes the table's owner. The catalog chooses the location and
+         *     answers it, with storage credentials to write the table there unless `vend_credentials` is false. The table exists once
+         *     its first version is committed.
          *
-         *     The response carries the credential the declarer writes the table with, the highest tier FGA grants
-         *     (:func:`_vend_on_spec_door`), unless the request sets ``vend_credentials`` false.
+         *     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
+         *     the first response, without its credentials. The key is refused with 400 for any other request.
+         *
+         *     Refused with 400 when the request names a `location` or asks for a format other than Lance, 403 when the namespace
+         *     does not exist, as without the permission, 406 when it sends other `properties`, which a declaration cannot keep,
+         *     and 409 when the name is taken. When credentials were asked for and cannot be issued, the declaration is undone.
          */
         post: operations["declare_table_v1_table__id__declare_post"];
         delete?: never;
@@ -4153,11 +4060,15 @@ export interface paths {
         put?: never;
         /**
          * Delete From Table
-         * @description Delete rows matching a predicate — ``delete_from_table``; emits a DELETE lineage event.
+         * @description Delete the rows of a table that match a condition.
          *
-         *     Takes an optional ``Idempotency-Key`` (a UUID): a resend of the same request under the key (the same body bytes) is
-         *     answered with the first request's response and commits nothing, the key sent with a different request or on another
-         *     table or ref is refused 400, and a request without one is served as ever.
+         *     Requires `can_write_data` on the table. The rows stay readable in the table's earlier versions.
+         *
+         *     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
+         *     the first response and writes nothing. The key is refused with 400 for any other request.
+         *
+         *     Refused with 400 when the condition is not valid, with 404 when the branch does not exist, and with 403 when the
+         *     table does not, as without the permission.
          */
         post: operations["delete_from_table_v1_table__id__delete_post"];
         delete?: never;
@@ -4177,21 +4088,18 @@ export interface paths {
         put?: never;
         /**
          * Deregister Table
-         * @description Deregister the table at ``id`` (detach it without deleting data) via lance_namespace
-         *     ``deregister_table``, then revoke its FGA ownership and send the ``deregister_table`` marker it filed before the detach.
+         * @description Take a table out of the catalog and leave its data where it is.
          *
-         *     Protection-gated like drop (#73): deregister keeps bytes but REMOVES the object from governance —
-         *     the flag's whole jurisdiction — so leaving it ungated would make "deregister, then delete the
-         *     files by hand" the unprotected path around the protected drop.
+         *     Requires `can_deregister` on the table; only the estate administrator may deregister a table the catalog holds no
+         *     identity for. The table's grants, labels, contract and other records end with it, and registering its location again
+         *     makes a new table. Deleted branches that could still be restored are removed for good first, even when the request then
+         *     fails. The answer names the location.
          *
-         *     A table no uuid identifies is the estate admin's to deregister (the router asks that rung for it, [[LH-534]]): it
-         *     holds no grant, no record and no protection, since each is kept under a uuid, so its row is detached and its
-         *     location's claim released, and the detach is announced on the control plane alone. Lineage refuses an event naming
-         *     a table by no uuid ([[LH-166]]), so the feed is not told. Every deregister's announcements are filed before the
-         *     detach, that one's judged by its name and location, so a door failing after it still announces it ([[LH-576]]).
+         *     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
+         *     the first response. The key is refused with 400 for any other request.
          *
-         *     A table's hidden branches are deleted for good before the detach, under the table's history fence, so a deregister
-         *     while maintenance reclaims the table or a branch step holds its history answers 409 and detaches nothing.
+         *     Refused with 403 when the table does not exist, as without the permission, and 409 while it is protected, unless
+         *     `force=true`, or while maintenance or a branch operation holds its history.
          */
         post: operations["deregister_table_v1_table__id__deregister_post"];
         delete?: never;
@@ -4211,30 +4119,20 @@ export interface paths {
         put?: never;
         /**
          * Describe Table
-         * @description Describe the table at ``id`` (schema / uri / detailed metadata) via ``describe_table``, optionally
-         *     pinned to a ``version`` or a ``tag`` (spec 0.9: mutually exclusive).
+         * @description Describe a table: its location, its properties and, when asked for, its schema and statistics.
          *
-         *     The spec puts ``with_table_uri`` / ``load_detailed_metadata`` / ``check_declared`` in the query and ``version`` /
-         *     ``tag`` / ``vend_credentials`` in a ``DescribeTableRequest`` body (``lance_docs/ns_catalog/spec.yaml``; the generated
-         *     client's ``_describe_table_serialize`` sends that split), and each is read where the spec puts it: the router refuses
-         *     a query parameter this door does not define (ADR 0232). A body field also named in the query wins, by the JSON keys
-         *     actually sent, not the model's defaults. The body is optional here (the spec marks it required), so a caller
-         *     wanting the defaults sends none.
+         *     Requires `can_get_metadata` on the table. `version` or `tag` describes an earlier version. `load_detailed_metadata`
+         *     adds the version, schema, statistics and metadata, and `check_declared` says whether the table was only declared
+         *     and never written to. `version` and `tag` are sent in the body. The other two may be sent in the body or the query,
+         *     and the body wins.
          *
-         *     ``tag`` is resolved to its version HERE via the dataplane's tag store: the native
-         *     backend at pylance 8.0.0 silently IGNORES a describe-request ``tag`` (probed 2026-07-10 — a nonexistent
-         *     tag described the LATEST version with no error), so forwarding it would lie; the catalog resolves
-         *     (404 on an unknown tag, like ``/tags/version``) and describes at the resolved version instead. A tag
-         *     on a branch is refused as ``branch`` is: its version lives in that branch's history.
+         *     Temporary storage credentials are answered too, unless `vend_credentials` is false: the strongest the caller's
+         *     permissions allow. When `vend_credentials` is true a caller who may not read the data is refused with 403, and
+         *     credentials that cannot be issued fail the request; when it is not set the answer then has none. A table with a
+         *     classified column is always answered without credentials.
          *
-         *     ``branch`` is REFUSED unless it names main — see the site below. ``identity`` and ``context``
-         *     are ignored: the caller is the verified bearer token, not a field of the request body.
-         *
-         *     CREDENTIALS COME WITH THE ANSWER unless the caller sets ``vend_credentials`` false: unset, the spec lets
-         *     the server decide (``lance_docs/ns_catalog/spec.yaml`` § DescribeTableRequest), and a stock client opening
-         *     through the namespace that gets none signs with whatever its environment holds. The tier is the highest FGA
-         *     grants the caller (:func:`_vend_on_spec_door`, ADR 0156 C3): the router admitted a metadata reader, and a
-         *     write credential is decided by the write judge like every write.
+         *     Refused with 400 when both `version` and `tag` are sent, 404 when the table, version or tag does not exist, and 406 for
+         *     a branch other than main, or a tag on one.
          */
         post: operations["describe_table_v1_table__id__describe_post"];
         delete?: never;
@@ -4254,14 +4152,19 @@ export interface paths {
         put?: never;
         /**
          * Drop Table
-         * @description Drop the table at ``id`` and emit its ``drop_table`` lineage event; its FGA tuples go here where the drop leaves
-         *     nothing behind, and at its release where the trash keeps it or its bytes wait for the purge.
+         * @description Drop a table.
          *
-         *     Deletion protection (#73, the warehouse door's Decision-5 contract extended to the rung where a
-         *     drop deletes BYTES): a protection armed on the table's row refuses 409 unless ``force=true``, and
-         *     ``force`` turns the protection lock ONLY — the FGA gate ran before this handler, identically
-         *     with or without it. ``purge=true`` while the warehouse keeps a recovery window asks the warehouse owner's
-         *     ``can_skip_recovery_window`` on the table before anything changes ([[LH-633]]).
+         *     Requires `can_drop` on the table. Where its warehouse keeps a recovery window, the table goes to the trash with its data
+         *     and its grants, and can be restored until the window ends. Otherwise the drop is final, and its data is deleted.
+         *     `purge=true` skips the window, and asks `can_skip_recovery_window` on the table too. The name is free at once. When data
+         *     is left to be deleted later, `transaction_id` in the answer names a transaction to follow.
+         *
+         *     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
+         *     the first response. The key is refused with 400 for any other request.
+         *
+         *     Refused with 403 when the table does not exist, as without the permission, and 409 while it is protected, unless
+         *     `force=true`, or when another request changed it meanwhile. A drop that keeps a recovery window is also refused with
+         *     409 while another request drops a namespace above the table. After a 5xx error the drop may still complete by itself.
          */
         post: operations["drop_table_v1_table__id__drop_post"];
         delete?: never;
@@ -4281,8 +4184,7 @@ export interface paths {
         put?: never;
         /**
          * Drop Columns
-         * @description Drop the named columns from the table — wraps ``alter_table_drop_columns``; emits a DROP_COLUMNS
-         *     event with the reduced schema, so the feed records the version without the dropped columns.
+         * @description Drop the named columns, as one new version of the table.
          */
         post: operations["drop_columns_v1_table__id__drop_columns_post"];
         delete?: never;
@@ -4302,11 +4204,10 @@ export interface paths {
         put?: never;
         /**
          * Table Exists
-         * @description Check the table at ``id`` exists via ``table_exists`` — 200 if present (spec 0.9), else error.
+         * @description Check that a table, or one version of it, exists.
          *
-         *     The answer is about the table the request resolved, so it stands only while the name still resolves there ([[LH-530]]).
-         *     A ``version`` asks whether the table holds that version (`lance_docs/ns_catalog/spec.yaml` TableExistsRequest), which
-         *     the backend's own answer ignores, so the version is opened: one the table lacks answers 404 code 11, as describe does.
+         *     Requires `can_get_metadata` on the table. Answered with 200 and an empty body when it exists, and with 404 when the
+         *     table or the `version` asked for does not.
          */
         post: operations["table_exists_v1_table__id__exists_post"];
         delete?: never;
@@ -4326,7 +4227,10 @@ export interface paths {
         put?: never;
         /**
          * Explain Table Query Plan
-         * @description Return the logical query plan — ``explain_table_query_plan``; plain text, served once the name still resolves to the door's location.
+         * @description Return the plan of a query without running it, as a JSON string.
+         *
+         *     Requires `can_read_data` on the table. Refused with 400 when the query is not valid, 404 when the table or version does
+         *     not exist, and 406 for a branch other than main.
          */
         post: operations["explain_table_query_plan_v1_table__id__explain_plan_post"];
         delete?: never;
@@ -4346,11 +4250,10 @@ export interface paths {
         put?: never;
         /**
          * List Table Indices
-         * @description List the indices defined on a table (paged) — wraps the native ``list_table_indices`` op.
+         * @description List the indices of the table's main branch, a page at a time.
          *
-         *     The page, the pin and the ref ride the spec's body, and the router refuses them in the query (ADR 0232). A
-         *     ``branch`` is refused: the native op answers from main whatever ref it is given, so honouring one would return
-         *     main's list labelled as the branch's (measured live 2026-08-31 on a table whose branch carried a BTREE main did not).
+         *     `page_token`, `limit` and `version` are read from the request body and refused in the query. A `branch` is refused with
+         *     406.
          */
         post: operations["list_table_indices_v1_table__id__index_list_post"];
         delete?: never;
@@ -4370,16 +4273,11 @@ export interface paths {
         put?: never;
         /**
          * Drop Table Index
-         * @description Drop a named index from a table — the spec's ``drop_table_index``; emits a DROP_INDEX lineage event at the new
-         *     version.
+         * @description Drop a named index from the table's main branch, which commits a new version.
          *
-         *     The spec gives this door a ``branch`` in the query and in the body (`DropTableIndexRequest.branch`: "Branch to
-         *     target. When not specified, the main branch is used"), and either is refused: the drop runs on main, so honouring
-         *     the name would answer 200 having dropped main's index for a request that named another ref's.
-         *
-         *     Refused BEFORE the drop, because the whole point is that the drop would otherwise succeed against the wrong
-         *     object. The drop is Lance's own on the handle opened at the door's location, committed with the door's stamp
-         *     ([[LH-497]], `tables.writes.drop_index`), with the `dir` backend's own refusals of a system index and a missing one.
+         *     A `branch` in the query or the body is refused with 406 and nothing is dropped. A body naming another index than
+         *     the path is refused with 400. A system index is refused with 406, and one the table does not hold with 404 (code
+         *     6).
          */
         post: operations["drop_table_index_v1_table__id__index__index_name__drop_post"];
         delete?: never;
@@ -4399,11 +4297,9 @@ export interface paths {
         put?: never;
         /**
          * Describe Table Index Stats
-         * @description Report stats for a named index on a table — wraps the native ``describe_table_index_stats`` op.
+         * @description The statistics of a named index on the table's main branch.
          *
-         *     A ``branch`` in the body is refused, for the same reason as the listing beside it: an index of the
-         *     same name can exist on both refs with different coverage, so answering from main is a plausible
-         *     wrong number rather than a visible failure.
+         *     A `branch` is refused with 406, and a body naming another index than the path with 400.
          */
         post: operations["describe_table_index_stats_v1_table__id__index__index_name__stats_post"];
         delete?: never;
@@ -4423,20 +4319,20 @@ export interface paths {
         put?: never;
         /**
          * Insert Into Table
-         * @description Append Arrow-IPC rows — ``insert_into_table``; emits an INSERT lineage event.
-         *     ``branch`` targets a non-main branch (spec 0.9 query param for Arrow-IPC-body ops).
+         * @description Insert the rows of an Arrow IPC stream into a table.
          *
-         *     ``mode=overwrite`` removes every row on the ref before inserting (spec.yaml InsertIntoTableRequest.mode),
-         *     and it is recorded as ``overwrite_table`` with the ``OVERWRITE`` lifecycle state ([[LH-242]]). It asks the
-         *     writer rung, not ``can_drop``: it keeps the table's schema, so it does what a delete of every row and an insert do
-         *     (ADR 0099, [[LH-415]]), and like a delete it asks nothing of the table's protection, which guards its drop
-         *     (ADR 0221).
+         *     Requires `can_write_data` on the table. `mode` is `append`, the default, or `overwrite`, which removes every row of the
+         *     branch first and keeps the table's schema. A protected table can be overwritten, since protection only stops a drop.
+         *     Columns are matched by name and cast to the table's types.
          *
-         *     The verified caller and the run the request's Context names are stamped into the commit, on any ref ([[LH-225]], [[LH-497]]).
+         *     The commit records the caller and the run named by the `x-rask-*` headers.
          *
-         *     Takes an optional ``Idempotency-Key`` (a UUID): a resend of the same request under the key (the same body bytes and
-         *     parameters) is answered with the first request's response and commits nothing, the key sent with a different request
-         *     or on another table, ref or mode is refused 400, and a request without one is served as ever.
+         *     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
+         *     the first response and writes nothing. The key is refused with 400 for any other request.
+         *
+         *     Refused with 400 when the body is not an Arrow IPC stream, when it lacks a column of the table or has another one,
+         *     and when a value cannot be cast; with 404 when the branch does not exist; and with 403 when the table does not, as
+         *     without the permission.
          */
         post: operations["insert_into_table_v1_table__id__insert_post"];
         delete?: never;
@@ -4456,18 +4352,20 @@ export interface paths {
         put?: never;
         /**
          * Merge Insert Into Table
-         * @description Upsert Arrow-IPC rows — ``merge_insert_into_table``; emits a MERGE_INSERT lineage event.
-         *     The ``*_filt`` SQL filters, ``timeout``, ``use_index`` and ``branch`` are spec-0.9 query params.
+         * @description Merge the rows of an Arrow IPC stream into a table, matching rows by the `on` columns.
          *
-         *     The verified caller and the run the request's Context names are stamped into the commit, on any ref, and the run's
-         *     inputs become the event's version-pinned inputs ([[LH-225]], [[LH-497]]).
+         *     Requires `can_write_data` on the table. The `when_*` parameters choose what happens to rows that match, rows only the
+         *     request has and rows only the table has; each `_filt` is a SQL condition that narrows the one before it. No index is
+         *     built.
          *
-         *     The merge builds no index: a writer builds one on the ``on`` key with its own pylance, committed through
-         *     ``version/create``, and the maintenance sweep lists a table whose index no longer covers its rows (ADR 0162).
+         *     The commit records the caller and the run named by the `x-rask-*` headers.
          *
-         *     Takes an optional ``Idempotency-Key`` (a UUID): a resend of the same request under the key (the same body bytes and
-         *     parameters) is answered with the first request's response and commits nothing, the key sent with a different request
-         *     or on another table or ref is refused 400, and a request without one is served as ever.
+         *     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
+         *     the first response and writes nothing. The key is refused with 400 for any other request.
+         *
+         *     Refused with 400 when the body is not an Arrow IPC stream or a parameter is not valid, 404 when the branch does not
+         *     exist, 403 when the table does not, as without the permission, and 406 when `timeout` is sent, which is not
+         *     supported.
          */
         post: operations["merge_insert_into_table_v1_table__id__merge_insert_post"];
         delete?: never;
@@ -4487,10 +4385,14 @@ export interface paths {
         put?: never;
         /**
          * Query Table
-         * @description Run a query and return matching rows as an Arrow-IPC file — wraps ``query_table``.
+         * @description Run a query on a table and return the matching rows as an Arrow IPC file.
          *
-         *     The native query names the table, so its rows are served only when the name still resolves to the location the
-         *     door opened ([[LH-530]]).
+         *     Requires `can_read_data` on the table. The answer is built in memory, so its size is limited: page with `k` and
+         *     `offset`, or read a whole table through its changes or with storage credentials.
+         *
+         *     Refused with 400 when `k` is 0 or its rows would exceed the limit, and when the query is not valid; with 404 when the
+         *     table or version does not exist; and with 406 for a branch other than main, which queries do not support. The problem
+         *     body of a query refused for its size gives the largest `k` that fits as `rows_that_fit`.
          */
         post: operations["query_table_v1_table__id__query_post"];
         delete?: never;
@@ -4510,20 +4412,23 @@ export interface paths {
         put?: never;
         /**
          * Register Table
-         * @description Register an existing table location at ``id`` via ``register_table``, refuse it when the location
-         *     overlaps the control root, a configured base or another table, when the dataset there carries reader
-         *     flag 256, or when it declares a base nothing sanctions; record the bases it is admitted with, and emit a
-         *     REGISTER_TABLE marker (who attached it + where).
+         * @description Register a table that already exists in storage under a name.
          *
-         *     The table's row claims the location the backend will hold it at before its first ``__manifest`` call, owing the
-         *     registration (ADR 0230 §2), and its grants are written under the uuid this request mints once the row records it and
-         *     before the backend records the name ([[LH-588]]); every refusal takes both back. A registration killed anywhere
-         *     after its claim leaves the step owed, which the catalog completes where the dataset was admitted and the name
-         *     resolves to the location, and otherwise undoes (:mod:`catalog.api.name_steps`).
+         *     Requires `can_register_table` on the namespace; the caller becomes the table's owner. `location` is a path relative to
+         *     the storage root of the namespace. The data stays where it is, and from then on belongs to this table alone. A shallow
+         *     clone may be registered by a caller who may read and tag each table it was cloned from.
          *
-         *     What the registration announces is filed before its dataset is admitted, so a door failing after that still
-         *     announces it once the catalog has settled the step, and a store refusing the filing detaches the registration
-         *     ([[LH-576]]).
+         *     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
+         *     the first response. The key is refused with 400 for any other request.
+         *
+         *     Refused with 400 when the location is outside the storage root, inside storage the catalog reserves or part of
+         *     another table, one in the trash included; when it is too long for a write credential to name, in which case the error
+         *     says how many characters fit; or when the table there mixes data file versions, was created without stable row ids, or
+         *     reads files from a location the catalog has not approved. It is refused with 403 when the table is a clone of one the
+         *     caller may not read or tag, or when the namespace does not exist, 406 when the table uses a Lance feature the catalog
+         *     does not support or the request sends `properties` or the mode `Overwrite`, and 409 when the name is taken, or (code
+         *     14) while another request is changing the table or the namespace; retry that one. A refused registration leaves
+         *     nothing behind. When undoing it fails, the error says so and the catalog finishes later.
          */
         post: operations["register_table_v1_table__id__register_post"];
         delete?: never;
@@ -4543,30 +4448,19 @@ export interface paths {
         put?: never;
         /**
          * Rename Table
-         * @description Rename the table at ``id`` by moving its POINTER, and emit lineage; its grants stay on its uuid.
+         * @description Rename a table, or move it to another namespace of its warehouse.
          *
-         *     Lance has no format-level rename (table rename is a namespace-layer remap, not a data-plane commit) and
-         *     the ``dir`` backend's ``rename_table`` answers only Unsupported, which is also off-spec — the Namespace REST spec
-         *     makes rename a first-class Metadata op. It is served here as what the spec describes: the destination id
-         *     is registered at the SOURCE's existing location and the source id is deregistered. **No data byte is
-         *     read, written or deleted**, so the cost is O(1) rather than the dataset's size — see
-         *     ``tables.rename.rename_table`` for the lance-ns V2 naming rule that makes this correct and for the one
-         *     shape (a V1 root-namespace table) it refuses.
+         *     No data is copied, so it takes the same time for any size. The table keeps its versions, its own grants and its records,
+         *     and after a move it inherits access from its new namespace. Within its namespace this requires `can_drop` on the table
+         *     and `can_create_table` on the namespace. A move requires `can_move` on the table and `can_accept_moved_table` on the
+         *     destination, which in a namespace with managed access take the right to grant.
          *
-         *     Within its namespace the caller must hold ``can_drop`` on the source (the modifier's rung, gated by the router
-         *     ``authorize``) AND ``can_create_table`` on that namespace. The table keeps its uuid, so every record and every grant
-         *     kept for it stays where it is ([[LH-523]], [[LH-524]]), and a rename into ANOTHER namespace therefore takes its grants
-         *     along: it asks ``can_move`` on the source and ``can_accept_moved_table`` on the destination's namespace instead,
-         *     which under managed access need grant authority on the table and on the destination ([[LH-568]]), else a writer
-         *     could bring grants into a managed namespace and an owner inside one take a table, and the authority to grant on it,
-         *     out. Into another namespace only where it inherits from moves (``object_grants.parent_edge_mover``): its ``parent`` edge
-         *     in one write before the name, its ``child`` edge taken from the source with it and written on the destination once
-         *     the name is there, and both go back if the rename is undone. Its data directories' claims stay as they are: each
-         *     records the table's uuid and location, which a rename changes neither of ([[LH-575]]). One versionless ``rename_table`` DatasetEvent announces it on the new id, its standard
-         *     lifecycle state ``RENAME`` naming the old id as ``previousIdentifier``: one table under a new name, never a table dropped
-         *     and another created ([[LH-554]]), filed before the rename so a door failing after it still announces it ([[LH-576]]).
-         *     Source missing → 404 ``TableNotFound``; destination name taken → 409 ``TableAlreadyExists``; the location held by a
-         *     concurrent rename or registration → 409 ``ConcurrentModification`` (code 14, [[LH-204]]).
+         *     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
+         *     the first response. The key is refused with 400 for any other request, another destination included.
+         *
+         *     Refused with 400 when the destination is in another warehouse, 403 when the table or the destination namespace does
+         *     not exist, as without the permission, and 409 when the new name is taken, while the table is protected, unless
+         *     `force=true`, or when another request is moving the table or dropping the destination.
          */
         post: operations["rename_table_v1_table__id__rename_post"];
         delete?: never;
@@ -4586,8 +4480,17 @@ export interface paths {
         put?: never;
         /**
          * Restore Table
-         * @description Restore the table at ``id`` to a prior version via ``restore_table``; emits a RESTORE_TABLE event at
-         *     the NEW current version (restore mints a fresh version pointing at the restored data).
+         * @description Return a table to an earlier version.
+         *
+         *     Requires `can_restore` on the table. This commits a new version that holds the data of the earlier one, and keeps the
+         *     versions between them. `branch` restores a branch, and main is left as it is.
+         *
+         *     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
+         *     the first response. The key is refused with 400 for any other request, and with 409 when it is not known whether the
+         *     first attempt finished: look at the table's versions, then use a new key.
+         *
+         *     Refused with 404 when the branch or the version does not exist, and with 403 when the table does not, as without
+         *     the permission.
          */
         post: operations["restore_table_v1_table__id__restore_post"];
         delete?: never;
@@ -4607,22 +4510,13 @@ export interface paths {
         put?: never;
         /**
          * Update Table Schema Metadata
-         * @description Upsert the table's schema-level metadata map — a ``null`` value DELETES that key; emits an
-         *     UPDATE_SCHEMA_METADATA event at the version the update committed (the response omits it, so the event resolves it from the commit).
+         * @description Merge a map of string values into the table's schema metadata, and answer the whole map as it stands afterwards.
          *
-         *     The ref is the ``branch`` query parameter the spec declares for this operation, whose REST body is the bare metadata
-         *     map and so carries no branch field; an envelope body (``{"metadata": ..., "branch": ...}``) names it in the body, and
-         *     one naming a branch the query contradicts is refused 400.
+         *     The body is the map itself, or `{"metadata": {...}}` with an optional `id` and `branch` beside it. A key left out is
+         *     kept, and a key set to null is deleted. The change is one new version of the table.
          *
-         *     The op MERGES, whatever the spec's "Replace" wording says (probed against a real ``dir`` backend:
-         *     posting ``{owner}`` over ``{owner, tier}`` leaves ``tier`` standing). Omitting a key therefore cannot
-         *     remove it, and the spec's request model types ``metadata`` as a strict ``{str: str}`` that cannot carry
-         *     a null — so ``{"key": null}`` is a rask EXTENSION, served by pylance's ``update_schema_metadata`` (the same
-         *     ``None``-deletes dialect ``update_field_metadata`` already speaks). Every body is written through that one call, on
-         *     the handle opened at the door's location: the native op names the table and would resolve it again ([[LH-530]]),
-         *     and it makes the same merging call on the dataset it loads (lance-namespace-impls 13.0.0, ``dir.rs``).
-         *
-         *     Keys under ``lineage.*`` and ``rask.*`` are the platform's and are refused 400, set or null alike.
+         *     A body branch that differs from the query's is refused with 400. So is a key under `lineage.*` or `rask.*`, set or
+         *     null, and a key that turns on a Lance feature the catalog does not serve.
          */
         post: operations["update_table_schema_metadata_v1_table__id__schema_metadata_update_post"];
         delete?: never;
@@ -4642,17 +4536,10 @@ export interface paths {
         put?: never;
         /**
          * Get Table Stats
-         * @description Return storage/row statistics for the table at ``id`` via ``get_table_stats``.
+         * @description Read a table's row count, size, fragments and indexes.
          *
-         *     A ``branch`` in the body is refused, and the numbers are why. Verified live
-         *     2026-08-31 on a table whose branch held 1 row while main held 4: this door reported
-         *     ``num_rows: 4`` when asked for the branch, and again for a branch that had never been created. A row count is the most quoted number a catalog
-         *     produces; returning main's under a branch's name is the defect class at its most quotable.
-         *
-         *     Refused rather than served because the response cannot be assembled honestly from a branch handle:
-         *     ``FragmentStats.lengths`` and the per-index ``status``/``size_bytes`` are not what
-         *     ``dataset_stats()`` reports, and inventing them to fill a required field is the same failure in
-         *     miniature. Serving it properly is named in the lakehouse register, row O1 (drained 2026-09-10; in git history).
+         *     Requires `can_get_metadata` on the table. The numbers are of main's latest version. A branch other than main is refused
+         *     with 406.
          */
         post: operations["get_table_stats_v1_table__id__stats_post"];
         delete?: never;
@@ -4672,14 +4559,10 @@ export interface paths {
         put?: never;
         /**
          * Create Table Tag
-         * @description Tag the given table version with a name — wraps lance_namespace CreateTableTag.
+         * @description Tag a table version with a name you choose, and announce it as a `table_tag_created` event.
          *
-         *     ANNOUNCED ON THE CONTROL LANE ([[LH-056]]) and UNTARGETED, by the rule the estate codified: a
-         *     control event is targeted when it changes what a specific PERSON may do or must do, not when it
-         *     changes an object. A tag is a ref, so this joins the members that name nobody.
-         *
-         *     A TAG IS HOW A PIPELINE MARKS A VERSION READY (`lance_docs/lance/guide/tags_and_branches.md`), under a name it
-         *     chooses, so each of the three ref mutations is announced: a reader holding "tag -> version" learns it moved.
+         *     A tagged version is kept when old versions are cleaned up. A name under `rask.clone.` or `rask.trash.` is the
+         *     catalog's own and is refused with 400.
          */
         post: operations["create_table_tag_v1_table__id__tags_create_post"];
         delete?: never;
@@ -4699,11 +4582,11 @@ export interface paths {
         put?: never;
         /**
          * Delete Table Tag
-         * @description Delete a tag from the table — wraps lance_namespace DeleteTableTag.
+         * @description Delete a tag from the table, and announce it as a `table_tag_deleted` event.
          *
-         *     Authorization alone governs it (``can_drop``): a tag pins the version it names against cleanup, so deleting
-         *     one makes that version reclaimable, which is history reclaim, and deletion protection guards dropping the
-         *     table, not its history (ADR 0150). The catalog's own clone tags are refused here.
+         *     Requires `can_drop` on the table, because a cleanup may then remove the version the tag kept. The table's deletion
+         *     protection does not prevent it. A name under `rask.clone.` or `rask.trash.` is the catalog's own and is refused with
+         *     400.
          */
         post: operations["delete_table_tag_v1_table__id__tags_delete_post"];
         delete?: never;
@@ -4723,7 +4606,7 @@ export interface paths {
         put?: never;
         /**
          * List Table Tags
-         * @description List the table's tags, a page at a time — wraps lance_namespace ListTableTags.
+         * @description List the table's tags, a page at a time.
          */
         post: operations["list_table_tags_v1_table__id__tags_list_post"];
         delete?: never;
@@ -4743,11 +4626,10 @@ export interface paths {
         put?: never;
         /**
          * Update Table Tag
-         * @description Move an existing tag to a new table version — wraps lance_namespace UpdateTableTag.
+         * @description Move an existing tag to another table version, and announce it as a `table_tag_updated` event.
          *
-         *     A MOVE IS NOT A CREATE. The name survives and the version under it changes, so a consumer holding
-         *     "tag -> version" has stale state with no failing read to discover it by; `version` rides in `extra`
-         *     so it can be corrected without a re-read.
+         *     The event carries the new version. A tag that already names the version is left as it is, and nothing is announced. A
+         *     name under `rask.clone.` or `rask.trash.` is the catalog's own and is refused with 400.
          */
         post: operations["update_table_tag_v1_table__id__tags_update_post"];
         delete?: never;
@@ -4767,7 +4649,7 @@ export interface paths {
         put?: never;
         /**
          * Get Table Tag Version
-         * @description Resolve which table version a tag points to — wraps lance_namespace GetTableTagVersion.
+         * @description The table version a tag points to.
          */
         post: operations["get_table_tag_version_v1_table__id__tags_version_post"];
         delete?: never;
@@ -4787,11 +4669,16 @@ export interface paths {
         put?: never;
         /**
          * Update Table
-         * @description Update rows matching a predicate — ``update_table``; emits an UPDATE lineage event.
+         * @description Update the rows of a table that match a condition.
          *
-         *     Takes an optional ``Idempotency-Key`` (a UUID): a resend of the same request under the key (the same body bytes) is
-         *     answered with the first request's response and commits nothing, the key sent with a different request or on another
-         *     table or ref is refused 400, and a request without one is served as ever.
+         *     Requires `can_write_data` on the table, and `can_classify` when an expression reads a classified column, since the copy
+         *     would carry no classification. An update that matches no row writes no version.
+         *
+         *     Send an `Idempotency-Key` header holding a UUID to retry safely: the same request sent again under it is answered with
+         *     the first response and writes nothing. The key is refused with 400 for any other request.
+         *
+         *     Refused with 400 when an expression is not valid, 404 when the branch does not exist, 403 when the table does not,
+         *     as without the permission, and 406 when `properties` are sent, which an update cannot keep.
          */
         post: operations["update_table_v1_table__id__update_post"];
         delete?: never;
@@ -4811,13 +4698,11 @@ export interface paths {
         put?: never;
         /**
          * Update Field Metadata
-         * @description Merge or replace per-field metadata for the given field paths — wraps ``update_field_metadata``;
-         *     emits an UPDATE_FIELD_METADATA event at the new version (columns unchanged, but the event still
-         *     carries the schema, so every version the feed records has one).
+         * @description Merge or replace the metadata of the named fields, as one new version of the table. A null value deletes its key.
          *
-         *     A body that changes governance keys (``rask.*``) and nothing else asks ``can_classify`` on the table, and
-         *     ``can_apply`` on each value it sets; one that changes any other key, or replaces a field's metadata, asks
-         *     ``can_write_data``, and ``can_classify`` too when it touches a governance key.
+         *     A body that changes only `rask.*` keys needs `can_classify` on the table. Any other change needs `can_write_data`, and
+         *     `can_classify` too when the body also changes a `rask.*` key or sets `replace`. Each `rask.*` value set needs
+         *     `can_apply` on that classification. A field the table does not have is refused with 404.
          */
         post: operations["update_field_metadata_v1_table__id__update_field_metadata_post"];
         delete?: never;
@@ -4837,17 +4722,15 @@ export interface paths {
         put?: never;
         /**
          * Create Table Version
-         * @description Finalize a client-staged manifest as the next version of the table or of one of its branches, after judging it
-         *     ([[LH-471]], [[LH-490]], ADR 0157).
+         * @description Commit a manifest a client has staged in the table's storage as the next version of the table or of a branch.
          *
-         *     The catalog answers ``managed_versioning=true``, so a stock writer stages ``_versions/<n>.manifest-<uuid>`` (under
-         *     ``tree/<branch>/`` for a branch, which ``branch`` names) and asks here; ``managed_versions`` judges the version it
-         *     describes against the one it follows on that ref and finalizes the judged bytes through the backend's
-         *     put-if-not-exists. A refusal leaves the ref at its version and answers a typed spec error. A branch is created
-         *     through ``CreateTableBranch``, and a branch this table does not list answers 404 (code 22).
+         *     A Lance client makes this call itself when the table is described with `managed_versioning: true`. Before the commit,
+         *     the change is checked as it would be on the table's other endpoints: the caller's permission for that operation, the
+         *     run and inputs it must name, the table's data contract, and the files it adds. A refused commit leaves the table at
+         *     its version and the staged manifest where it is.
          *
-         *     The staged manifest is judged at the door's location while it still holds the table authorized, and the finalize,
-         *     which names the table, is made once the name is found still resolving there ([[LH-530]]).
+         *     Refused with 409 when another writer has taken the version. A branch the table does not have is answered 404 (code
+         *     22); create one with `POST /v1/table/{id}/branches/create`.
          */
         post: operations["create_table_version_v1_table__id__version_create_post"];
         delete?: never;
@@ -4867,18 +4750,14 @@ export interface paths {
         put?: never;
         /**
          * Batch Delete Table Versions
-         * @description Delete old versions of this table — never the current one, and never one a tag or a branch pins.
+         * @description Delete old versions of the table, or of the branch the body names. This cannot be undone.
          *
-         *     ``ranges`` are the spec's ``VersionRange``: start inclusive, end exclusive, ``-1`` for "through the
-         *     latest". A range that reaches the current version is refused (400), the spec's ``{0, -1}`` included:
-         *     Lance commits by put-if-not-exists on the next number, so a deleted latest manifest is minted again
-         *     by the next write and a pinned ``(table, version)`` would name different rows. A version a tag or a
-         *     child branch pins is refused (409), naming the pin. Every range is judged before anything is
-         *     deleted, and ``branch`` scopes the delete to that ref's own history.
+         *     Requires `can_drop`; deletion protection does not prevent it. Each range starts at `start_version` and ends before
+         *     `end_version`, where `-1` means through the latest.
          *
-         *     Owner tier (``can_drop``, the rung ``maintenance/run`` clears), and authorization alone governs it: this
-         *     reclaims history, as ``maintenance/run`` does, and deletion protection guards dropping the table, not its
-         *     history (ADR 0150). A version that must survive is tagged.
+         *     A range that reaches the current version is refused with 400, so `{0, -1}` always is. A version a tag or a branch
+         *     holds is refused with 409, which names the holder; tag a version to keep it. Also refused with 409 while a tag or
+         *     branch of the table is being written. Every range is checked before anything is deleted.
          */
         post: operations["batch_delete_table_versions_v1_table__id__version_delete_post"];
         delete?: never;
@@ -4898,12 +4777,9 @@ export interface paths {
         put?: never;
         /**
          * Describe Table Version
-         * @description Describe one table version (the latest when the body names none).
+         * @description Describe one version of the table, the latest when the body names none.
          *
-         *     Backed by the native dir backend, which returns a spec-correct ``TableVersion`` (with ``manifest_path``
-         *     / ``manifest_size`` / ``e_tag`` / ``timestamp``); ``native.call`` marshals the request to the dict the
-         *     binding expects. A missing version raises the backend's ``TableVersionNotFoundError`` → 404. The answer names the
-         *     table, so it is served only while the name still resolves to the door's location ([[LH-530]]).
+         *     A version or a branch the table does not have is answered 404.
          */
         post: operations["describe_table_version_v1_table__id__version_describe_post"];
         delete?: never;
@@ -4923,18 +4799,10 @@ export interface paths {
         put?: never;
         /**
          * List Table Versions
-         * @description List the versions of table ``id`` via ``list_table_versions``; ``descending=true`` guarantees
-         *     latest-to-oldest ordering, ``branch`` targets a non-main branch (spec 0.9 query params).
+         * @description List a table's versions, a page at a time; `descending=true` gives the newest first.
          *
-         *     PAGED HERE, NOT DOWNSTREAM, because the backend cannot page. Driven against a `dir` namespace
-         *     2026-09-13 on a seven-version table: `limit=3` serves three rows and answers `page_token: None`,
-         *     and a token it is handed changes nothing. `None` is what a client stops on, so forwarding `limit`
-         *     told a caller asking for three of seven that it had seen everything — truncation wearing
-         *     pagination's clothes.
-         *
-         *     So the native call is made UNPAGINATED — the same rule `catalog.core.pagination` states for the name
-         *     listings — and the cursor is this layer's. The full list is what the backend returns unbounded
-         *     (measured: no limit gives all seven), and `ListLimit` still bounds what leaves the door.
+         *     A branch the table does not have is answered 404 (code 22), and a `page_token` that is not a version number is
+         *     refused with 400.
          */
         post: operations["list_table_versions_v1_table__id__version_list_post"];
         delete?: never;
@@ -4954,14 +4822,9 @@ export interface paths {
         put?: never;
         /**
          * Alter Transaction
-         * @description Decline every alteration: the spec's alter applies all its actions or none, and the backend applies none.
+         * @description Not supported (406): the catalog applies no alteration to a transaction.
          *
-         *     On pylance 13.0.0 the `dir` backend answers SUCCEEDED to a status change and to a property and applies neither, so a
-         *     200 would report an alteration that never happened.
-         *
-         *     Raises:
-         *         InvalidInputError: The id names no table, or the body's id is another.
-         *         UnsupportedOperationError: Always, past the shape and authorization gates.
+         *     An id that names no table, or a body naming another id than the path, is refused with 400.
          */
         post: operations["alter_transaction_v1_transaction__id__alter_post"];
         delete?: never;
@@ -4981,12 +4844,11 @@ export interface paths {
         put?: never;
         /**
          * Describe Transaction
-         * @description Report the status of transaction ``id`` of the table it names, read by the backend's ``describe_transaction`` on that table.
+         * @description The status of a table's transaction, named `<table id>$<transaction>`.
          *
-         *     A recoverable drop's transaction (``<table id>$<the dropped table's uuid>``, ADR 0146) is answered from its trash
-         *     record: ``Queued`` while the drop can be undone, ``Running`` past its deadline, when its grants are released and its
-         *     bytes wait for the purge. A destroying drop's transaction, the id its answer carries, is that record's too: ``Running``
-         *     from the drop on, since nothing undoes it. Once the purge or an undrop clears the record, the id names nothing.
+         *     A dropped table's transaction is `<table id>$<table uuid>`. It is `Queued` while the drop can be undone, and
+         *     `Running` once it cannot and the table's bytes wait to be deleted; a drop that destroys the table is `Running` from
+         *     the start. After an undrop, or once the bytes are deleted, the id names nothing.
          */
         post: operations["describe_transaction_v1_transaction__id__describe_post"];
         delete?: never;
@@ -5001,19 +4863,14 @@ export interface components {
     schemas: {
         /**
          * AccessCheckBody
-         * @description A check, plus the runtime ``context`` any CONDITION on the path needs (``current_time`` for
-         *     ``non_expired_grant``). A userset ``user`` (``role:<id>#assignee``) is asked as one member of it holding nothing
-         *     else, the subject every door checks; a userset whose relation takes no user is refused 400.
+         * @description The question whether `user` holds `relation` on `object`, with the values its conditions need.
          *
-         *     Separate from :class:`AccessTuple` because context is a property of the QUESTION, not of the stored
-         *     fact — the tuple carries the window, the caller carries the clock.
+         *     `context` may give `current_time` to ask about another moment; without it the check uses the time now. A userset
+         *     (`role:<id>#assignee`) is answered for one member who holds nothing else. One whose relation takes no user is refused 400.
          */
         AccessCheckBody: {
             condition?: components["schemas"]["TupleCondition"] | null;
-            /** Context */
-            context?: {
-                [key: string]: unknown;
-            };
+            context?: components["schemas"]["CheckContext"];
             /** Object */
             object: string;
             /** Relation */
@@ -5023,11 +4880,10 @@ export interface components {
         };
         /**
          * AccessCheckRequest
-         * @description A simulated authorization question — does ``user`` hold ``relation`` on this object?
+         * @description The question whether `user` holds the action `relation` on this object.
          *
-         *     ``user`` is a principal (``<idp-id>~<subject>``, asked as its ``user:``), the wildcard ``user:*``, or a userset whose
-         *     relation a user can hold (``role:<id>#assignee``), asked as one member of it holding nothing else: what the role's
-         *     assignees hold by being assignees. A userset whose relation takes no user is refused 400.
+         *     `user` is a principal (`<idp-id>~<subject>`), everyone (`user:*`), or a userset such as `role:<id>#assignee`. A userset is
+         *     answered for one member who holds nothing else. One whose relation takes no user is refused 400.
          */
         AccessCheckRequest: {
             /** Relation */
@@ -5050,9 +4906,7 @@ export interface components {
         };
         /**
          * AccessCheckResult
-         * @description The estate-admin check verdict: ``checked`` echoes the exact resolved tuple that was probed (the
-         *     ``user`` after bare-id → ``user:<id>`` resolution), so a verdict can never be misread against a
-         *     different subject than the one OpenFGA saw.
+         * @description Whether the access holds. `checked` is the relationship that was asked about, with `user` in its full form.
          */
         AccessCheckResult: {
             /** Allowed */
@@ -5061,7 +4915,7 @@ export interface components {
         };
         /**
          * AccessExpandDifference
-         * @description ``base but not subtract`` — the exclusion operator, the one shape a tuple table cannot show.
+         * @description Those in `base` who are not in `subtract`.
          */
         AccessExpandDifference: {
             base?: components["schemas"]["AccessExpandNode"] | null;
@@ -5069,9 +4923,10 @@ export interface components {
         };
         /**
          * AccessExpandLeaf
-         * @description A terminal of the userset tree — exactly one of the three is populated. ``users`` are literal
-         *     subjects, ``computed`` a same-object rung (``owner`` implying ``writer``), ``tuple_to_userset`` the
-         *     hop to a parent object.
+         * @description An end of the tree, with one of three fields set.
+         *
+         *     `users` lists subjects, `computed` names another relation of the same object, and `tuple_to_userset` a step to related
+         *     objects.
          */
         AccessExpandLeaf: {
             /** Computed */
@@ -5086,9 +4941,7 @@ export interface components {
         };
         /**
          * AccessExpandNode
-         * @description One node of the OpenFGA userset tree, keeping the model's own vocabulary. Flattening ``union`` /
-         *     ``intersection`` / ``difference`` away would discard precisely the operator that explains a
-         *     surprising grant, so the shape is preserved verbatim. ``truncated`` marks a depth-capped branch.
+         * @description One node of the tree, which combines its children by `union`, `intersection` or `difference`, or is a `leaf`.
          */
         AccessExpandNode: {
             /** Cycle */
@@ -5106,10 +4959,9 @@ export interface components {
         };
         /**
          * AccessExpandRequest
-         * @description "Why does this resolve?" — the userset tree for ``relation`` on ``object``.
+         * @description The question how `relation` on `object` is made up.
          *
-         *     ``depth`` counts hops: 1 is a plain OpenFGA Expand (one level, the faithful primitive), higher
-         *     follows ``computed`` rungs and ``X from Y`` edges through the cascade. Clamped server-side.
+         *     `depth` counts levels: 1 answers the relation alone, and more follow the other relations and parent objects it leads to.
          */
         AccessExpandRequest: {
             /**
@@ -5124,10 +4976,9 @@ export interface components {
         };
         /**
          * AccessExpandResponse
-         * @description The derivation of ``relation`` on ``object``: HOW the grant is composed, not whether it holds.
+         * @description How `relation` on `object` is made up, which does not say whether anyone holds it.
          *
-         *     ``tree`` is empty when the relation resolves to nothing on this object — an empty tree and an
-         *     unavailable store are different answers, and the latter is a 503, never an empty tree.
+         *     `tree` is null when nothing leads to the relation. An authorization store that cannot be read is a 503 instead.
          */
         AccessExpandResponse: {
             /** Depth */
@@ -5142,8 +4993,10 @@ export interface components {
         };
         /**
          * AccessExpandTupleToUserset
-         * @description A ``X from Y`` edge: ``tupleset`` is the relation walked (e.g. ``namespace:db1#parent``) and
-         *     ``computed`` the relations read on whatever it points at.
+         * @description A step to related objects.
+         *
+         *     `tupleset` is the relation followed, such as `namespace:<uuid>#parent`, and `computed` the relations that count on the
+         *     objects it leads to.
          */
         AccessExpandTupleToUserset: {
             /** Computed */
@@ -5153,10 +5006,10 @@ export interface components {
         };
         /**
          * AccessGrantRequest
-         * @description Grant or revoke ONE base rung to a subject. ``user`` may be a bare id (``alice`` → ``user:alice``)
-         *     or a fully-qualified userset (``role:<id>#assignee``); ``relation`` must
-         *     be a grantable base rung the compiled model defines on the type (owner/writer/reader/maintainer) — never
-         *     a derived ``can_*`` action nor the structural ``parent`` edge.
+         * @description Grant or revoke one relation.
+         *
+         *     `user` is a principal (`dex~alice`) or a userset (`role:<id>#assignee`). `relation` is one that can be granted on this kind of
+         *     object, such as `reader` or `owner`; an action (`can_*`) and the `parent` relation cannot.
          */
         AccessGrantRequest: {
             /** Relation */
@@ -5192,9 +5045,10 @@ export interface components {
         };
         /**
          * AccessListObjectsRequest
-         * @description "What can this subject reach?" — every object of ``type`` on which ``user`` holds ``relation``.
-         *     ``user`` is a principal (``<idp-id>~<subject>``), a full subject, or a userset whose relation a user can hold,
-         *     asked as one member of it holding nothing else; a userset whose relation takes no user is refused 400.
+         * @description The question which objects of `type` a subject holds `relation` on.
+         *
+         *     `user` is a principal (`<idp-id>~<subject>`), a full subject or a userset. A userset is answered for one member who holds
+         *     nothing else. One whose relation takes no user is refused 400.
          */
         AccessListObjectsRequest: {
             /** Relation */
@@ -5206,9 +5060,7 @@ export interface components {
         };
         /**
          * AccessListObjectsResponse
-         * @description The objects the subject reaches, plus the RESOLVED query that produced them — echoed for the same
-         *     reason ``AccessCheckResult.checked`` is: a result read against a different subject than OpenFGA saw
-         *     is worse than no result.
+         * @description The objects the subject reaches, and the question as it was asked, with `user` in its full form.
          */
         AccessListObjectsResponse: {
             /** Names */
@@ -5245,12 +5097,10 @@ export interface components {
         };
         /**
          * AccessListUsersRequest
-         * @description "Who can do this?" — every subject holding ``relation`` on ``object``. The inverse of
-         *     :class:`AccessListObjectsRequest`, and the blast-radius primitive before a revoke.
+         * @description The question who holds `relation` on `object`.
          *
-         *     ``user_type`` (+ ``user_relation``) picks WHICH subject kind to enumerate; OpenFGA takes exactly one
-         *     filter per call, so ``role``/``assignee`` is a different question from ``user``, not a superset. A userset is
-         *     listed only where one member of it, holding nothing else, holds ``relation``; a ``user_relation`` that takes no
+         *     One request lists one kind of subject. The default is users; `user_type: role` with `user_relation: assignee` lists roles
+         *     instead. A role is listed only where a member who holds nothing else has the access. A `user_relation` that takes no
          *     user is refused 400.
          */
         AccessListUsersRequest: {
@@ -5268,10 +5118,9 @@ export interface components {
         };
         /**
          * AccessListUsersResponse
-         * @description The effective subject set (ListUsers EXPANDS the model — role assignees and the
-         *     parent cascade are included, so this is effective access, not stored tuples). ``"*"`` is a public
-         *     wildcard. ``truncated`` flags the server's silent ``listUsersMaxResults`` ceiling: an under-reported
-         *     access review must never read as a complete one.
+         * @description Everyone who holds the relation, directly, through a role or through a parent object; `*` stands for everyone.
+         *
+         *     `truncated` is true when there may be more than the answer lists.
          */
         AccessListUsersResponse: {
             /** Name */
@@ -5291,8 +5140,7 @@ export interface components {
         };
         /**
          * AccessModelResponse
-         * @description The authorization model: the checked-in ``model.fga`` DSL text and the model id the catalog's
-         *     checks are pinned to.
+         * @description The authorization model in OpenFGA's language, and the id of the version every check uses.
          */
         AccessModelResponse: {
             /** Authorization Model Id */
@@ -5308,17 +5156,14 @@ export interface components {
         };
         /**
          * AccessSimulateRequest
-         * @description "Would this grant do what I think?" — a Check evaluated AS IF ``hypothetical`` existed.
+         * @description The question whether `user` would hold `relation` on `object` if the `hypothetical` relationships existed.
          *
-         *     Nothing is written. The model is concentric, so a grant three levels up cascades to every child;
-         *     predicting that by reading the DSL is exactly the reasoning people get wrong, and today the only
-         *     way to find out is to write the tuple and look. A userset ``user`` is asked as one member of it holding nothing
-         *     else, as the check is.
+         *     Nothing is written. A userset is answered for one member who holds nothing else.
          */
         AccessSimulateRequest: {
             /**
              * Hypothetical
-             * @description Tuples to pretend exist. Capped — a Check is not a bulk what-if engine.
+             * @description The relationships to suppose, at most 10.
              */
             hypothetical?: components["schemas"]["AccessTuple"][];
             /** Object */
@@ -5330,12 +5175,7 @@ export interface components {
         };
         /**
          * AccessSimulateResult
-         * @description The DELTA, not the verdict.
-         *
-         *     ``allowed`` alone cannot be acted on: a grant that changes nothing and a grant that unlocks access
-         *     both answer true. ``baseline`` is the same Check WITHOUT the hypothesis, so the caller can say
-         *     "this grant is what changes the answer" — or "this grant is a no-op", which is the more common and
-         *     more useful finding.
+         * @description Whether the access would hold with the supposed relationships (`allowed`), and whether it holds without them (`baseline`).
          */
         AccessSimulateResult: {
             /** Allowed */
@@ -5348,9 +5188,9 @@ export interface components {
         };
         /**
          * AccessTuple
-         * @description One raw relationship tuple, verbatim (``user`` is a full subject — ``user:<id>`` or a userset like
-         *     ``role:<id>#assignee``). The estate-admin tuple API's unit: the read page lists these, write/delete take
-         *     one as the body and echo it back, and a check verdict carries the exact tuple it probed.
+         * @description One relationship as the authorization store holds it.
+         *
+         *     `user` is a full subject: `user:<id>`, or a userset such as `role:<id>#assignee`.
          */
         AccessTuple: {
             condition?: components["schemas"]["TupleCondition"] | null;
@@ -5363,8 +5203,7 @@ export interface components {
         };
         /**
          * AccessTuplesPage
-         * @description One page of the raw tuple listing. ``continuation`` is the OpenFGA Read token for the next page —
-         *     ``null`` on the last page.
+         * @description One page of relationships. `continuation` requests the next page and is `null` on the last one.
          */
         AccessTuplesPage: {
             /** Continuation */
@@ -6033,8 +5872,9 @@ export interface components {
         };
         /**
          * AssigneeRequest
-         * @description One assignee of a role: a principal (``dex~gina``), its ``user:`` id, or another role of the same project
-         *     (``role:<id>#assignee``).
+         * @description Who to add to a role or remove from it.
+         *
+         *     `user` is a principal (`dex~gina`), its `user:` id, or another role of the same project (`role:<id>#assignee`).
          */
         AssigneeRequest: {
             /** User */
@@ -6246,13 +6086,10 @@ export interface components {
         };
         /**
          * CatalogControlEvent
-         * @description One control-plane mutation notice, published AFTER the mutation it announces succeeds.
+         * @description One control-plane change, published after it succeeded.
          *
-         *     `actor` is the caller the emitting service authenticated, as the OpenFGA user its grants name (`user:` and the
-         *     principal key, percent-encoded), or a service's own name or None when a service acts for itself. Several services
-         *     publish on this topic (`control_signer_role` names the one that signs each action), so to a consumer the actor is a
-         *     claim until the envelope's `rask_signature` proves who stamped it (`lakehouse.events.signing.verify_control_signature`).
-         *     The model ignores that member, so a signed and an unsigned envelope parse alike.
+         *     `actor` is only a claim until the event's `rask_signature` is verified. The model ignores that member, so a signed
+         *     and an unsigned event parse alike.
          */
         CatalogControlEvent: {
             action: components["schemas"]["ControlAction"];
@@ -6282,8 +6119,18 @@ export interface components {
         /** @enum {string} */
         ChangeKind: "inserted" | "updated" | "deleted";
         /**
+         * CheckContext
+         * @description The values a check gives the model's conditions. One that no condition declares changes nothing.
+         */
+        CheckContext: {
+            /** Current Time */
+            current_time?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * CleanupDisarmed
-         * @description What the disarm of a ref's commit-path cleanup did ([[LH-575]]).
+         * @description What turning off the cleanup that runs with a ref's commits did.
          */
         CleanupDisarmed: {
             /** Disarmed */
@@ -6293,7 +6140,7 @@ export interface components {
         };
         /**
          * CloneEndingEntry
-         * @description One registered clone's ending that its door could not clear (ADR 0198 §1): the digest its finish is asked by.
+         * @description One ended clone whose tags on its source tables are not yet all released.
          */
         CloneEndingEntry: {
             /** Digest */
@@ -6310,8 +6157,9 @@ export interface components {
         };
         /**
          * CloneEndingFinishResponse
-         * @description What finishing one clone's ending did: how many source tags it released, or that the clone itself stands there
-         *     for good and keeps them.
+         * @description What finishing one clone's ending did.
+         *
+         *     `tags_released` is how many tags on its sources it released. `kept` is true when the clone still stands and keeps them.
          */
         CloneEndingFinishResponse: {
             /** Kept */
@@ -6321,7 +6169,7 @@ export interface components {
         };
         /**
          * CloneEndingsResponse
-         * @description Every clone's ending not yet cleared, oldest first.
+         * @description Every clone's ending not yet finished, oldest first.
          */
         CloneEndingsResponse: {
             /** Endings */
@@ -6329,8 +6177,10 @@ export interface components {
         };
         /**
          * CommitEvent
-         * @description One announcement the commit topic holds: its sequence on the stream, and the CloudEvents envelope as it was published,
-         *     the OpenLineage event its producer signed as its ``data``.
+         * @description One announced commit.
+         *
+         *     `seq` is its place in the feed. `event` is the CloudEvents envelope as it was published, with the signed OpenLineage event
+         *     in `data`.
          */
         CommitEvent: {
             /** Event */
@@ -6342,9 +6192,10 @@ export interface components {
         };
         /**
          * CommitEvents
-         * @description A page of the commit feed: the announcements after the caller's cursor that it may see, the cursor after the last
-         *     message read (served or not, so a page that served nothing still moves it), and a reset flag (``True`` when the stream
-         *     no longer holds what came after the caller's cursor: retention removed it, or the stream was made again).
+         * @description The commits after the caller's cursor that the caller may see.
+         *
+         *     Send `cursor` with the next request. It also moves past commits the caller may not see, so a page may be empty and still
+         *     move it. `reset` is true when commits after the caller's cursor are no longer kept, so the caller has missed some.
          */
         CommitEvents: {
             /** Cursor */
@@ -6384,7 +6235,7 @@ export interface components {
         };
         /**
          * CompactJob
-         * @description Lance's ``compact``, a ``ReserveFragments`` and a ``Rewrite`` committed through ``version/create``.
+         * @description Lance's `compact`.
          */
         CompactJob: {
             /**
@@ -6398,7 +6249,7 @@ export interface components {
         };
         /**
          * CompactOptions
-         * @description A ``compact`` job's options, Lance's ``CompactionOptions`` names; an unset one is absent, so Lance's own applies.
+         * @description A `compact` job's options, by Lance's `CompactionOptions` names. An unset one is left out, so Lance's default applies.
          */
         CompactOptions: {
             /** Target Rows Per Fragment */
@@ -6406,7 +6257,7 @@ export interface components {
         };
         /**
          * CompactionDue
-         * @description What made a table due for a compaction: Lance's own planner, run under the winning policy's fragment size.
+         * @description What made a table due for a compaction, from Lance's own planner.
          */
         CompactionDue: {
             /** Candidate Fragments */
@@ -6420,7 +6271,7 @@ export interface components {
         };
         /**
          * ContractResponse
-         * @description The data contract a table holds (ADR 0212): the ODCS v3 document its owner set, or none.
+         * @description The data contract of a table.
          */
         ContractResponse: {
             /** Contract */
@@ -6437,7 +6288,7 @@ export interface components {
             uuid: string;
         };
         /** @enum {string} */
-        ControlAction: "grant_added" | "grant_revoked" | "project_created" | "project_deleted" | "project_protected" | "project_unprotected" | "warehouse_created" | "warehouse_activated" | "warehouse_deactivated" | "warehouse_deleted" | "warehouse_protected" | "warehouse_unprotected" | "policy_set" | "policy_deleted" | "namespace_created" | "namespace_dropped" | "table_created" | "table_dropped" | "table_renamed" | "table_registered" | "table_deregistered" | "table_declared" | "table_protected" | "table_unprotected" | "namespace_protected" | "namespace_unprotected" | "table_undropped" | "namespace_undropped" | "table_purged" | "namespace_purged" | "table_branch_created" | "table_branch_deleted" | "table_tag_created" | "table_tag_updated" | "table_tag_deleted" | "erasure_release_scheduled" | "principal_deleted" | "role_created" | "role_deleted" | "label_defined" | "label_deleted" | "table_labelled" | "table_unlabelled" | "namespace_labelled" | "namespace_unlabelled" | "table_contract_set" | "table_contract_deleted";
+        ControlAction: "grant_added" | "grant_revoked" | "project_created" | "project_deleted" | "project_protected" | "project_unprotected" | "warehouse_created" | "warehouse_updated" | "warehouse_activated" | "warehouse_deactivated" | "warehouse_deleted" | "warehouse_protected" | "warehouse_unprotected" | "policy_set" | "policy_deleted" | "namespace_created" | "namespace_dropped" | "table_created" | "table_dropped" | "table_renamed" | "table_registered" | "table_deregistered" | "table_declared" | "table_protected" | "table_unprotected" | "namespace_protected" | "namespace_unprotected" | "table_undropped" | "namespace_undropped" | "table_purged" | "namespace_purged" | "table_branch_created" | "table_branch_deleted" | "table_tag_created" | "table_tag_updated" | "table_tag_deleted" | "erasure_release_scheduled" | "principal_deleted" | "role_created" | "role_deleted" | "label_defined" | "label_deleted" | "table_labelled" | "table_unlabelled" | "namespace_labelled" | "namespace_unlabelled" | "table_contract_set" | "table_contract_deleted";
         /** @enum {string} */
         ControlObjectType: "project" | "grant" | "warehouse" | "policy" | "namespace" | "table" | "principal" | "role" | "label";
         /**
@@ -6596,7 +6447,7 @@ export interface components {
         };
         /**
          * CreateProjectRequest
-         * @description The create payload: the tenant's id, and who administers it when a machine creates it.
+         * @description A project to create.
          */
         CreateProjectRequest: {
             /** Admin */
@@ -7046,11 +6897,6 @@ export interface components {
             id: string;
             /** Managed By */
             managed_by?: "git" | null;
-            /**
-             * Primary
-             * @default false
-             */
-            primary?: boolean;
             /** Project */
             project: string;
             /** Protected */
@@ -7058,12 +6904,11 @@ export interface components {
         };
         /**
          * CredentialResponse
-         * @description The vending result. ``mode="direct"`` carries scoped ``credentials``; ``mode="server_mediated"``
-         *     means no credential was issued (Mode B / unknown bucket) — the client uses the data endpoints.
+         * @description How to reach a table's data.
          *
-         *     ``location`` + ``read_version`` give a direct writer its write TARGET and the version its commit follows in
-         *     one round-trip: the client writes under ``location`` and stages its commit, which the catalog finalizes
-         *     through the spec's ``CreateTableVersion`` (ADR 0157).
+         *     With `mode: direct`, `credentials` give access to the object store: write under `location`, and commit through
+         *     `CreateTableVersion` as the version after `read_version`. With `mode: server_mediated` there are no credentials, and the
+         *     client uses the catalog's data endpoints.
          */
         CredentialResponse: {
             credentials?: components["schemas"]["VendedCredentials"] | null;
@@ -7076,8 +6921,9 @@ export interface components {
         };
         /**
          * DecisionCheck
-         * @description May ``user`` (a principal key, as a caller's ``subject``) hold ``relation`` on each of ``objects``, and on the table
-         *     each of ``tables`` names now (a catalog identifier, its segments joined by `$`).
+         * @description Whether `user` holds `relation` on each of `objects`, and on the table each of `tables` names now.
+         *
+         *     `user` is a principal key, `<idp-id>~<subject>`. A table is named by its identifier, the segments joined by `$`.
          */
         DecisionCheck: {
             /** Objects */
@@ -7091,7 +6937,7 @@ export interface components {
         };
         /**
          * DecisionCheckResult
-         * @description One verdict per object asked about, and one decision per table asked about, keyed by the name it was asked by.
+         * @description One verdict per object asked about, and one decision per table, keyed by the name it was asked by.
          */
         DecisionCheckResult: {
             /** Allowed */
@@ -7105,7 +6951,7 @@ export interface components {
         };
         /**
          * DecisionListUsers
-         * @description Which ``user`` subjects hold ``relation`` on ``object``, effective access included.
+         * @description Which users hold `relation` on `object`, directly or through another grant.
          */
         DecisionListUsers: {
             /** Object */
@@ -7115,9 +6961,14 @@ export interface components {
         };
         /**
          * DecisionListUsersResult
-         * @description Bare subject ids, sorted, as `fga_reads.list_users` returns them.
+         * @description The users' subject ids, sorted, and whether some may be missing.
          */
         DecisionListUsersResult: {
+            /**
+             * Truncated
+             * @description True when `users` may be missing people. Do not treat a person it leaves out as not holding the relation.
+             */
+            truncated: boolean;
             /** Users */
             users: string[];
         };
@@ -7195,7 +7046,7 @@ export interface components {
         };
         /**
          * DeclaredGrant
-         * @description One rung the declaring identity asked for on an object and has not let go (ADR 0235 §8).
+         * @description A grant the identity that applies the git declaration asked for on an object and has not withdrawn.
          */
         DeclaredGrant: {
             /** Grantee */
@@ -7209,12 +7060,14 @@ export interface components {
         };
         /**
          * DeclaredGrantList
-         * @description The rungs the declaring identity asked for on one object, ordered by grantee and relation.
+         * @description The declared grants on one object, ordered by grantee and relation.
          */
         DeclaredGrantList: {
             /** Grants */
             grants: components["schemas"]["DeclaredGrant"][];
         };
+        /** @enum {string} */
+        DeclinedBy: "manifest_flags" | "invalid_ref" | "nested_branch" | "governed_elsewhere" | "unauthenticated" | "vending_not_direct" | "unnamed" | "unidentified" | "vend_denied" | "table_not_governed" | "policy_interval" | "history_fenced" | "policy_changed";
         /**
          * DeleteFromTableRequest
          * @description Delete data from table based on a SQL predicate. Returns the number of rows that were deleted.
@@ -7269,15 +7122,16 @@ export interface components {
         };
         /**
          * DeleteMode
-         * @description What a drop under a warehouse does (ADR 0146), as its row's ``delete_mode`` keeps it.
+         * @description What dropping a table in a warehouse does.
          * @enum {string}
          */
         DeleteMode: "hard" | "soft" | "estate";
         /**
          * DeleteProfile
-         * @description What a drop under a warehouse does (ADR 0146): ``hard`` destroys the table at once; ``soft`` keeps it
-         *     recoverable for ``grace_days``, after which its grants are revoked and its bytes wait for the purge; ``estate``
-         *     clears the warehouse's own profile, so it takes the estate's ``LANCE_TRASH_GRACE_DAYS``.
+         * @description What a drop in the warehouse does.
+         *
+         *     `hard` destroys the table at once. `soft` keeps it recoverable for `grace_days`, after which its grants are revoked and
+         *     its data waits to be purged. `estate` removes the warehouse's own profile, so the estate's default applies.
          */
         DeleteProfile: {
             /** Grace Days */
@@ -7286,10 +7140,7 @@ export interface components {
         };
         /**
          * DeleteProjectResponse
-         * @description What the delete actually removed: the retired tenant and how many FGA tuples went with it.
-         *
-         *     The count is reported rather than assumed — an operator retiring a tenant needs to see that the authz
-         *     side really happened (``0`` on an FGA-off stack is a fact, not a silent success).
+         * @description The deleted project, and how many grants were revoked with it.
          */
         DeleteProjectResponse: {
             /** Project */
@@ -7377,12 +7228,7 @@ export interface components {
         };
         /**
          * DeleteWarehouseResponse
-         * @description What the delete ACTUALLY did — reported step by step, never assumed.
-         *
-         *     A warehouse delete touches four independent stores (the native namespaces, OpenFGA, the registry, the
-         *     bucket) and only three of them run by default. Reporting each separately is what makes a partial
-         *     failure diagnosable instead of a lie: ``bucket_purged=false`` names bytes that are still there, and
-         *     ``tuples_revoked`` is a count OpenFGA really returned.
+         * @description What the delete removed, step by step.
          */
         DeleteWarehouseResponse: {
             /** Bucket */
@@ -7402,7 +7248,7 @@ export interface components {
         };
         /**
          * DeletedTableBranch
-         * @description One branch a recoverable delete keeps.
+         * @description A deleted branch that can still be restored.
          */
         DeletedTableBranch: {
             /**
@@ -7912,12 +7758,12 @@ export interface components {
         };
         /**
          * DroppedTag
-         * @description A tag the verification deleted because the version it pinned held the subject, or could not be read.
+         * @description A tag that was deleted because its version had the subject's data or could not be read.
          */
         DroppedTag: {
             /**
              * Branch
-             * @description The branch whose version it named; null for main, or when its record could not be read.
+             * @description The branch that the tag's version is on. Null for main, or if the tag could not be read.
              */
             branch: string | null;
             /**
@@ -7928,7 +7774,7 @@ export interface components {
         };
         /**
          * DueTable
-         * @description One table a compaction or an index optimize is due on, as its maintenance pass measured it (ADR 0162).
+         * @description A table that is due a compaction or an index optimization, as its last maintenance pass measured it.
          */
         DueTable: {
             compaction?: components["schemas"]["CompactionDue"] | null;
@@ -7951,8 +7797,40 @@ export interface components {
             version: number;
         };
         /**
+         * EffectivePolicy
+         * @description The settings maintenance applies to a table now, with the estate's default for each one its policy leaves out.
+         */
+        EffectivePolicy: {
+            /**
+             * Cleanup Enabled
+             * @default true
+             */
+            cleanup_enabled?: boolean;
+            /**
+             * Compact Enabled
+             * @default true
+             */
+            compact_enabled?: boolean;
+            /** Compact Interval Hours */
+            compact_interval_hours?: number | null;
+            /** Id */
+            id?: string | null;
+            kind?: components["schemas"]["PolicyKind"] | null;
+            /**
+             * Optimize Indices Enabled
+             * @default true
+             */
+            optimize_indices_enabled?: boolean;
+            /** Retain Versions */
+            retain_versions?: number | null;
+            /** Retention Days */
+            retention_days?: number | null;
+            /** Target Rows Per Fragment */
+            target_rows_per_fragment?: number | null;
+        };
+        /**
          * EndedEvent
-         * @description A refused event an operator ended: its row is gone, and nothing will send it.
+         * @description A refused event that was deleted and will never be sent.
          */
         EndedEvent: {
             /** Event Id */
@@ -7966,33 +7844,33 @@ export interface components {
         };
         /**
          * ErasureObligationView
-         * @description An erasure obligation as the doors show it: its predicate's digest and its storage location stay on the record.
+         * @description An erasure obligation as a reader sees it. It leaves out the predicate's digest and the table's location.
          */
         ErasureObligationView: {
             /**
              * Deadline
              * Format: date-time
-             * @description When the erasure is due. Nothing extends it, and nothing acts on it when it passes.
+             * @description When the erasure is due. It cannot be extended, and nothing happens when it passes.
              */
             deadline: string;
             /**
              * Follows
-             * @description The erasure obligation, on a table this one was derived from, that this one follows: that obligation stays open until every table derived from its table holds one following it, directly or through a chain.
+             * @description The obligation this one follows, on a table that this table was derived from. That obligation stays open until every table derived from its table has an obligation that follows it, directly or through others.
              */
             follows: string | null;
             /**
              * Late Derived
-             * @description The uuid of each table found derived from this table after the release, whose write was declared before it: whoever may erase it records an obligation of its own, naming `follows`. Tables the reader may not see are left out.
+             * @description The uuid of each derived table that was found after the release and whose write was declared before it. Each needs an obligation of its own that names this one in `follows`. Tables you may not see are left out.
              */
             late_derived: string[];
             /**
              * Obligation Id
-             * @description The obligation's id, which the verification door names.
+             * @description The obligation's id. Name it to verify the erasure.
              */
             obligation_id: string;
             /**
              * Open Surfaces
-             * @description Every surface the last verification left open: what the job still owes, a step that did not go through, bytes nothing rewrites, a derived table no obligation follows this one on. Derived tables the reader may not see are counted, never named.
+             * @description What the last verification left open: work still to do, a step that failed, data that no rewrite reaches, or a derived table without an obligation that follows this one. Derived tables you may not see are counted and not named.
              */
             open_surfaces: components["schemas"]["SurfaceResult"][];
             /**
@@ -8002,16 +7880,16 @@ export interface components {
             overdue: boolean;
             /**
              * Refs
-             * @description `main` and every branch the table listed when the obligation was recorded, each with its head version then: an index segment committed after it is never taken as proof, so the job drops its indexes and rebuilds them after the release.
+             * @description `main` and every branch the table had when the obligation was recorded, each with its version at that time. An index built after that version is not accepted as proof: drop the table's indexes, and rebuild them after the release.
              */
             refs: {
                 [key: string]: number;
             };
-            /** @description The release of the refs that pinned a residual, scheduled when the obligation was released. */
+            /** @description The scheduled release of the branches and tags that still keep erased data readable. */
             release: components["schemas"]["PinRelease"] | null;
             /**
              * Released At
-             * @description When a verification released it; null while open.
+             * @description When a verification released the obligation. Null while it is open.
              */
             released_at: string | null;
             /**
@@ -8022,29 +7900,29 @@ export interface components {
             requested_at: string;
             /**
              * Requested By
-             * @description Who asked for the erasure: the OpenFGA user their token proved, as every grant naming them holds it (`user:` and the principal key, percent-encoded).
+             * @description Who asked for the erasure, as `user:` and the percent-encoded principal key, the form their grants name them in.
              */
             requested_by: string | null;
             /**
              * Retain Days
-             * @description The version history the requester keeps, in days: each verification reclaims everything older.
+             * @description How many days of version history to keep. A verification deletes older versions, except those a tag or a branch keeps.
              */
             retain_days: number;
-            /** @description `open` until a verification settles it, then `released`. */
+            /** @description `open` until a verification finds the erasure done, then `released`. */
             state: components["schemas"]["ObligationState"];
             /**
              * Table
-             * @description The table's name now, or the name the obligation kept when the table is gone.
+             * @description The table's current name.
              */
             table: string;
             /**
              * Table Uuid
-             * @description The uuid of the table the erasure was asked of (ADR 0173 §11): a rename keeps it.
+             * @description The uuid of the table to erase from. It stays the same when the table is renamed.
              */
             table_uuid: string;
             /**
              * Verified At
-             * @description When the last verification ran; null before the first.
+             * @description When the last verification ran. Null before the first.
              */
             verified_at: string | null;
         };
@@ -8057,86 +7935,86 @@ export interface components {
             obligations: components["schemas"]["ErasureObligationView"][];
             /**
              * Page Token
-             * @description Pass back to read the next page; null on the last one.
+             * @description Pass it back to read the next page. Null on the last page.
              */
             page_token?: string | null;
         };
         /**
          * ErasureReport
-         * @description One subject's erasure across every surface the catalog serves this table from.
+         * @description How far the erasure of one subject has come, for every place in the table that can have its data.
          */
         ErasureReport: {
             /**
              * Bytes Reclaimed
-             * @description Bytes freed across every ref's cleanup.
+             * @description How many bytes were freed.
              * @default 0
              */
             bytes_reclaimed?: number;
             /**
              * Complete
-             * @description True only when no surface failed, was skipped or is held, `verify` among them. It can be True beside `dangling:` surfaces, which hold no subject data but stay listed and fail to read. A caller reporting completion to a data subject reads this, never the status code.
+             * @description True only if no surface is `failed`, `skipped` or `held`. Use this field, and never the status code, to tell a person that their data is erased. `dangling` surfaces can remain; they have no data of the subject.
              * @default false
              */
             complete?: boolean;
             /**
              * Derived Scope
-             * @description What the `derived:` surfaces cover, and what lies outside the erasure's guarantee (ADR 0183).
+             * @description Which tables the `derived:` surfaces cover, and what the erasure does not cover.
              * @default A table is derived from this one when a run writing it declared this table, or a table derived from it, among its inputs. A write that declared no inputs derives from nothing: what it wrote lies outside this erasure's guarantee.
              */
             derived_scope?: string;
             /**
              * Held By Retention
-             * @description Residuals the retention window keeps, itself or through a newer branch version on their files: a verification after the window has passed reclaims them.
+             * @description The residual versions that the retention period keeps. A verification after it has passed deletes them.
              */
             held_by_retention?: string[];
             /**
              * Pinned By
-             * @description The refs whose deletion lets the next erasure reclaim a residual, in an order Lance accepts: tags, then branches deepest first. A tag is named when it holds a residual, directly or through a branch version on its files; a branch only when its head does, with its descendants and their tags. A residual whose ref was not reclaimed names nothing here: its `history:` surface says why.
+             * @description The tags and branches that keep residual versions, in the order in which they can be deleted. A branch is listed only if its newest version still uses the files of a residual version, together with the branches created from it and their tags. Where the history of a ref was not cleaned up, nothing is listed for its versions; its `history:` surface has the reason.
              */
             pinned_by?: components["schemas"]["Pin"][];
             /**
              * Predicate
-             * @description The filter every matching row was deleted by.
+             * @description The filter that matches the subject's rows.
              */
             predicate: string;
-            /** @description Set when this verification settled the obligation and `pinned_by` is non-empty: the release scheduled for it and who was told. Null otherwise. */
+            /** @description The scheduled release, if this verification settled the erasure and `pinned_by` is not empty. Null otherwise. */
             release?: components["schemas"]["PinRelease"] | null;
             /**
              * Residual Versions
-             * @description Retained versions of any ref that still answer the predicate, still hold its rows behind a deletion vector, or could not be read, as `<ref>@<version>` with `main` for main. Non-empty means the erasure is incomplete however cleanly each step reported.
+             * @description The versions that still have the subject's data, in visible rows, in deleted rows or in an index, or that could not be read. Each is `<ref>@<version>`, with `main` for main. The erasure is not complete while there are any.
              */
             residual_versions?: string[];
             /**
              * Settled
-             * @description True when every head is clean and every residual left is held only by the refs `pinned_by` names, whose release the catalog schedules: the obligation is released then. False while any surface the job owes, any retention window, any unread version or any `held` surface remains.
+             * @description True if nothing but the tags and branches in `pinned_by` keeps any of the subject's data. The catalog schedules their release, and the erasure obligation ends. False while the retention period keeps a version, a version could not be read, or any surface other than `verify` is `failed`, `skipped` or `held`.
              * @default false
              */
             settled?: boolean;
             /**
              * Surfaces
-             * @description Every surface the verification judged or acted on, in that order.
+             * @description Every place that was checked or changed, in that order.
              */
             surfaces?: components["schemas"]["SurfaceResult"][];
             /**
              * Table
-             * @description The table id the erasure was asked of.
+             * @description The id of the table.
              */
             table: string;
             /**
              * Untagged
-             * @description Every tag this verification deleted, with the branch whose version it pinned: each is announced as a `table_tag_deleted` control event.
+             * @description Every tag that this verification deleted. Each one is announced as a `table_tag_deleted` control event.
              */
             untagged?: components["schemas"]["DroppedTag"][];
             /**
              * Versions Reclaimed
-             * @description Versions reclaimed across every ref's cleanup. Zero is not a failure: history inside the retention window stays.
+             * @description How many old versions were deleted. Zero is no failure: versions in the retention period stay.
              * @default 0
              */
             versions_reclaimed?: number;
         };
         /**
          * ErasureRequest
-         * @description What to erase, and how much history the caller means to take with it ([[LH-073]], [[LH-493]]).
+         * @description Which rows to erase, and how much version history to keep.
          */
         ErasureRequest: {
             /** Follows */
@@ -8159,7 +8037,7 @@ export interface components {
         };
         /**
          * ErasureVerifyRequest
-         * @description The predicate an erasure obligation was recorded with, which the catalog holds only as a digest ([[LH-493]]).
+         * @description The predicate the erasure was requested with, given again because the catalog stores only its digest.
          */
         ErasureVerifyRequest: {
             /** Predicate */
@@ -8169,9 +8047,10 @@ export interface components {
         EventTopic: "control" | "lineage";
         /**
          * EventsResponse
-         * @description A poll response: control events strictly after the caller's cursor, read off the control stream, the cursor after
-         *     them (the stream's sequence, the same on every replica), and a reset flag (``True`` when the stream no longer holds
-         *     what came after the caller's cursor → the console should re-read all).
+         * @description The control events after the caller's cursor.
+         *
+         *     Send `cursor` with the next request. `reset` is true when events after the caller's cursor are no longer kept, so the
+         *     caller has missed some and must read again whatever it follows.
          */
         EventsResponse: {
             /** Cursor */
@@ -8213,7 +8092,7 @@ export interface components {
         FailedStep: "open" | "refs" | "maintain" | "auto_cleanup" | "committed files" | "pass";
         /**
          * FoundTableAnswer
-         * @description A table the search found: its name (``<warehouse>$<namespace>$<table>``) and the uuid its grants are held by.
+         * @description A table the search found: its full name (`<warehouse>$<namespace>$<table>`) and its uuid.
          */
         FoundTableAnswer: {
             /** Name */
@@ -8292,8 +8171,10 @@ export interface components {
         };
         /**
          * GcRequest
-         * @description The GC bounds — a version is reclaimable only if it clears BOTH given bounds (older than
-         *     ``retention_days`` AND outside the most-recent ``retain_versions``). At least one is required.
+         * @description Which old versions to remove. At least one bound is required.
+         *
+         *     With both, a version is removed only when it is older than `retention_days` and not among the latest `retain_versions`. A
+         *     version is always kept until the storage credentials handed out while it was current have expired.
          */
         GcRequest: {
             /** Retain Versions */
@@ -8407,7 +8288,7 @@ export interface components {
         };
         /**
          * GhostRevokeRequest
-         * @description The objects a drift report found holding grants that no registry names, each an OpenFGA object (``kind:id``).
+         * @description Objects that hold grants and that no registry names, each as `kind:id`.
          */
         GhostRevokeRequest: {
             /**
@@ -8420,8 +8301,9 @@ export interface components {
         };
         /**
          * GhostRevokeResponse
-         * @description What the catalog revoked, each object's tuple count, what it refused to, with why, and what the request's limit left
-         *     for the next one.
+         * @description What was revoked, by object with its tuple count; what was refused, with why; and what the limit left.
+         *
+         *     `deferred` names every object left for the next request, sorted.
          */
         GhostRevokeResponse: {
             /** Deferred */
@@ -8437,8 +8319,9 @@ export interface components {
         };
         /**
          * GrantCensusResponse
-         * @description Every object's grant count, by type, as the store holds them now: what a drift report's authorization categories
-         *     read. The objects a deployment keeps for itself are left out, since no registry names them.
+         * @description How many grants each object holds now, by type and id, leaving out the objects the deployment keeps for itself.
+         *
+         *     `enabled` is false when authorization is off, and then nothing was counted.
          */
         GrantCensusResponse: {
             /** Counts By Type */
@@ -8449,6 +8332,8 @@ export interface components {
             };
             /** Enabled */
             enabled: boolean;
+            /** Tenanted Warehouses */
+            tenanted_warehouses?: string[] | null;
         };
         /** @enum {string} */
         GrantKind: "project" | "role" | "warehouse" | "namespace" | "table";
@@ -8460,10 +8345,11 @@ export interface components {
         };
         /**
          * GraphEdge
-         * @description A relation edge: ``source`` holds ``relation`` on ``target`` (a grant), or an object's ``parent``
-         *     edge pointing at its container (``target`` is the parent object).
+         * @description A grant, where `source` holds `relation` on `target`, or a `parent` edge from an object to its container.
          */
         GraphEdge: {
+            /** Expires At */
+            expires_at?: string | null;
             /** Relation */
             relation: string;
             /** Source */
@@ -8473,8 +8359,7 @@ export interface components {
         };
         /**
          * GraphNode
-         * @description One node in the authorization graph — an FGA object or subject. ``type`` is the FGA type
-         *     (user/role/table/namespace/warehouse/project), ``label`` the id without its ``type:`` prefix.
+         * @description An object or subject in the graph. `label` is its id without the leading type.
          */
         GraphNode: {
             /** Id */
@@ -8486,11 +8371,10 @@ export interface components {
         };
         /**
          * HistoryRow
-         * @description One version of the table's commit log.
+         * @description One version in the table's commit log.
          *
-         *     OPEN ON PURPOSE: beside the fields named here a row carries whichever detail fields its operation has in Lance's
-         *     transaction (`tables.versions._TXN_DETAIL_FIELDS`), a list as its count, so an operation a later Lance adds is
-         *     listed with what it carries rather than dropped by a closed shape. A field the version has no value for is absent.
+         *     A row may hold further fields, the details Lance records for its operation, with a list given as its length. A field
+         *     without a value is left out.
          */
         HistoryRow: {
             /** Author */
@@ -8603,8 +8487,7 @@ export interface components {
         };
         /**
          * IndexDue
-         * @description One index an optimize is due on: rows it does not cover, or more segments than a query should fan out over or a
-         *     compaction can merge across.
+         * @description An index that is due: it leaves rows uncovered, or has too many segments for a query or a compaction.
          */
         IndexDue: {
             /** Index Type */
@@ -8720,10 +8603,10 @@ export interface components {
         };
         /**
          * LabelDefinitionRequest
-         * @description A label a project defines, or the definition its name holds, evolved (ADR 0211).
+         * @description A label to define, or a change to one that is defined.
          *
-         *     The name is the label's for good; its scope and its allowed values only grow, and its kind never changes, so a
-         *     label already attached stays valid.
+         *     A label's scope and allowed values can only grow and its kind cannot change, so every label already attached stays
+         *     valid.
          */
         LabelDefinitionRequest: {
             /** Allowed Values */
@@ -8742,7 +8625,7 @@ export interface components {
         LabelScope: "namespace" | "table";
         /**
          * LabelledObjectsResponse
-         * @description A page of a project's labelled objects the caller may see, each named as it is named now.
+         * @description A page of the project's labelled objects the caller may see, each under its current name.
          */
         LabelledObjectsResponse: {
             /** Objects */
@@ -8754,8 +8637,10 @@ export interface components {
         };
         /**
          * LastMaintenancePass
-         * @description The table's last maintenance pass: when it ran and whether it failed. A failure is named by its step and the class
-         *     of what failed it, with a fixed summary; the cause itself is in maintenance's log, for the operator.
+         * @description The table's last maintenance pass: when it ran and how it ended.
+         *
+         *     `declined` means the pass left the table, or a branch of it, alone. The cause of a failure is only in the maintenance log,
+         *     for the operator.
          */
         LastMaintenancePass: {
             /**
@@ -8765,6 +8650,7 @@ export interface components {
             attempted_at: string;
             /** Consecutive Failures */
             consecutive_failures: number;
+            declined_by?: components["schemas"]["DeclinedBy"] | null;
             /** Error Class */
             error_class?: string | null;
             failed_at?: components["schemas"]["FailedStep"] | null;
@@ -8772,14 +8658,15 @@ export interface components {
              * Outcome
              * @enum {string}
              */
-            outcome: "ok" | "failed";
+            outcome: "ok" | "failed" | "declined";
             /** Summary */
             summary: string;
         };
         /**
          * LineageLink
-         * @description That ``output`` was written from ``input``, first declared at ``first_declared_at``; ``commit`` is ``None`` for a
-         *     clone's link, which its registration confirmed and no version commit declares.
+         * @description That the table `output` was written from the table `input`, both uuids.
+         *
+         *     `commit` is null for the link of a registered clone, which no commit declares.
          */
         LineageLink: {
             commit?: components["schemas"]["LinkCommit"] | null;
@@ -8795,9 +8682,11 @@ export interface components {
         };
         /**
          * LineageTable
-         * @description A table a walk reached: its uuid, its name now (or the name it was last recorded under, when it no longer stands),
-         *     and how many links from the named table it lies, at the fewest; no depth for a table reached only through one the
-         *     caller may not see, whose depth would count the hidden tables between.
+         * @description A table the lineage reached.
+         *
+         *     `name` is its name now, or the last one recorded when `standing` is false because the table no longer exists. `depth` is
+         *     the fewest links to it. When it is reached only through tables the caller may not see, `via_hidden` is true and `depth`
+         *     is `null`.
          */
         LineageTable: {
             /** Depth */
@@ -8816,8 +8705,7 @@ export interface components {
         };
         /**
          * LinkCommit
-         * @description The newest commit that declared a link: the ref and version it wrote, what it did, who made it and under which
-         *     run, and the version and branch of the input it named.
+         * @description The newest commit that declared a link, with the version and branch of the input it read.
          */
         LinkCommit: {
             /** Author */
@@ -9035,7 +8923,7 @@ export interface components {
         };
         /**
          * Liveness
-         * @description The body of ``/livez``.
+         * @description The body of `/livez`.
          */
         Liveness: {
             /** @default ok */
@@ -9043,13 +8931,13 @@ export interface components {
         };
         /**
          * LivenessStatus
-         * @description What ``/livez`` answers: ``ok`` while the process lives, ``stalled`` once its own check fails.
+         * @description What `/livez` answers: `ok`, or `stalled` (503) once the process's own work no longer turns.
          * @enum {string}
          */
         LivenessStatus: "ok" | "stalled";
         /**
          * MaintenanceDueResponse
-         * @description A page of :class:`DueTable`, in table order; ``page_token`` continues it.
+         * @description A page of tables with maintenance due, in table order. `page_token` continues the listing.
          */
         MaintenanceDueResponse: {
             /** Page Token */
@@ -9068,10 +8956,7 @@ export interface components {
         };
         /**
          * ManagedAccessResponse
-         * @description The container and the state of its flag after the write.
-         *
-         *     Echoes the resolved state rather than the request, so a caller learns the outcome even when the
-         *     write was a no-op (the flag was already in the asked-for state).
+         * @description The container and whether managed access is on, also when the request changed nothing.
          */
         ManagedAccessResponse: {
             /** Managed Access */
@@ -9194,7 +9079,7 @@ export interface components {
         MeLookup: "estate_admin" | "can_create_project" | "admin_projects" | "member_projects";
         /**
          * MeProject
-         * @description One tenant the caller belongs to, at their strongest role (``admin`` wins over ``member``).
+         * @description A project the caller belongs to, with its strongest role there.
          */
         MeProject: {
             /** Project */
@@ -9207,7 +9092,7 @@ export interface components {
         };
         /**
          * MeResponse
-         * @description The caller's self-describe: verified claims + effective (possibly degraded) FGA standing.
+         * @description Who the caller is, and what it may do across the estate.
          */
         MeResponse: {
             /** Can Create Project */
@@ -9227,7 +9112,7 @@ export interface components {
         };
         /**
          * Member
-         * @description One direct grant on this tenant.
+         * @description One direct grant on the project.
          */
         Member: {
             /**
@@ -9294,9 +9179,10 @@ export interface components {
         };
         /**
          * MyPermissionsBatchRequest
-         * @description The objects the caller asks its own permissions on, at most ``MOST_SELF_VIEW_QUESTIONS`` (relation, object) pairs
-         *     in all, each object's visibility (``can_get_metadata``, a project's ``member``) counted among them where its item
-         *     does not ask it.
+         * @description The objects the caller asks its own permissions on, at most 1,000 pairs of object and action.
+         *
+         *     Whether the caller may see an object counts as one more pair for it, unless the item asks that action itself
+         *     (`can_get_metadata`, or `member` on a project).
          */
         MyPermissionsBatchRequest: {
             /** Items */
@@ -9304,7 +9190,7 @@ export interface components {
         };
         /**
          * MyPermissionsBatchResponse
-         * @description The caller's verdicts, one entry per item asked, in the order asked.
+         * @description One entry per item asked, in the order asked.
          */
         MyPermissionsBatchResponse: {
             /** Results */
@@ -9312,15 +9198,7 @@ export interface components {
         };
         /**
          * MyPermissionsResponse
-         * @description What the CALLING subject may do on one object — every ``can_*`` the model defines, answered
-         *     for them alone.
-         *
-         *     Deliberately not a projection of :class:`AccessListResponse`. That one enumerates *who holds
-         *     what*, which discloses principals and therefore clears the owner bar; this one answers "what may
-         *     **I** do here", which discloses nothing about anyone else and must stay reachable by the reader
-         *     it is describing. Same relation set, answered by Check (one BatchCheck) instead of ListUsers, and no
-         *     ``user`` parameter — a self-view that accepts a subject IS the enumeration question wearing a
-         *     different name.
+         * @description What the caller may do on one object: each action that exists on it, and whether the caller may perform it.
          */
         MyPermissionsResponse: {
             /** Name */
@@ -9336,8 +9214,9 @@ export interface components {
         };
         /**
          * NamedAccessTuple
-         * @description A tuple as the estate admin's doors answer it: ``name`` is the name its table or namespace object holds now,
-         *     beside ``object``, which names its uuid ([[LH-591]]); ``None`` for any other object and for one no name holds.
+         * @description A relationship with the current name of its object.
+         *
+         *     `name` is null for an object that is no table or namespace, and for one that no longer exists.
          */
         NamedAccessTuple: {
             condition?: components["schemas"]["TupleCondition"] | null;
@@ -9380,7 +9259,7 @@ export interface components {
         };
         /**
          * ObjectLabelsResponse
-         * @description The labels a table or namespace carries, each with its value (``None`` for a marker).
+         * @description The labels a table or namespace carries, each with its value (null for a marker).
          */
         ObjectLabelsResponse: {
             /** Available */
@@ -9397,8 +9276,9 @@ export interface components {
         };
         /**
          * ObjectPermissions
-         * @description The caller's verdict on each action asked about one object, keyed as the request named it. Every action is
-         *     ``false`` on an object the caller may not see, and on a name no object holds, alike.
+         * @description Whether the caller may perform each action asked about one object, which is named as the request named it.
+         *
+         *     Every action is `false` on an object the caller may not see, and equally on one that does not exist.
          */
         ObjectPermissions: {
             /** Id */
@@ -9413,7 +9293,7 @@ export interface components {
         ObligationState: "open" | "released";
         /**
          * OptimizeIndicesJob
-         * @description Lance's ``optimize_indices``, a ``CreateIndex`` committed through ``version/create``.
+         * @description Lance's `optimize_indices`.
          */
         OptimizeIndicesJob: {
             /**
@@ -9427,7 +9307,7 @@ export interface components {
         };
         /**
          * OptimizeIndicesOptions
-         * @description An ``optimize_indices`` job's options, ``optimize_indices``' own keywords; an unset one is absent.
+         * @description An `optimize_indices` job's options, by Lance's own keywords. An unset one is left out.
          */
         OptimizeIndicesOptions: {
             /** Index Names */
@@ -9452,12 +9332,12 @@ export interface components {
         };
         /**
          * Pin
-         * @description One ref to delete before the erasure can finish, in the order ``ErasureReport.pinned_by`` gives.
+         * @description A branch or tag that has to be deleted before the erasure can finish.
          */
         Pin: {
             /**
              * Holds
-             * @description The version it stands on — a branch's fork point, a tag's version — as `<ref>@<version>`. One not in `residual_versions` keeps one that is through a branch version still on its files, or must go first because Lance refuses to delete a later entry.
+             * @description The version that the tag points at or that the branch was created from, as `<ref>@<version>`. If it is not in `residual_versions`, it keeps one of those indirectly, or has to be deleted before another entry can be.
              */
             holds: string;
             /**
@@ -9468,18 +9348,18 @@ export interface components {
         };
         /**
          * PinRelease
-         * @description The scheduled release of everything ``pinned_by`` names (ADR 0138).
+         * @description The scheduled deletion of everything in `pinned_by`.
          */
         PinRelease: {
             /**
              * Bound
-             * @description When the subject's bytes can leave storage: the release is the first of the conditions this names.
+             * @description What has to happen before the subject's data can be gone from storage. The release is the first condition.
              */
             bound: string;
             /**
              * Due At
              * Format: date-time
-             * @description When the release runs: the notice's grace period after the erasure. Nothing cancels or extends it.
+             * @description When the release runs, a grace period after the erasure. It cannot be cancelled or postponed.
              */
             due_at: string;
             /**
@@ -9489,12 +9369,12 @@ export interface components {
             notified: string[];
             /**
              * Refs
-             * @description The refs it releases, as `pinned_by` names them: each tag is deleted, each branch is deleted and recreated at main's head, with every branch cut from it since and every tag on those, so their own commits are lost.
+             * @description The tags and branches it releases, named as in `pinned_by`. Every tag is deleted. Every branch, with the branches created from it, is deleted and created again from the newest version of main, so its own commits are lost, and so are the tags on it.
              */
             refs: string[];
             /**
              * Release Id
-             * @description The release's record on the control root.
+             * @description The id of the release.
              */
             release_id: string;
         };
@@ -9513,17 +9393,19 @@ export interface components {
         PolicyKind: "table" | "namespace" | "project";
         /**
          * PolicyRequest
-         * @description The maintenance policy for one table, namespace or project — every field optional-with-defaults.
+         * @description The maintenance policy of one table, namespace or project. At least one field must be given.
          *
-         *     ``retention_days`` / ``retain_versions`` override the sweep's global old-version cleanup (Lance
-         *     keeps tag-pinned versions regardless); ``compact_enabled=False`` opts the target out of maintenance
-         *     entirely; ``compact_interval_hours`` bounds how often the sweep maintains it.
+         *     One policy governs a table: its own, or else the nearest namespace's, or else its project's. That policy supplies every
+         *     setting, and a setting it leaves out takes the estate's default, never the value of a policy further up.
          *
-         *     **Resolution is WINNER-TAKES-ALL, not field-by-field.** An exact table match shadows the namespace
-         *     record which shadows the project record — the winning record supplies EVERY field, and a field the
-         *     winner leaves unset falls to the sweep's global default rather than to the record it shadowed.
-         *     Any surface that displays an effective policy has to say so: an inherited value rendered
-         *     identically to a set one is how nobody can tell what is actually governing their data.
+         *     - `retention_days` and `retain_versions` bound which old versions are removed. A tagged version is kept, and so is one
+         *       whose storage credentials have not expired.
+         *     - `cleanup_enabled: false` keeps every version.
+         *     - `compact_enabled: false` and `optimize_indices_enabled: false` stop a compaction or an index optimization from being
+         *       reported as due.
+         *     - `compact_interval_hours` is the least time between two maintenance passes of a table.
+         *     - `target_rows_per_fragment` is the fragment size a compaction aims at; without it Lance decides. Smaller fragments suit
+         *       a table with many concurrent updates, larger ones a table that is mostly scanned.
          */
         PolicyRequest: {
             /**
@@ -9538,22 +9420,15 @@ export interface components {
             compact_enabled?: boolean;
             /** Compact Interval Hours */
             compact_interval_hours?: number | null;
-            /** Index Columns */
-            index_columns?: string[] | null;
-            /** Max Source Bytes */
-            max_source_bytes?: number | null;
             /**
              * Optimize Indices Enabled
              * @default true
              */
             optimize_indices_enabled?: boolean;
-            repack_mode?: components["schemas"]["RepackMode"] | null;
             /** Retain Versions */
             retain_versions?: number | null;
             /** Retention Days */
             retention_days?: number | null;
-            /** Scan Batch Size */
-            scan_batch_size?: number | null;
             /** Target Rows Per Fragment */
             target_rows_per_fragment?: number | null;
         };
@@ -9573,23 +9448,19 @@ export interface components {
             compact_enabled?: boolean;
             /** Compact Interval Hours */
             compact_interval_hours?: number | null;
+            effective?: components["schemas"]["EffectivePolicy"] | null;
             /** Id */
             id: string;
             kind: components["schemas"]["PolicyKind"];
-            /** Max Source Bytes */
-            max_source_bytes?: number | null;
             /**
              * Optimize Indices Enabled
              * @default true
              */
             optimize_indices_enabled?: boolean;
-            repack_mode?: components["schemas"]["RepackMode"] | null;
             /** Retain Versions */
             retain_versions?: number | null;
             /** Retention Days */
             retention_days?: number | null;
-            /** Scan Batch Size */
-            scan_batch_size?: number | null;
             /**
              * Set
              * @constant
@@ -9602,13 +9473,10 @@ export interface components {
         };
         /**
          * PolicyUnset
-         * @description What a policy describe answers for an object that holds no maintenance policy: the object, and ``set`` false.
-         *
-         *     The object stands: its door refuses a missing or hidden one before the policy is read, by resolving a table's or
-         *     namespace's name and by reading a project's registry record. Lance's error codes name only missing objects (code 4
-         *     says the table does not exist), so an absent setting is an answer, not an error.
+         * @description The answer for an object that exists and has no maintenance policy of its own.
          */
         PolicyUnset: {
+            effective?: components["schemas"]["EffectivePolicy"] | null;
             /** Id */
             id: string;
             kind: components["schemas"]["PolicyKind"];
@@ -9622,7 +9490,7 @@ export interface components {
         };
         /**
          * PrincipalDeleted
-         * @description What one run of the offboarding door did: the record, and how many tuples naming the principal it revoked.
+         * @description The removed principal, and how many of its grants this request revoked.
          */
         PrincipalDeleted: {
             record: components["schemas"]["PrincipalRecord"];
@@ -9631,8 +9499,7 @@ export interface components {
         };
         /**
          * PrincipalName
-         * @description One key's answer: the name and email its own token gave, or none, for a principal the caller may not see as for one
-         *     with no profile.
+         * @description One key's name and email, both null when there is none or the caller may not see it.
          */
         PrincipalName: {
             /** Display Name */
@@ -9644,8 +9511,10 @@ export interface components {
         };
         /**
          * PrincipalNames
-         * @description The answer to each key asked, in the order asked, and whether every project the caller shares with a principal was
-         *     asked about (false when the caller's projects were cut to the bound, so a member may be answered with no name).
+         * @description An answer for each key, in the order asked.
+         *
+         *     `complete` is false when the caller's projects could not all be found and checked, so a name it may see can be missing.
+         *     With fewer keys, more projects are checked.
          */
         PrincipalNames: {
             /** Complete */
@@ -9655,7 +9524,7 @@ export interface components {
         };
         /**
          * PrincipalNamesRequest
-         * @description The principal keys whose names are asked, as a grant, a commit or an event names them.
+         * @description The principal keys to name, spelled as a grant, a commit or an event spells them.
          */
         PrincipalNamesRequest: {
             /**
@@ -9666,7 +9535,9 @@ export interface components {
         };
         /**
          * PrincipalProfile
-         * @description A principal a search found: its key, which a grant names, and what its own token last said of it.
+         * @description A principal a search found: the key a grant names it by, and the name and email its own token last gave.
+         *
+         *     A machine has no name, and neither has a person whose token gave none or who has been offboarded.
          */
         PrincipalProfile: {
             /** Display Name */
@@ -9683,7 +9554,7 @@ export interface components {
         };
         /**
          * PrincipalRecord
-         * @description A principal the estate admin offboarded ([[LH-233]]): who it was, who removed it and when.
+         * @description A principal an estate admin removed: who it was, who removed it and when.
          */
         PrincipalRecord: {
             /**
@@ -9703,29 +9574,28 @@ export interface components {
         };
         /**
          * PrincipalSearch
-         * @description A search of the principals: the text a key, a name or an email holds, and the page asked for.
+         * @description A search of the principals by part of a key, a name or an email.
          */
         PrincipalSearch: {
             /**
              * Limit
-             * @description At most this many principals; absent or above 1000, 1000.
+             * @description The most principals to answer, 1000 at most and by default.
              */
             limit?: number | null;
             /**
              * Page Token
-             * @description Continue after the last principal of the page that answered it.
+             * @description The previous page's `page_token`, to continue after it.
              */
             page_token?: string | null;
             /**
              * Search
-             * @description Text a principal's key, display name or email holds, whatever its case; a principal whose key it spells exactly is answered first. At most 512 characters.
+             * @description Part of a principal's key, display name or email, in any case. A principal whose key it matches exactly comes first. At most 512 characters.
              */
             search: string;
         };
         /**
          * PrincipalSearchPage
-         * @description A page of the principals found, the one whose key the search spelled exactly first, and the token that resumes
-         *     after it (absent at the end).
+         * @description A page of the principals found, an exact match of the key first, and the token for the next page if there is one.
          */
         PrincipalSearchPage: {
             /** Page Token */
@@ -9735,7 +9605,7 @@ export interface components {
         };
         /**
          * ProbeCheck
-         * @description One step of the probe, with its own outcome — never folded into a neighbour's.
+         * @description One step of the probe and its outcome.
          */
         ProbeCheck: {
             /**
@@ -9753,12 +9623,10 @@ export interface components {
         };
         /**
          * ProbeReport
-         * @description What the door answers. `enforced` is deliberately three-valued.
+         * @description What a warehouse's storage probe found.
          *
-         *     `None` means the scope check never ran — a credential was not issued, or the write that would have
-         *     proven it failed for an unrelated reason. Reporting that as `False` would raise a false alarm about
-         *     the store, and reporting it as `True` would claim a guarantee nothing tested. An unexercised control
-         *     is UNKNOWN, which is the same rule `index_health` applies to an index whose stats will not read.
+         *     `enforced`, `commit_safe` and `versions_guarded` are null when the check behind them did not run, for example because no
+         *     credential was issued. Null is unknown: neither a pass nor a fault of the store.
          */
         ProbeReport: {
             /** Checks */
@@ -9794,8 +9662,7 @@ export interface components {
         };
         /**
          * ProjectListing
-         * @description A page of the projects the caller may see, and the token that resumes the listing after it; no token once the
-         *     listing is done.
+         * @description A page of the projects the caller may see. `page_token` continues the listing and is null on the last page.
          */
         ProjectListing: {
             /** Page Token */
@@ -9805,19 +9672,10 @@ export interface components {
         };
         /**
          * ProjectPoliciesResponse
-         * @description Every maintenance policy record governing data inside ONE project (#65) — the tenant-scoped VIEW.
+         * @description Every maintenance policy set on the project and on the namespaces and tables in its warehouses.
          *
-         *     ``set``/``describe``/``delete`` answer for a single object each; nothing could ever enumerate what is
-         *     actually in force across a tenant, so a project admin could not tell which of their namespaces or
-         *     tables carries a retention override without already knowing its id. This is that read.
-         *
-         *     ``buckets`` and ``warehouses`` are the SCOPE the listing was computed from — the project's warehouses and
-         *     their buckets — reported so a surprising list can be explained without a second call. A table or namespace
-         *     record is in scope when its name begins with one of those warehouses.
-         *
-         *     **Resolution is winner-takes-all** (``PolicyRequest``): a table record shadows a namespace record
-         *     shadows the project record, and the winner supplies EVERY field. These records are what EXISTS, not
-         *     what governs any one dataset — a surface that renders them as an effective, merged policy is lying.
+         *     `warehouses` and `buckets` are the project's. The policies are listed as they were set. To see which one governs a table,
+         *     describe that table's policy.
          */
         ProjectPoliciesResponse: {
             /** Buckets */
@@ -9831,9 +9689,7 @@ export interface components {
         };
         /**
          * ProjectResponse
-         * @description A tenant: its name, the warehouses that stand in it, its effective FGA admins (``[]`` when FGA is off, and
-         *     ``[]`` with ``admins_unanswered`` when OpenFGA did not answer: degraded, never fabricated), and its deletion
-         *     protection.
+         * @description A project, its warehouses and its admins.
          */
         ProjectResponse: {
             /** Admins */
@@ -9863,7 +9719,7 @@ export interface components {
         };
         /**
          * ProjectWarehouse
-         * @description One warehouse of the project: what an estate observer needs at a glance.
+         * @description One warehouse of a project.
          */
         ProjectWarehouse: {
             /** Bucket */
@@ -10050,7 +9906,7 @@ export interface components {
         };
         /**
          * Readiness
-         * @description The body of ``/readyz``: the service's status and each component's verdict.
+         * @description The body of `/readyz`: the service's status, and what each component reports.
          */
         Readiness: {
             /** Components */
@@ -10061,7 +9917,10 @@ export interface components {
         };
         /**
          * ReadinessStatus
-         * @description Where a service stands in its lifecycle, as ``/readyz`` answers it.
+         * @description What `/readyz` answers.
+         *
+         *     `ready` and `degraded` answer 200: a degraded service serves while a dependency it can do without does not answer. Every
+         *     other status answers 503, `unhealthy` for a started service that lacks something it needs.
          * @enum {string}
          */
         ReadinessStatus: "starting" | "ready" | "degraded" | "unhealthy" | "shutting_down";
@@ -10144,7 +10003,7 @@ export interface components {
         };
         /**
          * RefusedEventSummary
-         * @description One event the catalog owes the bus and the bus can never take, as the refused events door lists it.
+         * @description An event the message bus refused, which is not sent again unless it is retried.
          */
         RefusedEventSummary: {
             /** Event Id */
@@ -10169,7 +10028,7 @@ export interface components {
         };
         /**
          * RefusedEventsPage
-         * @description One page of the events the bus refused, oldest written first.
+         * @description A page of refused events, oldest first.
          */
         RefusedEventsPage: {
             /** Events */
@@ -10236,7 +10095,7 @@ export interface components {
         };
         /**
          * RelationGrants
-         * @description One ``can_*`` action and every user subject holding it (``"*"`` = a public wildcard grant).
+         * @description One action and every user who may perform it; `*` stands for everyone.
          */
         RelationGrants: {
             /** Relation */
@@ -10251,7 +10110,7 @@ export interface components {
         };
         /**
          * RemoveLabelRequest
-         * @description Remove a label from the object.
+         * @description A label to remove from the object.
          */
         RemoveLabelRequest: {
             /** Name */
@@ -10304,8 +10163,6 @@ export interface components {
              */
             transaction_id?: string | null;
         };
-        /** @enum {string} */
-        RepackMode: "reencode" | "try_binary_copy" | "force_binary_copy";
         /**
          * RestoreTableBranchRequest
          * @description Which deleted branch to bring back.
@@ -10316,7 +10173,7 @@ export interface components {
         };
         /**
          * RestoreTableBranchResponse
-         * @description The branches brought back: the one named, and each deleted branch whose directory lies inside its own.
+         * @description The branches brought back: the one named, and the deleted branches nested inside it.
          */
         RestoreTableBranchResponse: {
             /** Restored */
@@ -10368,7 +10225,7 @@ export interface components {
         };
         /**
          * RetriedEvent
-         * @description A refused event asked for again: owed from now, and sent by the relay's next tick the bus takes it on.
+         * @description A refused event that will be sent again shortly.
          */
         RetriedEvent: {
             /** Event Id */
@@ -10382,8 +10239,10 @@ export interface components {
         };
         /**
          * Role
-         * @description A role and its direct assignees, each the FGA user string a revoke sends back (``user:<principal>``, or
-         *     ``role:<id>#assignee`` for a nested role). The assignees are left out of a listing.
+         * @description A role and who is in it directly.
+         *
+         *     An assignee is a user (`user:<principal>`) or another role (`role:<id>#assignee`), in the form a revoke takes. A listing
+         *     leaves the assignees out.
          */
         Role: {
             /** Assignees */
@@ -10415,7 +10274,7 @@ export interface components {
         };
         /**
          * RoleCreateRequest
-         * @description A role to mint in a project ([[LH-557]]): its name, unique in the project, and what it is for.
+         * @description A role to create in a project. Its name is unique there.
          */
         RoleCreateRequest: {
             /**
@@ -10432,7 +10291,7 @@ export interface components {
         };
         /**
          * RoleDeleted
-         * @description What one delete of a role did: the role, and how many tuples on it and naming it went with it.
+         * @description The deleted role, and how many grants to it and on it were revoked.
          */
         RoleDeleted: {
             role: components["schemas"]["RoleRecord"];
@@ -10446,7 +10305,7 @@ export interface components {
         };
         /**
          * RoleRecord
-         * @description A project's role: ``role:<id>`` in OpenFGA is this ``id``.
+         * @description A project's role. In a grant it is written `role:<id>`.
          */
         RoleRecord: {
             /**
@@ -10478,9 +10337,11 @@ export interface components {
         Rung: "admin" | "member";
         /**
          * ScopedGrant
-         * @description One tuple granting ``relation`` on ``object`` to ``user``, as the store holds it.
+         * @description One direct grant: `user` holds `relation` on `object`.
          */
         ScopedGrant: {
+            /** Expires At */
+            expires_at?: string | null;
             kind: components["schemas"]["GrantKind"];
             /** Name */
             name: string;
@@ -10488,13 +10349,15 @@ export interface components {
             object: string;
             /** Relation */
             relation: string;
+            trashed?: components["schemas"]["TrashedObject"] | null;
             /** User */
             user: string;
         };
         /**
          * ScopedGrantPage
-         * @description A page of grants, ordered by object and ending at an object's last grant, and the token that resumes the listing
-         *     after that object; no token once the listing is done.
+         * @description A page of grants in object order. An object's grants are never split over two pages.
+         *
+         *     `page_token` continues the listing and is null on the last page.
          */
         ScopedGrantPage: {
             /** Grants */
@@ -10504,8 +10367,10 @@ export interface components {
         };
         /**
          * SelfViewItem
-         * @description One object the caller asks about: a table or namespace by its name, a warehouse, project or classification label
-         *     by its id, and the ``can_*`` actions asked, every one the model defines on the kind when none are named.
+         * @description One object the caller asks about, and the actions it asks about.
+         *
+         *     `id` is the name of a table or namespace, and the id of a warehouse, project or classification label. Without
+         *     `relations`, every action that exists on the kind is asked.
          */
         SelfViewItem: {
             /** Id */
@@ -10518,7 +10383,7 @@ export interface components {
         SelfViewKind: "table" | "namespace" | "warehouse" | "project" | "classification";
         /**
          * SetLabelRequest
-         * @description Attach a label the object's project defines, with its value; a marker carries none.
+         * @description A label to attach, which the object's project must define, and its value; a marker carries none.
          */
         SetLabelRequest: {
             /** Name */
@@ -10528,11 +10393,7 @@ export interface components {
         };
         /**
          * SetProtectionRequest
-         * @description The one field the protection doors write. Setting is idempotent; clearing removes the flag.
-         *
-         *     ONE definition for the table, namespace and warehouse doors, so the contract names one schema: a copy per
-         *     endpoint module makes FastAPI qualify each name with its module path
-         *     (``catalog__api__v1__endpoints__tables__SetProtectionRequest``), which every generated client then carries.
+         * @description Whether a delete is refused. Sending the same value again changes nothing.
          */
         SetProtectionRequest: {
             /** Protected */
@@ -10560,24 +10421,23 @@ export interface components {
         };
         /**
          * SurfaceResult
-         * @description What happened on one surface. NAMED, never counted — an erasure that half-succeeded has to say
-         *     which half, because the remainder is a legal obligation and not a retry.
+         * @description What the verification found or did in one place that can have the subject's data.
          */
         SurfaceResult: {
             /**
              * Detail
-             * @description Why, in words: the error, what the job still owes, what a residual needs.
+             * @description The reason, and what has to happen next.
              * @default
              */
             detail?: string;
             /**
              * Outcome
-             * @description What the verification found or did there: `clean`, `untagged`, `retained`, `reclaimed`, `failed` — a head surface the job still owes, a step that did not go through, or a derived table no erasure obligation follows this one on — `skipped` — not attempted because it would destroy history while the subject stays — `held` — the subject's bytes stay in files nothing here rewrites or deletes, named in the detail, a deregistered derived table's among them — `dangling` — a listed version that fails to read and is proved not to hold the subject; it stays listed until what its detail names lets go — `followed` — an erasure obligation recorded on that derived table follows this one, directly or through a chain — or `gone` — no obligation can be recorded on that derived table and nothing of it stands: it was dropped with its bytes, or another table took its location.
+             * @description `clean`: no data of the subject. `untagged`: the tag was deleted. `retained`: the tag stays, because a query of its version returns no row of the subject. `reclaimed`: old versions were deleted. `failed`: the erasure job still has work here, a step failed, or a derived table has no erasure that follows this one. `skipped`: not tried, because an earlier step on the same ref is still owed, or because it would destroy history while the subject's data stays. `held`: the data is in files that the catalog does not delete, or a registered clone still reads the tagged version; `detail` says which. `dangling`: a version that is listed but cannot be read, and that has no data of the subject. `followed`: an erasure on the derived table follows this one. `gone`: the derived table was dropped with its data, or another table has its location.
              */
             outcome: string;
             /**
              * Surface
-             * @description A ref's head as the job left it: `main` or `branch:<name>` (its rows deleted), `compact:<ref>` (no row of the subject behind a deletion vector), `index:<ref>` (every user index segment built from clean data); `tag:<name>`, `history:<ref>`, `dangling:<ref>@<version>`, `branches`, `verify`, a surface outside the table's own files: `data_base:<name>`, `external_base:<name>`, `mem_wal`, `bases:<ref>`, the scheduling of what pins a residual: `release` (its record) and `notice` (who is told), or a table derived from this one, which a run writing it declared it read: `derived:<uuid>`, and `derived` for derived tables named nowhere here (what names them could not be read, or the reader may not see them).
+             * @description The place. In these names `<ref>` is `main` or the name of a branch. The newest version of a ref: `main` or `branch:<name>` (its rows), `compact:<ref>` (rows that are deleted but still in its files) and `index:<ref>` (its user indexes). The history: `tag:<name>`, `history:<ref>` and `dangling:<ref>@<version>`. Data outside the table's own files: `data_base:<name>`, `external_base:<name>`, `mem_wal`, and `bases:<ref>` where that data could not be looked up. Tables whose writes declared this table as an input: `derived:<uuid>`, and `derived` for those that could not be read or that you may not see. The verification itself: `branches` and `tags` (listing them) and `verify`. `notice` is telling the table's owners about a scheduled release.
              */
             surface: string;
         };
@@ -10599,13 +10459,10 @@ export interface components {
         };
         /**
          * TableChangesRequest
-         * @description What a consumer asks for when following a table (§ J4).
+         * @description Which changes to read: those after `begin_version`, up to and including `end_version`.
          *
-         *     NOT a spec model — the Lance Namespace spec has no change-feed op — so it is declared here rather
-         *     than imported. That makes this a NON-SPEC route on a spec-conformant surface, which § B2 is already
-         *     carving out (25 route groups); this is a deliberate 26th, placed with `query`/`count_rows`/`blobs`
-         *     because a change feed is a DATA-PLANE read, not a management operation. When B2 carves, it moves
-         *     with the data doors, not with the admin ones.
+         *     Without `end_version` it reads to the latest version. One request answers one `kind`; to follow a table, read all three for
+         *     the same range. `branch` names the branch to read, the main one when absent.
          */
         TableChangesRequest: {
             /** Begin Version */
@@ -10621,8 +10478,9 @@ export interface components {
         };
         /**
          * TableDecision
-         * @description The answer about one table asked about by name: whether the subject holds the relation on the table the name names
-         *     now, and, only when it does, that table's uuid and its namespace's (ADR 0173 §10), which a name alone cannot carry.
+         * @description The answer about one table asked about by name.
+         *
+         *     `table_uuid` and `namespace_uuid` identify the table the name names now, and are given only when access is allowed.
          */
         TableDecision: {
             /** Allowed */
@@ -10655,8 +10513,7 @@ export interface components {
         };
         /**
          * TableFileFormat
-         * @description What a writer's files must match for a commit to be admitted: the ref's data file version and whether its rows
-         *     carry stable row ids (``version/create`` refuses a fragment at another version, ``client_fragments``).
+         * @description The data file version and row id setting that a writer's files must match.
          */
         TableFileFormat: {
             /** Data Storage Version */
@@ -10666,8 +10523,7 @@ export interface components {
         };
         /**
          * TableHistory
-         * @description A page of the table's commit log, newest first, and the token that continues it below the last version served
-         *     (absent once the oldest version is served).
+         * @description A page of the table's commit log, newest first, and the token for the next page if there is one.
          */
         TableHistory: {
             /** Page Token */
@@ -10679,7 +10535,9 @@ export interface components {
         };
         /**
          * TableLineage
-         * @description What a table was written from, or what was written from it, within ``depth`` links.
+         * @description What a table was written from, or what was written from it, within `depth` links.
+         *
+         *     `complete` is false when a table was left out because the caller may not see it, or when more tables lie beyond.
          */
         TableLineage: {
             /** Complete */
@@ -10698,7 +10556,7 @@ export interface components {
         };
         /**
          * TableSearchListing
-         * @description A page of the tables found, in the order of their names, and the token that resumes after it (absent at the end).
+         * @description A page of the tables found, in the order of their names; `page_token` is absent on the last page.
          */
         TableSearchListing: {
             /** Page Token */
@@ -10708,8 +10566,10 @@ export interface components {
         };
         /**
          * TableTasks
-         * @description What is pending or last ran for a table: each recoverable drop under its name its caller may see, and the last
-         *     maintenance pass of the table its name holds now, absent when none ran or the caller may not describe it.
+         * @description What is pending for a table's name, and what last ran.
+         *
+         *     `trash` lists the dropped tables of this name the caller may see. `maintenance` is about the table that has the name now,
+         *     and is absent when no pass ran or the caller may not describe the table.
          */
         TableTasks: {
             maintenance?: components["schemas"]["LastMaintenancePass"] | null;
@@ -10777,7 +10637,7 @@ export interface components {
         };
         /**
          * TenancyRebuildRequest
-         * @description The warehouses whose tenancy edge a drift report found missing, by id.
+         * @description The ids of warehouses that lack the edge to their project.
          */
         TenancyRebuildRequest: {
             /** Warehouses */
@@ -10785,8 +10645,7 @@ export interface components {
         };
         /**
          * TenancyRebuildResponse
-         * @description The tenancy edges the catalog wrote, each ``project:<p> project warehouse:<id>``, and the warehouses whose record
-         *     justifies none, with why.
+         * @description The edges written, each `project:<p> project warehouse:<id>`, and the warehouses whose record justifies none, with why.
          */
         TenancyRebuildResponse: {
             /** Unjustified */
@@ -10797,8 +10656,21 @@ export interface components {
             written?: string[];
         };
         /**
+         * TrashEndRequest
+         * @description What ending a trash record announces.
+         */
+        TrashEndRequest: {
+            /** Event */
+            event: {
+                [key: string]: unknown;
+            };
+        };
+        /**
          * TrashEndResponse
-         * @description What ending a trash record did beside ending its records: the grants it still held, revoked.
+         * @description What ending a trash record did.
+         *
+         *     `tuples_revoked` is how many grants it revoked. The catalog wrote the request's event with the ending and publishes
+         *     it, unless another request ended the record first and told of it.
          */
         TrashEndResponse: {
             /** Tuples Revoked */
@@ -10806,7 +10678,7 @@ export interface components {
         };
         /**
          * TrashEntry
-         * @description One recoverable drop — what the owner needs to decide whether to undrop before the deadline.
+         * @description A dropped table or namespace that is in the trash.
          */
         TrashEntry: {
             /**
@@ -10840,7 +10712,7 @@ export interface components {
         };
         /**
          * TrashListing
-         * @description A page of a warehouse's trash: each recoverable drop under it its caller holds a grant on ([[LH-556]]).
+         * @description A page of the warehouse's dropped tables and namespaces the caller may describe.
          */
         TrashListing: {
             /** Objects */
@@ -10850,7 +10722,7 @@ export interface components {
         };
         /**
          * TrashRefusalRequest
-         * @description Why maintenance declined to act on a trash record this tick, as its own report names it.
+         * @description Why maintenance did not act on a trash record this time.
          */
         TrashRefusalRequest: {
             /** Reason */
@@ -10858,7 +10730,7 @@ export interface components {
         };
         /**
          * TrashRefusalResponse
-         * @description How many refusals the record now counts; ``None`` when the note could not be made (the record went meanwhile).
+         * @description How many refusals the record now counts, or null when the record was gone.
          */
         TrashRefusalResponse: {
             /** Attempts */
@@ -10866,7 +10738,10 @@ export interface components {
         };
         /**
          * TrashReleaseResponse
-         * @description What releasing a trash record past its deadline did: the grants revoked, and whether the record was stamped.
+         * @description What releasing a trash record past its deadline did.
+         *
+         *     `tuples_revoked` is how many grants it revoked. `stamped` is false when the record was gone by then, purged or restored
+         *     meanwhile; the grants are revoked either way.
          */
         TrashReleaseResponse: {
             /** Stamped */
@@ -10875,12 +10750,24 @@ export interface components {
             tuples_revoked: number;
         };
         /**
+         * TrashedObject
+         * @description The dropped table or namespace a grant is on. An undrop before `expires_at` brings the grant back with it.
+         */
+        TrashedObject: {
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /** Uuid */
+            uuid: string;
+        };
+        /**
          * TupleCondition
-         * @description A CEL condition attached to a grant, with the parameters that ride the TUPLE.
+         * @description The condition a grant holds under, and the values stored with the grant.
          *
-         *     For the model's ``non_expired_grant`` that is ``grant_time`` + ``grant_duration`` — the window.
-         *     ``current_time`` is deliberately NOT here: the clock belongs to the caller and is supplied per
-         *     check, so a grant cannot pin the present moment at the instant it was written.
+         *     A time-limited grant names `non_expired_grant` with `grant_time` and `grant_duration`. `current_time` is refused here: it is
+         *     given with each check.
          */
         TupleCondition: {
             /** Context */
@@ -11095,11 +10982,10 @@ export interface components {
         VendMode: "direct" | "server_mediated";
         /**
          * VendedCredentials
-         * @description Scoped storage credentials for one table at one tier.
+         * @description Storage credentials for one table, for reading or for writing.
          *
-         *     ``storage_options`` is consumed directly by pylance / the LanceDB SDK /
-         *     object_store. ``expires_at_millis`` is when the client must refresh
-         *     (``None`` for long-lived static keys).
+         *     `storage_options` can be passed to Lance as it is. Ask for new credentials before `expires_at_millis`; without it
+         *     they do not expire.
          */
         VendedCredentials: {
             /** Expires At Millis */
@@ -11112,6 +10998,8 @@ export interface components {
         /**
          * VersionProvenance
          * @description The commit behind one version of a table: what it did, who made it, under which run, and what it read.
+         *
+         *     `complete` is false when an input was left out because the caller may not see it.
          */
         VersionProvenance: {
             /** Author */
@@ -11160,8 +11048,7 @@ export interface components {
         };
         /**
          * WarehouseListing
-         * @description A page of the warehouses the caller may see, and the token that resumes the listing after it; no token once the
-         *     listing is done.
+         * @description A page of the warehouses the caller may see. `page_token` continues the listing and is absent on the last page.
          */
         WarehouseListing: {
             /** Page Token */
@@ -11189,8 +11076,6 @@ export interface components {
              * @enum {string}
              */
             managed_by?: "git" | "self";
-            /** Primary */
-            primary?: boolean | null;
             /** Project */
             project: string;
             /** Protected */
@@ -11203,10 +11088,10 @@ export interface components {
         };
         /**
          * WarehouseStatistics
-         * @description What stands beneath a warehouse, or beneath one of its namespaces where one is named, at any depth.
+         * @description What lies beneath a warehouse or one of its namespaces, at any depth.
          *
-         *     Each count includes the tables and namespaces the caller may not see; ``children`` names only the namespaces directly
-         *     in the place counted that the caller may describe, so their counts need not add up to the place's.
+         *     Each count includes the tables and namespaces the caller may not see. `children` names only those the caller may
+         *     describe, so their counts need not add up to the total.
          */
         WarehouseStatistics: {
             /** Children */
@@ -11222,8 +11107,9 @@ export interface components {
         };
         /**
          * WarehouseStatus
-         * @description Whether a warehouse serves: ``deactivated`` is offboarding's first step, after which every operation beneath it is
-         *     refused and nothing rewrites its data.
+         * @description Whether a warehouse is in use.
+         *
+         *     While it is deactivated, every operation on its tables and namespaces is refused, except a revoke.
          * @enum {string}
          */
         WarehouseStatus: "active" | "deactivated";
@@ -11277,7 +11163,7 @@ export interface operations {
     check_access_management_v1_access_check_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -11333,7 +11219,7 @@ export interface operations {
     expand_access_management_v1_access_expand_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -11389,7 +11275,7 @@ export interface operations {
     list_access_objects_management_v1_access_list_objects_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -11445,7 +11331,7 @@ export interface operations {
     list_access_users_management_v1_access_list_users_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -11501,7 +11387,7 @@ export interface operations {
     get_access_model_management_v1_access_model_get: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -11553,7 +11439,7 @@ export interface operations {
     my_permissions_on_many_management_v1_access_my_permissions_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -11609,12 +11495,12 @@ export interface operations {
     read_principal_management_v1_access_principals__principal__get: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
             path: {
-                /** @description the principal, '<idp-id>~<subject>' (e.g. 'dex~alice') */
+                /** @description The principal, as `<idp-id>~<subject>`: the identity provider's id and the subject it vouches for, such as `dex~alice`. */
                 principal: string;
             };
             cookie?: never;
@@ -11664,12 +11550,12 @@ export interface operations {
     delete_principal_management_v1_access_principals__principal__delete: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
             path: {
-                /** @description the principal, '<idp-id>~<subject>' (e.g. 'dex~alice') */
+                /** @description The principal, as `<idp-id>~<subject>`: the identity provider's id and the subject it vouches for, such as `dex~alice`. */
                 principal: string;
             };
             cookie?: never;
@@ -11719,7 +11605,7 @@ export interface operations {
     simulate_access_management_v1_access_simulate_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -11775,16 +11661,16 @@ export interface operations {
     read_access_tuples_management_v1_access_tuples_get: {
         parameters: {
             query?: {
-                /** @description with user=, that subject's tuples on the objects of this type (e.g. 'table') */
+                /** @description Only tuples on objects of this type, such as `table`. Needs `user`. */
                 object_type?: string | null;
-                /** @description filter by subject (bare id = user:<id>) */
+                /** @description Only this subject's tuples: a principal, or a userset such as `role:<id>#assignee`. Needs `object` or `object_type`. */
                 user?: string | null;
-                /** @description filter by one full object ('table:<uuid>', as OpenFGA holds a table) */
+                /** @description Only tuples on this object, as `<type>:<id>`. A table or namespace may be given by its name or its uuid. */
                 object?: string | null;
                 page_size?: number | null;
-                /** @description the previous page's continuation token */
+                /** @description The `continuation` of the previous page. */
                 continuation?: string | null;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -11836,7 +11722,7 @@ export interface operations {
     write_access_tuple_management_v1_access_tuples_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -11892,7 +11778,7 @@ export interface operations {
     delete_access_tuple_management_v1_access_tuples_delete: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -11948,7 +11834,7 @@ export interface operations {
     grant_classification_access_management_v1_classification__id__access_grant_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -12006,7 +11892,7 @@ export interface operations {
     my_classification_permissions_management_v1_classification__id__access_my_permissions_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -12060,7 +11946,7 @@ export interface operations {
     revoke_classification_access_management_v1_classification__id__access_revoke_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -12118,7 +12004,7 @@ export interface operations {
     list_clone_endings_management_v1_clone_endings_get: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -12170,7 +12056,7 @@ export interface operations {
     finish_clone_ending_management_v1_clone_endings__digest___filing__finish_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -12225,15 +12111,15 @@ export interface operations {
     follow_commit_events_management_v1_commit_events_get: {
         parameters: {
             query?: {
-                /** @description The last cursor the caller stored. Omitted, the page is the newest `limit` messages; 0 reads from the oldest message the stream still holds. For a caller judged per table, a page after a cursor ends before the announcement that would make its announcements name more than 50 distinct tables, and the newest page serves the newest announcements naming at most 50. */
+                /** @description The cursor of the last page the caller read. Omit it for the newest events; 0 reads from the oldest event still kept. */
                 since?: number | null;
-                /** @description The most stream messages one call reads. A page judged per table reads fewer where its announcements would name more than 50 distinct tables; its cursor is the last message it read. */
+                /** @description The most messages one call reads, before the filters and permissions are applied. A page ends earlier when its events would name more than 50 tables. */
                 limit?: number;
-                /** @description A table id: only events naming that table. */
+                /** @description Only events that name this table, given by its id. */
                 table?: string | null;
-                /** @description A namespace id: only events naming a table in that namespace. */
+                /** @description Only events that name a table directly in this namespace, given by its id. Tables in the namespaces beneath it are not matched. */
                 namespace?: string | null;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -12285,7 +12171,7 @@ export interface operations {
     decide_check_management_v1_decisions_check_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -12341,7 +12227,7 @@ export interface operations {
     decide_list_users_management_v1_decisions_list_users_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -12398,9 +12284,9 @@ export interface operations {
         parameters: {
             query?: {
                 limit?: number;
-                /** @description Continue after this obligation (the previous page's `page_token`). */
+                /** @description Continue where the previous page ended (its `page_token`). */
                 page_token?: string | null;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -12452,9 +12338,9 @@ export interface operations {
     poll_control_events_management_v1_events_get: {
         parameters: {
             query?: {
-                /** @description the last cursor the client saw (0 = baseline) */
+                /** @description The last cursor the caller was answered. 0 answers the newest events. */
                 since?: number;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -12509,7 +12395,7 @@ export interface operations {
                 /** @description The `next` an earlier page answered, to read the page after it. */
                 after?: number | null;
                 limit?: number;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -12561,7 +12447,7 @@ export interface operations {
     end_refused_event_management_v1_events_owed__event_id__delete: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -12615,7 +12501,7 @@ export interface operations {
     retry_refused_event_management_v1_events_owed__event_id__retry_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -12669,7 +12555,7 @@ export interface operations {
     grant_census_management_v1_grants_census_get: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -12721,7 +12607,7 @@ export interface operations {
     revoke_ghost_grants_management_v1_grants_ghosts_revoke_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -12777,7 +12663,7 @@ export interface operations {
     rebuild_warehouse_tenancy_management_v1_grants_tenancy_rebuild_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -12836,7 +12722,7 @@ export interface operations {
                 limit?: number;
                 /** @description Continue after this record (the previous page's `page_token`). */
                 page_token?: string | null;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -12888,7 +12774,7 @@ export interface operations {
     get_me_management_v1_me_get: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -12940,7 +12826,7 @@ export interface operations {
     check_namespace_access_management_v1_namespace__id__access_check_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -12998,7 +12884,7 @@ export interface operations {
     namespace_declared_grants_management_v1_namespace__id__access_declared_get: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -13052,7 +12938,7 @@ export interface operations {
     grant_namespace_access_management_v1_namespace__id__access_grant_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -13110,7 +12996,7 @@ export interface operations {
     graph_namespace_access_management_v1_namespace__id__access_graph_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -13164,7 +13050,7 @@ export interface operations {
     list_namespace_access_management_v1_namespace__id__access_list_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -13218,7 +13104,7 @@ export interface operations {
     my_namespace_permissions_management_v1_namespace__id__access_my_permissions_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -13272,7 +13158,9 @@ export interface operations {
     revoke_namespace_access_management_v1_namespace__id__access_revoke_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The uuid of the dropped object to act on, when several dropped objects held this name; the answer lists them. */
+                uuid?: string | null;
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -13330,17 +13218,17 @@ export interface operations {
     list_namespace_grants_management_v1_namespace__id__grants_get: {
         parameters: {
             query?: {
-                /** @description a subject whose grants are listed: a principal key (`<idp-id>~<subject>`), its stored `user:<id>`, or a userset (`role:<id>#assignee`) */
+                /** @description List this subject's grants: a principal key (`<idp-id>~<subject>`), `user:<id>`, or a role's assignees (`role:<id>#assignee`). */
                 user?: string | null;
-                /** @description only grants of this relation */
+                /** @description List only grants of this relation. Refused with 400 when nobody can be granted it on the objects listed. */
                 relation?: string | null;
-                /** @description only grants on objects of this kind */
+                /** @description List only grants on objects of this kind. */
                 kind?: components["schemas"]["GrantKind"] | null;
-                /** @description the object the previous page ended at, as its page_token named it */
+                /** @description The `page_token` of the previous page. */
                 page_token?: string | null;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
-                /** @description An inclusive upper bound of the number of results. An absent limit, or one above 1000, is answered at most 1000 results and a page_token that continues the listing. Zero and below are refused 400. */
+                /** @description The most results to answer. An absent limit, or one above 1000, answers at most 1000 results and a page_token that continues the listing. Zero and below are refused with 400. */
                 limit?: number | null;
             };
             header?: never;
@@ -13394,7 +13282,7 @@ export interface operations {
     describe_namespace_labels_management_v1_namespace__id__labels_describe_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -13448,7 +13336,7 @@ export interface operations {
     remove_namespace_label_management_v1_namespace__id__labels_remove_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -13506,7 +13394,7 @@ export interface operations {
     set_namespace_label_management_v1_namespace__id__labels_set_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -13564,7 +13452,7 @@ export interface operations {
     get_namespace_managed_access_management_v1_namespace__id__managed_access_describe_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -13618,7 +13506,7 @@ export interface operations {
     set_namespace_managed_access_management_v1_namespace__id__managed_access_set_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -13676,7 +13564,7 @@ export interface operations {
     delete_namespace_policy_management_v1_namespace__id__policy_delete_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -13730,7 +13618,7 @@ export interface operations {
     describe_namespace_policy_management_v1_namespace__id__policy_describe_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -13784,7 +13672,7 @@ export interface operations {
     set_namespace_policy_management_v1_namespace__id__policy_set_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -13842,7 +13730,7 @@ export interface operations {
     get_namespace_protection_management_v1_namespace__id__protection_get: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -13896,7 +13784,7 @@ export interface operations {
     set_namespace_protection_management_v1_namespace__id__protection_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -13956,7 +13844,7 @@ export interface operations {
             query?: {
                 /** @description The uuid of the dropped object to act on, when several dropped objects held this name; the answer lists them. */
                 uuid?: string | null;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -14012,11 +13900,11 @@ export interface operations {
             query?: {
                 /** @description The uuid of the dropped object to act on, when several dropped objects held this name; the answer lists them. */
                 uuid?: string | null;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: {
-                /** @description Optional; a UUID. The same request resent under the key (the same body bytes and parameters) is answered with the first request's response and applies nothing; the key sent with a different request, or on another door or object, is refused 400 (code 13). A resend after the first request was lost unanswered is answered with the first request's response where the catalog can prove that request landed (a recoverable drop, by its trash record, a namespace's create, by its name naming the namespace it made, and an insert, merge_insert, update or delete, by the commit its key stamped); is refused 409 (code 14), its outcome unknown, on a door whose second run would apply again (a restore, a create with mode=Overwrite, a namespace's drop, a project's or a warehouse's delete) or where the name now names another object: read the object, then send a new key; and otherwise runs again against the state it finds, so it refuses where the first landed (409 for a name that exists, 404 for one that is gone) and applies again where another request undid it in between. A resend after a deregister, whose table's grants went with it, is answered the first request's response, as long as the key's record stands. */
+                /** @description Optional; a UUID. The same request resent under the key within a day of the first is answered with the first request's response and applies nothing. The same request means the same body bytes, query parameters and x-rask-* headers: the same JSON with other spacing is a different one. The key sent with a different request, or for another operation or object, is refused 400 (code 13); one sent while the first request still runs is refused 409 (code 14). If the first request ended without an answer, the resend is answered with the first request's response where the catalog can prove that its change was made: a table's create, declare, register, rename, deregister, undrop or recoverable drop, a namespace's create or undrop, and an insert, merge_insert, update or delete. It is refused 409 (code 14) where the outcome cannot be known and running again could apply the change twice (a restore, a table's create with mode=Overwrite, a namespace's drop, a project's or a warehouse's delete), or where the name now names another object: read the object, then send a new key. In every other case the resend runs again on what it finds, so it may be refused because the first request's change stands, or apply again if another request undid it in between. */
                 "Idempotency-Key"?: string | null;
             };
             path: {
@@ -14069,7 +13957,7 @@ export interface operations {
     name_principals_management_v1_principals_names_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -14125,7 +14013,7 @@ export interface operations {
     search_principals_management_v1_principals_search_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -14181,7 +14069,7 @@ export interface operations {
     delete_project_policy_management_v1_project__id__policy_delete_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -14235,7 +14123,7 @@ export interface operations {
     describe_project_policy_management_v1_project__id__policy_describe_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -14289,7 +14177,7 @@ export interface operations {
     set_project_policy_management_v1_project__id__policy_set_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -14348,9 +14236,9 @@ export interface operations {
         parameters: {
             query?: {
                 page_token?: string | null;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
-                /** @description An inclusive upper bound of the number of results. An absent limit, or one above 1000, is answered at most 1000 results and a page_token that continues the listing. Zero and below are refused 400. */
+                /** @description The most results to answer. An absent limit, or one above 1000, answers at most 1000 results and a page_token that continues the listing. Zero and below are refused with 400. */
                 limit?: number | null;
             };
             header?: never;
@@ -14402,7 +14290,7 @@ export interface operations {
     create_project_management_v1_projects_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -14458,7 +14346,7 @@ export interface operations {
     check_project_access_management_v1_projects__id__access_check_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -14516,7 +14404,7 @@ export interface operations {
     project_declared_grants_management_v1_projects__id__access_declared_get: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -14570,7 +14458,7 @@ export interface operations {
     grant_project_access_management_v1_projects__id__access_grant_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -14628,7 +14516,7 @@ export interface operations {
     graph_project_access_management_v1_projects__id__access_graph_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -14682,7 +14570,7 @@ export interface operations {
     list_project_access_management_v1_projects__id__access_list_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -14736,7 +14624,7 @@ export interface operations {
     my_project_permissions_management_v1_projects__id__access_my_permissions_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -14790,7 +14678,7 @@ export interface operations {
     revoke_project_access_management_v1_projects__id__access_revoke_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -14848,17 +14736,17 @@ export interface operations {
     list_project_grants_management_v1_projects__id__grants_get: {
         parameters: {
             query?: {
-                /** @description a subject whose grants are listed: a principal key (`<idp-id>~<subject>`), its stored `user:<id>`, or a userset (`role:<id>#assignee`) */
+                /** @description List this subject's grants: a principal key (`<idp-id>~<subject>`), `user:<id>`, or a role's assignees (`role:<id>#assignee`). */
                 user?: string | null;
-                /** @description only grants of this relation */
+                /** @description List only grants of this relation. Refused with 400 when nobody can be granted it on the objects listed. */
                 relation?: string | null;
-                /** @description only grants on objects of this kind */
+                /** @description List only grants on objects of this kind. */
                 kind?: components["schemas"]["GrantKind"] | null;
-                /** @description the object the previous page ended at, as its page_token named it */
+                /** @description The `page_token` of the previous page. */
                 page_token?: string | null;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
-                /** @description An inclusive upper bound of the number of results. An absent limit, or one above 1000, is answered at most 1000 results and a page_token that continues the listing. Zero and below are refused 400. */
+                /** @description The most results to answer. An absent limit, or one above 1000, answers at most 1000 results and a page_token that continues the listing. Zero and below are refused with 400. */
                 limit?: number | null;
             };
             header?: never;
@@ -14912,7 +14800,7 @@ export interface operations {
     list_label_definitions_management_v1_projects__id__labels_get: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -14966,7 +14854,7 @@ export interface operations {
     define_label_management_v1_projects__id__labels_define_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -15029,7 +14917,7 @@ export interface operations {
                 limit?: number;
                 /** @description Continue after this object (the previous page's `page_token`). */
                 page_token?: string | null;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -15083,7 +14971,7 @@ export interface operations {
     delete_label_definition_management_v1_projects__id__labels__name__delete_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -15138,7 +15026,7 @@ export interface operations {
     list_project_policies_management_v1_projects__id__policies_get: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -15192,7 +15080,7 @@ export interface operations {
     get_project_management_v1_projects__project_id__get: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -15247,11 +15135,11 @@ export interface operations {
         parameters: {
             query?: {
                 force?: boolean;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: {
-                /** @description Optional; a UUID. The same request resent under the key (the same body bytes and parameters) is answered with the first request's response and applies nothing; the key sent with a different request, or on another door or object, is refused 400 (code 13). A resend after the first request was lost unanswered is answered with the first request's response where the catalog can prove that request landed (a recoverable drop, by its trash record, a namespace's create, by its name naming the namespace it made, and an insert, merge_insert, update or delete, by the commit its key stamped); is refused 409 (code 14), its outcome unknown, on a door whose second run would apply again (a restore, a create with mode=Overwrite, a namespace's drop, a project's or a warehouse's delete) or where the name now names another object: read the object, then send a new key; and otherwise runs again against the state it finds, so it refuses where the first landed (409 for a name that exists, 404 for one that is gone) and applies again where another request undid it in between. A resend after a deregister, whose table's grants went with it, is answered the first request's response, as long as the key's record stands. */
+                /** @description Optional; a UUID. The same request resent under the key within a day of the first is answered with the first request's response and applies nothing. The same request means the same body bytes, query parameters and x-rask-* headers: the same JSON with other spacing is a different one. The key sent with a different request, or for another operation or object, is refused 400 (code 13); one sent while the first request still runs is refused 409 (code 14). If the first request ended without an answer, the resend is answered with the first request's response where the catalog can prove that its change was made: a table's create, declare, register, rename, deregister, undrop or recoverable drop, a namespace's create or undrop, and an insert, merge_insert, update or delete. It is refused 409 (code 14) where the outcome cannot be known and running again could apply the change twice (a restore, a table's create with mode=Overwrite, a namespace's drop, a project's or a warehouse's delete), or where the name now names another object: read the object, then send a new key. In every other case the resend runs again on what it finds, so it may be refused because the first request's change stands, or apply again if another request undid it in between. */
                 "Idempotency-Key"?: string | null;
             };
             path: {
@@ -15304,7 +15192,7 @@ export interface operations {
     list_members_management_v1_projects__project_id__members_get: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -15358,7 +15246,7 @@ export interface operations {
     grant_member_management_v1_projects__project_id__members_put: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -15416,7 +15304,7 @@ export interface operations {
     revoke_member_management_v1_projects__project_id__members_delete: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -15474,7 +15362,7 @@ export interface operations {
     set_project_protection_management_v1_projects__project_id__protection_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -15532,7 +15420,7 @@ export interface operations {
     release_project_management_v1_projects__project_id__release_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -15586,7 +15474,7 @@ export interface operations {
     list_roles_management_v1_projects__project_id__roles_get: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -15640,7 +15528,7 @@ export interface operations {
     create_role_management_v1_projects__project_id__roles_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -15707,7 +15595,7 @@ export interface operations {
     get_role_management_v1_projects__project_id__roles__role_id__get: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -15762,7 +15650,7 @@ export interface operations {
     delete_role_management_v1_projects__project_id__roles__role_id__delete: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -15817,7 +15705,7 @@ export interface operations {
     assign_role_management_v1_projects__project_id__roles__role_id__assignees_put: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -15876,7 +15764,7 @@ export interface operations {
     unassign_role_management_v1_projects__project_id__roles__role_id__assignees_delete: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -15935,7 +15823,7 @@ export interface operations {
     release_role_management_v1_projects__project_id__roles__role_id__release_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -15990,7 +15878,7 @@ export interface operations {
     check_table_access_management_v1_table__id__access_check_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -16048,7 +15936,7 @@ export interface operations {
     grant_table_access_management_v1_table__id__access_grant_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -16106,7 +15994,7 @@ export interface operations {
     graph_table_access_management_v1_table__id__access_graph_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -16160,7 +16048,7 @@ export interface operations {
     list_table_access_management_v1_table__id__access_list_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -16214,7 +16102,7 @@ export interface operations {
     my_table_permissions_management_v1_table__id__access_my_permissions_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -16268,7 +16156,9 @@ export interface operations {
     revoke_table_access_management_v1_table__id__access_revoke_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The uuid of the dropped object to act on, when several dropped objects held this name; the answer lists them. */
+                uuid?: string | null;
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -16329,7 +16219,7 @@ export interface operations {
                 column: string;
                 row: number;
                 version?: number | null;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: {
@@ -16409,7 +16299,7 @@ export interface operations {
     list_deleted_table_branches_management_v1_table__id__branches_deleted_list_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -16463,7 +16353,7 @@ export interface operations {
     restore_table_branch_management_v1_table__id__branches_restore_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -16521,7 +16411,7 @@ export interface operations {
     table_changes_management_v1_table__id__changes_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -16579,7 +16469,7 @@ export interface operations {
     delete_table_contract_management_v1_table__id__contract_delete_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -16633,7 +16523,7 @@ export interface operations {
     describe_table_contract_management_v1_table__id__contract_describe_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -16687,7 +16577,7 @@ export interface operations {
     set_table_contract_management_v1_table__id__contract_set_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -16747,11 +16637,11 @@ export interface operations {
     vend_credentials_management_v1_table__id__credentials_post: {
         parameters: {
             query?: {
-                /** @description `read` (can_read_data), `write` (can_write_data: read the table, put data, transaction, deletion and index files and a staged manifest for CreateTableVersion to finalize) or `maintain` (can_vend_maintain, the maintenance identity's alone: get and delete the whole prefix but its refs, and put nothing). */
+                /** @description What the credential may do. `read` reads the table and needs `can_read_data`. `write` also puts data, transaction, deletion and index files and a staged manifest, which the `CreateTableVersion` operation then commits, and needs `can_write_data`. `maintain` reads every file of the table and deletes any of them, the branches' files included, but not the entries under `_refs/` that define its tags and branches. It puts nothing, and needs `can_vend_maintain`. */
                 tier?: "read" | "write" | "maintain";
-                /** @description The branch this credential is for. Naming one NARROWS the grant to that branch's own `<table>/tree/<branch>/`, and main drops to read-only: the write tier puts what a commit stages there (data, transaction, deletion and index files and a staged manifest), the maintain tier gets and deletes under its `_versions`, `_transactions`, `_deletions`, `_indices` and `data`. Omit for main. */
+                /** @description The branch the credential is for. Writes and deletes are then limited to that branch's own files under `<table>/tree/<branch>/`, and the rest of the table is read-only. Omit for main. */
                 branch?: string;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -16807,7 +16697,7 @@ export interface operations {
             query?: {
                 /** @description How many links to walk from the table, at most 20. */
                 depth?: number;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -16861,9 +16751,9 @@ export interface operations {
     erase_subject_management_v1_table__id__erasure_post: {
         parameters: {
             query?: {
-                /** @description IGNORED: an erasure covers every ref by construction, so naming one would narrow it. */
+                /** @description Ignored: an erasure always covers main and every branch. */
                 branch?: string | null;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -16921,7 +16811,7 @@ export interface operations {
     verify_erasure_management_v1_table__id__erasure__obligation_id__verify_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -16981,9 +16871,9 @@ export interface operations {
         parameters: {
             query?: {
                 limit?: number;
-                /** @description The token a page answered: the next page starts below the last version it served. */
+                /** @description The previous page's `page_token`, to continue with older versions. */
                 page_token?: string | null;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -17037,7 +16927,7 @@ export interface operations {
     describe_table_labels_management_v1_table__id__labels_describe_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -17091,7 +16981,7 @@ export interface operations {
     remove_table_label_management_v1_table__id__labels_remove_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -17149,7 +17039,7 @@ export interface operations {
     set_table_label_management_v1_table__id__labels_set_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -17207,9 +17097,9 @@ export interface operations {
     disarm_commit_path_cleanup_management_v1_table__id__maintenance_disarm_post: {
         parameters: {
             query?: {
-                /** @description The ref to disarm. Omit for main. */
+                /** @description The branch to disarm; omit for main. */
                 branch?: string | null;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -17263,9 +17153,9 @@ export interface operations {
     preview_maintenance_management_v1_table__id__maintenance_preview_post: {
         parameters: {
             query?: {
-                /** @description The ref to preview. Omit for main; this door reads the ref it is given. */
+                /** @description The branch to preview; omit for main. */
                 branch?: string | null;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -17323,9 +17213,9 @@ export interface operations {
     run_maintenance_management_v1_table__id__maintenance_run_post: {
         parameters: {
             query?: {
-                /** @description The ref to reclaim. Omit for main; a reclaim through a branch handle is scoped to that branch's own files. */
+                /** @description The branch whose own versions are deleted; omit for main. */
                 branch?: string | null;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -17383,7 +17273,7 @@ export interface operations {
     delete_table_policy_management_v1_table__id__policy_delete_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -17437,7 +17327,7 @@ export interface operations {
     describe_table_policy_management_v1_table__id__policy_describe_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -17491,7 +17381,7 @@ export interface operations {
     set_table_policy_management_v1_table__id__policy_set_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -17549,7 +17439,7 @@ export interface operations {
     get_table_protection_management_v1_table__id__protection_get: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -17603,7 +17493,7 @@ export interface operations {
     set_table_protection_management_v1_table__id__protection_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -17663,9 +17553,9 @@ export interface operations {
             query: {
                 /** @description The version whose commit to answer. */
                 version: number;
-                /** @description The ref the version is on. Omit for main. */
+                /** @description The branch the version is on. Omit for main. */
                 branch?: string | null;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -17721,7 +17611,7 @@ export interface operations {
             query?: {
                 /** @description The uuid of the dropped object to act on, when several dropped objects held this name; the answer lists them. */
                 uuid?: string | null;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -17777,11 +17667,11 @@ export interface operations {
             query?: {
                 /** @description The uuid of the dropped object to act on, when several dropped objects held this name; the answer lists them. */
                 uuid?: string | null;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: {
-                /** @description Optional; a UUID. The same request resent under the key (the same body bytes and parameters) is answered with the first request's response and applies nothing; the key sent with a different request, or on another door or object, is refused 400 (code 13). A resend after the first request was lost unanswered is answered with the first request's response where the catalog can prove that request landed (a recoverable drop, by its trash record, a namespace's create, by its name naming the namespace it made, and an insert, merge_insert, update or delete, by the commit its key stamped); is refused 409 (code 14), its outcome unknown, on a door whose second run would apply again (a restore, a create with mode=Overwrite, a namespace's drop, a project's or a warehouse's delete) or where the name now names another object: read the object, then send a new key; and otherwise runs again against the state it finds, so it refuses where the first landed (409 for a name that exists, 404 for one that is gone) and applies again where another request undid it in between. A resend after a deregister, whose table's grants went with it, is answered the first request's response, as long as the key's record stands. */
+                /** @description Optional; a UUID. The same request resent under the key within a day of the first is answered with the first request's response and applies nothing. The same request means the same body bytes, query parameters and x-rask-* headers: the same JSON with other spacing is a different one. The key sent with a different request, or for another operation or object, is refused 400 (code 13); one sent while the first request still runs is refused 409 (code 14). If the first request ended without an answer, the resend is answered with the first request's response where the catalog can prove that its change was made: a table's create, declare, register, rename, deregister, undrop or recoverable drop, a namespace's create or undrop, and an insert, merge_insert, update or delete. It is refused 409 (code 14) where the outcome cannot be known and running again could apply the change twice (a restore, a table's create with mode=Overwrite, a namespace's drop, a project's or a warehouse's delete), or where the name now names another object: read the object, then send a new key. In every other case the resend runs again on what it finds, so it may be refused because the first request's change stands, or apply again if another request undid it in between. */
                 "Idempotency-Key"?: string | null;
             };
             path: {
@@ -17836,7 +17726,7 @@ export interface operations {
             query?: {
                 /** @description How many links to walk from the table, at most 20. */
                 depth?: number;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -17899,9 +17789,9 @@ export interface operations {
                 /** @description Only tables carrying a label of this name. */
                 label?: string | null;
                 page_token?: string | null;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
-                /** @description An inclusive upper bound of the number of results. An absent limit, or one above 1000, is answered at most 1000 results and a page_token that continues the listing. Zero and below are refused 400. */
+                /** @description The most results to answer. An absent limit, or one above 1000, answers at most 1000 results and a page_token that continues the listing. Zero and below are refused with 400. */
                 limit?: number | null;
             };
             header?: never;
@@ -17953,7 +17843,7 @@ export interface operations {
     end_trash_management_v1_trash__kind___uuid__delete: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -17963,7 +17853,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TrashEndRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -18008,7 +17902,7 @@ export interface operations {
     vend_reclaim_credentials_management_v1_trash__kind___uuid__credentials_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -18063,7 +17957,7 @@ export interface operations {
     note_trash_refusal_management_v1_trash__kind___uuid__refusals_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -18122,7 +18016,7 @@ export interface operations {
     release_trash_management_v1_trash__kind___uuid__release_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -18177,7 +18071,7 @@ export interface operations {
     check_warehouse_access_management_v1_warehouse__id__access_check_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -18235,7 +18129,7 @@ export interface operations {
     warehouse_declared_grants_management_v1_warehouse__id__access_declared_get: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -18289,7 +18183,7 @@ export interface operations {
     grant_warehouse_access_management_v1_warehouse__id__access_grant_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -18347,7 +18241,7 @@ export interface operations {
     graph_warehouse_access_management_v1_warehouse__id__access_graph_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -18401,7 +18295,7 @@ export interface operations {
     list_warehouse_access_management_v1_warehouse__id__access_list_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -18455,7 +18349,7 @@ export interface operations {
     my_warehouse_permissions_management_v1_warehouse__id__access_my_permissions_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -18509,7 +18403,7 @@ export interface operations {
     revoke_warehouse_access_management_v1_warehouse__id__access_revoke_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -18567,7 +18461,7 @@ export interface operations {
     get_warehouse_managed_access_management_v1_warehouse__id__managed_access_describe_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -18621,7 +18515,7 @@ export interface operations {
     set_warehouse_managed_access_management_v1_warehouse__id__managed_access_set_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -18680,9 +18574,9 @@ export interface operations {
         parameters: {
             query?: {
                 page_token?: string | null;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
-                /** @description An inclusive upper bound of the number of results. An absent limit, or one above 1000, is answered at most 1000 results and a page_token that continues the listing. Zero and below are refused 400. */
+                /** @description The most results to answer. An absent limit, or one above 1000, answers at most 1000 results and a page_token that continues the listing. Zero and below are refused with 400. */
                 limit?: number | null;
             };
             header?: never;
@@ -18734,7 +18628,7 @@ export interface operations {
     create_warehouse_management_v1_warehouses_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -18790,7 +18684,7 @@ export interface operations {
     get_warehouse_management_v1_warehouses__warehouse_id__get: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -18847,11 +18741,11 @@ export interface operations {
                 cascade?: boolean;
                 purge_bucket?: boolean;
                 force?: boolean;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: {
-                /** @description Optional; a UUID. The same request resent under the key (the same body bytes and parameters) is answered with the first request's response and applies nothing; the key sent with a different request, or on another door or object, is refused 400 (code 13). A resend after the first request was lost unanswered is answered with the first request's response where the catalog can prove that request landed (a recoverable drop, by its trash record, a namespace's create, by its name naming the namespace it made, and an insert, merge_insert, update or delete, by the commit its key stamped); is refused 409 (code 14), its outcome unknown, on a door whose second run would apply again (a restore, a create with mode=Overwrite, a namespace's drop, a project's or a warehouse's delete) or where the name now names another object: read the object, then send a new key; and otherwise runs again against the state it finds, so it refuses where the first landed (409 for a name that exists, 404 for one that is gone) and applies again where another request undid it in between. A resend after a deregister, whose table's grants went with it, is answered the first request's response, as long as the key's record stands. */
+                /** @description Optional; a UUID. The same request resent under the key within a day of the first is answered with the first request's response and applies nothing. The same request means the same body bytes, query parameters and x-rask-* headers: the same JSON with other spacing is a different one. The key sent with a different request, or for another operation or object, is refused 400 (code 13); one sent while the first request still runs is refused 409 (code 14). If the first request ended without an answer, the resend is answered with the first request's response where the catalog can prove that its change was made: a table's create, declare, register, rename, deregister, undrop or recoverable drop, a namespace's create or undrop, and an insert, merge_insert, update or delete. It is refused 409 (code 14) where the outcome cannot be known and running again could apply the change twice (a restore, a table's create with mode=Overwrite, a namespace's drop, a project's or a warehouse's delete), or where the name now names another object: read the object, then send a new key. In every other case the resend runs again on what it finds, so it may be refused because the first request's change stands, or apply again if another request undid it in between. */
                 "Idempotency-Key"?: string | null;
             };
             path: {
@@ -18904,7 +18798,7 @@ export interface operations {
     activate_warehouse_management_v1_warehouses__warehouse_id__activate_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -18958,7 +18852,7 @@ export interface operations {
     deactivate_warehouse_management_v1_warehouses__warehouse_id__deactivate_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -19012,17 +18906,17 @@ export interface operations {
     list_warehouse_grants_management_v1_warehouses__warehouse_id__grants_get: {
         parameters: {
             query?: {
-                /** @description a subject whose grants are listed: a principal key (`<idp-id>~<subject>`), its stored `user:<id>`, or a userset (`role:<id>#assignee`) */
+                /** @description List this subject's grants: a principal key (`<idp-id>~<subject>`), `user:<id>`, or a role's assignees (`role:<id>#assignee`). */
                 user?: string | null;
-                /** @description only grants of this relation */
+                /** @description List only grants of this relation. Refused with 400 when nobody can be granted it on the objects listed. */
                 relation?: string | null;
-                /** @description only grants on objects of this kind */
+                /** @description List only grants on objects of this kind. */
                 kind?: components["schemas"]["GrantKind"] | null;
-                /** @description the object the previous page ended at, as its page_token named it */
+                /** @description The `page_token` of the previous page. */
                 page_token?: string | null;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
-                /** @description An inclusive upper bound of the number of results. An absent limit, or one above 1000, is answered at most 1000 results and a page_token that continues the listing. Zero and below are refused 400. */
+                /** @description The most results to answer. An absent limit, or one above 1000, answers at most 1000 results and a page_token that continues the listing. Zero and below are refused with 400. */
                 limit?: number | null;
             };
             header?: never;
@@ -19076,7 +18970,7 @@ export interface operations {
     set_warehouse_protection_management_v1_warehouses__warehouse_id__protection_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -19134,7 +19028,7 @@ export interface operations {
     release_warehouse_management_v1_warehouses__warehouse_id__release_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -19188,9 +19082,9 @@ export interface operations {
     warehouse_statistics_management_v1_warehouses__warehouse_id__statistics_get: {
         parameters: {
             query?: {
-                /** @description Count beneath this namespace of the warehouse, named in full (`acme$sales`), rather than beneath the warehouse. */
+                /** @description Count beneath this namespace of the warehouse, named in full (`acme$sales`). Omit to count the whole warehouse. */
                 namespace?: string | null;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -19247,9 +19141,9 @@ export interface operations {
                 /** @description List only what was dropped beneath this namespace name. */
                 namespace?: string | null;
                 page_token?: string | null;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
-                /** @description An inclusive upper bound of the number of results. An absent limit, or one above 1000, is answered at most 1000 results and a page_token that continues the listing. Zero and below are refused 400. */
+                /** @description The most results to answer. An absent limit, or one above 1000, answers at most 1000 results and a page_token that continues the listing. Zero and below are refused with 400. */
                 limit?: number | null;
             };
             header?: never;
@@ -19303,7 +19197,7 @@ export interface operations {
     validate_warehouse_credentials_management_v1_warehouses__warehouse_id__validate_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -19395,7 +19289,7 @@ export interface operations {
     create_materialized_view_v1_materialized_view__id__create_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -19507,7 +19401,7 @@ export interface operations {
     refresh_materialized_view_v1_materialized_view__id__refresh_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -19610,11 +19504,11 @@ export interface operations {
     create_namespace_v1_namespace__id__create_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: {
-                /** @description Optional; a UUID. The same request resent under the key (the same body bytes and parameters) is answered with the first request's response and applies nothing; the key sent with a different request, or on another door or object, is refused 400 (code 13). A resend after the first request was lost unanswered is answered with the first request's response where the catalog can prove that request landed (a recoverable drop, by its trash record, a namespace's create, by its name naming the namespace it made, and an insert, merge_insert, update or delete, by the commit its key stamped); is refused 409 (code 14), its outcome unknown, on a door whose second run would apply again (a restore, a create with mode=Overwrite, a namespace's drop, a project's or a warehouse's delete) or where the name now names another object: read the object, then send a new key; and otherwise runs again against the state it finds, so it refuses where the first landed (409 for a name that exists, 404 for one that is gone) and applies again where another request undid it in between. A resend after a deregister, whose table's grants went with it, is answered the first request's response, as long as the key's record stands. */
+                /** @description Optional; a UUID. The same request resent under the key within a day of the first is answered with the first request's response and applies nothing. The same request means the same body bytes, query parameters and x-rask-* headers: the same JSON with other spacing is a different one. The key sent with a different request, or for another operation or object, is refused 400 (code 13); one sent while the first request still runs is refused 409 (code 14). If the first request ended without an answer, the resend is answered with the first request's response where the catalog can prove that its change was made: a table's create, declare, register, rename, deregister, undrop or recoverable drop, a namespace's create or undrop, and an insert, merge_insert, update or delete. It is refused 409 (code 14) where the outcome cannot be known and running again could apply the change twice (a restore, a table's create with mode=Overwrite, a namespace's drop, a project's or a warehouse's delete), or where the name now names another object: read the object, then send a new key. In every other case the resend runs again on what it finds, so it may be refused because the first request's change stands, or apply again if another request undid it in between. */
                 "Idempotency-Key"?: string | null;
             };
             path: {
@@ -19725,7 +19619,7 @@ export interface operations {
     describe_namespace_v1_namespace__id__describe_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -19828,11 +19722,11 @@ export interface operations {
     drop_namespace_v1_namespace__id__drop_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: {
-                /** @description Optional; a UUID. The same request resent under the key (the same body bytes and parameters) is answered with the first request's response and applies nothing; the key sent with a different request, or on another door or object, is refused 400 (code 13). A resend after the first request was lost unanswered is answered with the first request's response where the catalog can prove that request landed (a recoverable drop, by its trash record, a namespace's create, by its name naming the namespace it made, and an insert, merge_insert, update or delete, by the commit its key stamped); is refused 409 (code 14), its outcome unknown, on a door whose second run would apply again (a restore, a create with mode=Overwrite, a namespace's drop, a project's or a warehouse's delete) or where the name now names another object: read the object, then send a new key; and otherwise runs again against the state it finds, so it refuses where the first landed (409 for a name that exists, 404 for one that is gone) and applies again where another request undid it in between. A resend after a deregister, whose table's grants went with it, is answered the first request's response, as long as the key's record stands. */
+                /** @description Optional; a UUID. The same request resent under the key within a day of the first is answered with the first request's response and applies nothing. The same request means the same body bytes, query parameters and x-rask-* headers: the same JSON with other spacing is a different one. The key sent with a different request, or for another operation or object, is refused 400 (code 13); one sent while the first request still runs is refused 409 (code 14). If the first request ended without an answer, the resend is answered with the first request's response where the catalog can prove that its change was made: a table's create, declare, register, rename, deregister, undrop or recoverable drop, a namespace's create or undrop, and an insert, merge_insert, update or delete. It is refused 409 (code 14) where the outcome cannot be known and running again could apply the change twice (a restore, a table's create with mode=Overwrite, a namespace's drop, a project's or a warehouse's delete), or where the name now names another object: read the object, then send a new key. In every other case the resend runs again on what it finds, so it may be refused because the first request's change stands, or apply again if another request undid it in between. */
                 "Idempotency-Key"?: string | null;
             };
             path: {
@@ -19943,7 +19837,7 @@ export interface operations {
     namespace_exists_v1_namespace__id__exists_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -20045,9 +19939,9 @@ export interface operations {
         parameters: {
             query?: {
                 page_token?: string | null;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
-                /** @description An inclusive upper bound of the number of results. An absent limit, or one above 1000, is answered at most 1000 results and a page_token that continues the listing. Zero and below are refused 400. */
+                /** @description The most results to answer. An absent limit, or one above 1000, answers at most 1000 results and a page_token that continues the listing. Zero and below are refused with 400. */
                 limit?: number | null;
             };
             header?: never;
@@ -20148,9 +20042,9 @@ export interface operations {
             query?: {
                 page_token?: string | null;
                 include_declared?: boolean;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
-                /** @description An inclusive upper bound of the number of results. An absent limit, or one above 1000, is answered at most 1000 results and a page_token that continues the listing. Zero and below are refused 400. */
+                /** @description The most results to answer. An absent limit, or one above 1000, answers at most 1000 results and a page_token that continues the listing. Zero and below are refused with 400. */
                 limit?: number | null;
             };
             header?: never;
@@ -20251,9 +20145,9 @@ export interface operations {
             query?: {
                 page_token?: string | null;
                 include_declared?: boolean;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
-                /** @description An inclusive upper bound of the number of results. An absent limit, or one above 1000, is answered at most 1000 results and a page_token that continues the listing. Zero and below are refused 400. */
+                /** @description The most results to answer. An absent limit, or one above 1000, answers at most 1000 results and a page_token that continues the listing. Zero and below are refused with 400. */
                 limit?: number | null;
             };
             header?: never;
@@ -20341,7 +20235,7 @@ export interface operations {
     batch_commit_tables_v1_table_batch_commit_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -20451,7 +20345,7 @@ export interface operations {
     batch_create_table_versions_v1_table_version_batch_create_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -20561,7 +20455,7 @@ export interface operations {
     add_columns_v1_table__id__add_columns_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: {
@@ -20666,7 +20560,7 @@ export interface operations {
     alter_columns_v1_table__id__alter_columns_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: {
@@ -20771,7 +20665,7 @@ export interface operations {
     analyze_table_query_plan_v1_table__id__analyze_plan_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -20874,7 +20768,7 @@ export interface operations {
     backfill_column_v1_table__id__backfill_column_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -20977,7 +20871,7 @@ export interface operations {
     create_table_branch_v1_table__id__branches_create_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -21089,7 +20983,7 @@ export interface operations {
     delete_table_branch_v1_table__id__branches_delete_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -21193,9 +21087,9 @@ export interface operations {
         parameters: {
             query?: {
                 page_token?: string | null;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
-                /** @description An inclusive upper bound of the number of results. An absent limit, or one above 1000, is answered at most 1000 results and a page_token that continues the listing. Zero and below are refused 400. */
+                /** @description The most results to answer. An absent limit, or one above 1000, answers at most 1000 results and a page_token that continues the listing. Zero and below are refused with 400. */
                 limit?: number | null;
             };
             header?: never;
@@ -21294,7 +21188,7 @@ export interface operations {
     count_table_rows_v1_table__id__count_rows_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -21399,15 +21293,23 @@ export interface operations {
             query?: {
                 mode?: string | null;
                 properties?: string | null;
-                /** @description REFUSED: storage access is the catalog's to vend. */
+                /** @description Not accepted: a request that sends it is refused with 400. */
                 storage_options?: string | null;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: {
-                /** @description Optional; a UUID. The same request resent under the key (the same body bytes and parameters) is answered with the first request's response and applies nothing; the key sent with a different request, or on another door or object, is refused 400 (code 13). A resend after the first request was lost unanswered is answered with the first request's response where the catalog can prove that request landed (a recoverable drop, by its trash record, a namespace's create, by its name naming the namespace it made, and an insert, merge_insert, update or delete, by the commit its key stamped); is refused 409 (code 14), its outcome unknown, on a door whose second run would apply again (a restore, a create with mode=Overwrite, a namespace's drop, a project's or a warehouse's delete) or where the name now names another object: read the object, then send a new key; and otherwise runs again against the state it finds, so it refuses where the first landed (409 for a name that exists, 404 for one that is gone) and applies again where another request undid it in between. A resend after a deregister, whose table's grants went with it, is answered the first request's response, as long as the key's record stands. */
+                /** @description Optional; a UUID. The same request resent under the key within a day of the first is answered with the first request's response and applies nothing. The same request means the same body bytes, query parameters and x-rask-* headers: the same JSON with other spacing is a different one. The key sent with a different request, or for another operation or object, is refused 400 (code 13); one sent while the first request still runs is refused 409 (code 14). If the first request ended without an answer, the resend is answered with the first request's response where the catalog can prove that its change was made: a table's create, declare, register, rename, deregister, undrop or recoverable drop, a namespace's create or undrop, and an insert, merge_insert, update or delete. It is refused 409 (code 14) where the outcome cannot be known and running again could apply the change twice (a restore, a table's create with mode=Overwrite, a namespace's drop, a project's or a warehouse's delete), or where the name now names another object: read the object, then send a new key. In every other case the resend runs again on what it finds, so it may be refused because the first request's change stands, or apply again if another request undid it in between. */
                 "Idempotency-Key"?: string | null;
                 "x-lance-originator"?: string | null;
+                /** @description The id of the run that writes, a UUID. */
+                "x-rask-run-id"?: string | null;
+                /** @description The namespace of the run's job. Required with a run id. */
+                "x-rask-job-namespace"?: string | null;
+                /** @description The name of the run's job. Required with a run id. */
+                "x-rask-job"?: string | null;
+                /** @description The tables the run read, at most 64: a JSON array of `{"table": [<id segment>, ...], "version": <n>, "branch": <name>}`. Leave out `branch` for the main branch. */
+                "x-rask-inputs"?: string | null;
             };
             path: {
                 id: string;
@@ -21517,7 +21419,7 @@ export interface operations {
     create_index_v1_table__id__create_index_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -21620,7 +21522,7 @@ export interface operations {
     create_scalar_index_v1_table__id__create_scalar_index_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -21723,11 +21625,11 @@ export interface operations {
     declare_table_v1_table__id__declare_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: {
-                /** @description Optional; a UUID. The same request resent under the key (the same body bytes and parameters) is answered with the first request's response and applies nothing; the key sent with a different request, or on another door or object, is refused 400 (code 13). A resend after the first request was lost unanswered is answered with the first request's response where the catalog can prove that request landed (a recoverable drop, by its trash record, a namespace's create, by its name naming the namespace it made, and an insert, merge_insert, update or delete, by the commit its key stamped); is refused 409 (code 14), its outcome unknown, on a door whose second run would apply again (a restore, a create with mode=Overwrite, a namespace's drop, a project's or a warehouse's delete) or where the name now names another object: read the object, then send a new key; and otherwise runs again against the state it finds, so it refuses where the first landed (409 for a name that exists, 404 for one that is gone) and applies again where another request undid it in between. A resend after a deregister, whose table's grants went with it, is answered the first request's response, as long as the key's record stands. */
+                /** @description Optional; a UUID. The same request resent under the key within a day of the first is answered with the first request's response and applies nothing. The same request means the same body bytes, query parameters and x-rask-* headers: the same JSON with other spacing is a different one. The key sent with a different request, or for another operation or object, is refused 400 (code 13); one sent while the first request still runs is refused 409 (code 14). If the first request ended without an answer, the resend is answered with the first request's response where the catalog can prove that its change was made: a table's create, declare, register, rename, deregister, undrop or recoverable drop, a namespace's create or undrop, and an insert, merge_insert, update or delete. It is refused 409 (code 14) where the outcome cannot be known and running again could apply the change twice (a restore, a table's create with mode=Overwrite, a namespace's drop, a project's or a warehouse's delete), or where the name now names another object: read the object, then send a new key. In every other case the resend runs again on what it finds, so it may be refused because the first request's change stands, or apply again if another request undid it in between. */
                 "Idempotency-Key"?: string | null;
             };
             path: {
@@ -21838,11 +21740,11 @@ export interface operations {
     delete_from_table_v1_table__id__delete_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: {
-                /** @description Optional; a UUID. The same request resent under the key (the same body bytes and parameters) is answered with the first request's response and applies nothing; the key sent with a different request, or on another door or object, is refused 400 (code 13). A resend after the first request was lost unanswered is answered with the first request's response where the catalog can prove that request landed (a recoverable drop, by its trash record, a namespace's create, by its name naming the namespace it made, and an insert, merge_insert, update or delete, by the commit its key stamped); is refused 409 (code 14), its outcome unknown, on a door whose second run would apply again (a restore, a create with mode=Overwrite, a namespace's drop, a project's or a warehouse's delete) or where the name now names another object: read the object, then send a new key; and otherwise runs again against the state it finds, so it refuses where the first landed (409 for a name that exists, 404 for one that is gone) and applies again where another request undid it in between. A resend after a deregister, whose table's grants went with it, is answered the first request's response, as long as the key's record stands. */
+                /** @description Optional; a UUID. The same request resent under the key within a day of the first is answered with the first request's response and applies nothing. The same request means the same body bytes, query parameters and x-rask-* headers: the same JSON with other spacing is a different one. The key sent with a different request, or for another operation or object, is refused 400 (code 13); one sent while the first request still runs is refused 409 (code 14). If the first request ended without an answer, the resend is answered with the first request's response where the catalog can prove that its change was made: a table's create, declare, register, rename, deregister, undrop or recoverable drop, a namespace's create or undrop, and an insert, merge_insert, update or delete. It is refused 409 (code 14) where the outcome cannot be known and running again could apply the change twice (a restore, a table's create with mode=Overwrite, a namespace's drop, a project's or a warehouse's delete), or where the name now names another object: read the object, then send a new key. In every other case the resend runs again on what it finds, so it may be refused because the first request's change stands, or apply again if another request undid it in between. */
                 "Idempotency-Key"?: string | null;
                 "x-lance-originator"?: string | null;
             };
@@ -21945,11 +21847,11 @@ export interface operations {
     deregister_table_v1_table__id__deregister_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: {
-                /** @description Optional; a UUID. The same request resent under the key (the same body bytes and parameters) is answered with the first request's response and applies nothing; the key sent with a different request, or on another door or object, is refused 400 (code 13). A resend after the first request was lost unanswered is answered with the first request's response where the catalog can prove that request landed (a recoverable drop, by its trash record, a namespace's create, by its name naming the namespace it made, and an insert, merge_insert, update or delete, by the commit its key stamped); is refused 409 (code 14), its outcome unknown, on a door whose second run would apply again (a restore, a create with mode=Overwrite, a namespace's drop, a project's or a warehouse's delete) or where the name now names another object: read the object, then send a new key; and otherwise runs again against the state it finds, so it refuses where the first landed (409 for a name that exists, 404 for one that is gone) and applies again where another request undid it in between. A resend after a deregister, whose table's grants went with it, is answered the first request's response, as long as the key's record stands. */
+                /** @description Optional; a UUID. The same request resent under the key within a day of the first is answered with the first request's response and applies nothing. The same request means the same body bytes, query parameters and x-rask-* headers: the same JSON with other spacing is a different one. The key sent with a different request, or for another operation or object, is refused 400 (code 13); one sent while the first request still runs is refused 409 (code 14). If the first request ended without an answer, the resend is answered with the first request's response where the catalog can prove that its change was made: a table's create, declare, register, rename, deregister, undrop or recoverable drop, a namespace's create or undrop, and an insert, merge_insert, update or delete. It is refused 409 (code 14) where the outcome cannot be known and running again could apply the change twice (a restore, a table's create with mode=Overwrite, a namespace's drop, a project's or a warehouse's delete), or where the name now names another object: read the object, then send a new key. In every other case the resend runs again on what it finds, so it may be refused because the first request's change stands, or apply again if another request undid it in between. */
                 "Idempotency-Key"?: string | null;
             };
             path: {
@@ -22054,7 +21956,7 @@ export interface operations {
                 with_table_uri?: boolean | null;
                 load_detailed_metadata?: boolean | null;
                 check_declared?: boolean | null;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -22157,11 +22059,11 @@ export interface operations {
     drop_table_v1_table__id__drop_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: {
-                /** @description Optional; a UUID. The same request resent under the key (the same body bytes and parameters) is answered with the first request's response and applies nothing; the key sent with a different request, or on another door or object, is refused 400 (code 13). A resend after the first request was lost unanswered is answered with the first request's response where the catalog can prove that request landed (a recoverable drop, by its trash record, a namespace's create, by its name naming the namespace it made, and an insert, merge_insert, update or delete, by the commit its key stamped); is refused 409 (code 14), its outcome unknown, on a door whose second run would apply again (a restore, a create with mode=Overwrite, a namespace's drop, a project's or a warehouse's delete) or where the name now names another object: read the object, then send a new key; and otherwise runs again against the state it finds, so it refuses where the first landed (409 for a name that exists, 404 for one that is gone) and applies again where another request undid it in between. A resend after a deregister, whose table's grants went with it, is answered the first request's response, as long as the key's record stands. */
+                /** @description Optional; a UUID. The same request resent under the key within a day of the first is answered with the first request's response and applies nothing. The same request means the same body bytes, query parameters and x-rask-* headers: the same JSON with other spacing is a different one. The key sent with a different request, or for another operation or object, is refused 400 (code 13); one sent while the first request still runs is refused 409 (code 14). If the first request ended without an answer, the resend is answered with the first request's response where the catalog can prove that its change was made: a table's create, declare, register, rename, deregister, undrop or recoverable drop, a namespace's create or undrop, and an insert, merge_insert, update or delete. It is refused 409 (code 14) where the outcome cannot be known and running again could apply the change twice (a restore, a table's create with mode=Overwrite, a namespace's drop, a project's or a warehouse's delete), or where the name now names another object: read the object, then send a new key. In every other case the resend runs again on what it finds, so it may be refused because the first request's change stands, or apply again if another request undid it in between. */
                 "Idempotency-Key"?: string | null;
             };
             path: {
@@ -22259,7 +22161,7 @@ export interface operations {
     drop_columns_v1_table__id__drop_columns_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: {
@@ -22364,7 +22266,7 @@ export interface operations {
     table_exists_v1_table__id__exists_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -22465,7 +22367,7 @@ export interface operations {
     explain_table_query_plan_v1_table__id__explain_plan_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -22568,7 +22470,7 @@ export interface operations {
     list_table_indices_v1_table__id__index_list_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -22671,9 +22573,9 @@ export interface operations {
     drop_table_index_v1_table__id__index__index_name__drop_post: {
         parameters: {
             query?: {
-                /** @description REFUSED: the upstream implementation answers from main regardless, so honouring this would return main's data labelled as this ref. */
+                /** @description Refused with 406: an index is dropped on the main branch only. */
                 branch?: string | null;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: {
@@ -22779,7 +22681,7 @@ export interface operations {
     describe_table_index_stats_v1_table__id__index__index_name__stats_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -22884,15 +22786,23 @@ export interface operations {
         parameters: {
             query?: {
                 mode?: string | null;
-                /** @description The ref to insert into. Omit for main. */
+                /** @description The branch to insert into, or main when omitted. */
                 branch?: string | null;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: {
-                /** @description Optional; a UUID. The same request resent under the key (the same body bytes and parameters) is answered with the first request's response and applies nothing; the key sent with a different request, or on another door or object, is refused 400 (code 13). A resend after the first request was lost unanswered is answered with the first request's response where the catalog can prove that request landed (a recoverable drop, by its trash record, a namespace's create, by its name naming the namespace it made, and an insert, merge_insert, update or delete, by the commit its key stamped); is refused 409 (code 14), its outcome unknown, on a door whose second run would apply again (a restore, a create with mode=Overwrite, a namespace's drop, a project's or a warehouse's delete) or where the name now names another object: read the object, then send a new key; and otherwise runs again against the state it finds, so it refuses where the first landed (409 for a name that exists, 404 for one that is gone) and applies again where another request undid it in between. A resend after a deregister, whose table's grants went with it, is answered the first request's response, as long as the key's record stands. */
+                /** @description Optional; a UUID. The same request resent under the key within a day of the first is answered with the first request's response and applies nothing. The same request means the same body bytes, query parameters and x-rask-* headers: the same JSON with other spacing is a different one. The key sent with a different request, or for another operation or object, is refused 400 (code 13); one sent while the first request still runs is refused 409 (code 14). If the first request ended without an answer, the resend is answered with the first request's response where the catalog can prove that its change was made: a table's create, declare, register, rename, deregister, undrop or recoverable drop, a namespace's create or undrop, and an insert, merge_insert, update or delete. It is refused 409 (code 14) where the outcome cannot be known and running again could apply the change twice (a restore, a table's create with mode=Overwrite, a namespace's drop, a project's or a warehouse's delete), or where the name now names another object: read the object, then send a new key. In every other case the resend runs again on what it finds, so it may be refused because the first request's change stands, or apply again if another request undid it in between. */
                 "Idempotency-Key"?: string | null;
                 "x-lance-originator"?: string | null;
+                /** @description The id of the run that writes, a UUID. */
+                "x-rask-run-id"?: string | null;
+                /** @description The namespace of the run's job. Required with a run id. */
+                "x-rask-job-namespace"?: string | null;
+                /** @description The name of the run's job. Required with a run id. */
+                "x-rask-job"?: string | null;
+                /** @description The tables the run read, at most 64: a JSON array of `{"table": [<id segment>, ...], "version": <n>, "branch": <name>}`. Leave out `branch` for the main branch. */
+                "x-rask-inputs"?: string | null;
             };
             path: {
                 id: string;
@@ -22993,7 +22903,7 @@ export interface operations {
     merge_insert_into_table_v1_table__id__merge_insert_post: {
         parameters: {
             query: {
-                /** @description Lance field paths to match rows on. Repeat the parameter once per field to match on a composite key; a row matches only when every listed field is equal. */
+                /** @description The column to match rows on, as a field path. Repeat the parameter to match on several columns: a row matches only when all of them are equal. */
                 on: string[];
                 when_matched_update_all?: boolean | null;
                 when_matched_update_all_filt?: string | null;
@@ -23002,15 +22912,23 @@ export interface operations {
                 when_not_matched_by_source_delete_filt?: string | null;
                 timeout?: string | null;
                 use_index?: boolean | null;
-                /** @description The ref to merge into. Omit for main. */
+                /** @description The branch to merge into, or main when omitted. */
                 branch?: string | null;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: {
-                /** @description Optional; a UUID. The same request resent under the key (the same body bytes and parameters) is answered with the first request's response and applies nothing; the key sent with a different request, or on another door or object, is refused 400 (code 13). A resend after the first request was lost unanswered is answered with the first request's response where the catalog can prove that request landed (a recoverable drop, by its trash record, a namespace's create, by its name naming the namespace it made, and an insert, merge_insert, update or delete, by the commit its key stamped); is refused 409 (code 14), its outcome unknown, on a door whose second run would apply again (a restore, a create with mode=Overwrite, a namespace's drop, a project's or a warehouse's delete) or where the name now names another object: read the object, then send a new key; and otherwise runs again against the state it finds, so it refuses where the first landed (409 for a name that exists, 404 for one that is gone) and applies again where another request undid it in between. A resend after a deregister, whose table's grants went with it, is answered the first request's response, as long as the key's record stands. */
+                /** @description Optional; a UUID. The same request resent under the key within a day of the first is answered with the first request's response and applies nothing. The same request means the same body bytes, query parameters and x-rask-* headers: the same JSON with other spacing is a different one. The key sent with a different request, or for another operation or object, is refused 400 (code 13); one sent while the first request still runs is refused 409 (code 14). If the first request ended without an answer, the resend is answered with the first request's response where the catalog can prove that its change was made: a table's create, declare, register, rename, deregister, undrop or recoverable drop, a namespace's create or undrop, and an insert, merge_insert, update or delete. It is refused 409 (code 14) where the outcome cannot be known and running again could apply the change twice (a restore, a table's create with mode=Overwrite, a namespace's drop, a project's or a warehouse's delete), or where the name now names another object: read the object, then send a new key. In every other case the resend runs again on what it finds, so it may be refused because the first request's change stands, or apply again if another request undid it in between. */
                 "Idempotency-Key"?: string | null;
                 "x-lance-originator"?: string | null;
+                /** @description The id of the run that writes, a UUID. */
+                "x-rask-run-id"?: string | null;
+                /** @description The namespace of the run's job. Required with a run id. */
+                "x-rask-job-namespace"?: string | null;
+                /** @description The name of the run's job. Required with a run id. */
+                "x-rask-job"?: string | null;
+                /** @description The tables the run read, at most 64: a JSON array of `{"table": [<id segment>, ...], "version": <n>, "branch": <name>}`. Leave out `branch` for the main branch. */
+                "x-rask-inputs"?: string | null;
             };
             path: {
                 id: string;
@@ -23111,7 +23029,7 @@ export interface operations {
     query_table_v1_table__id__query_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -23214,11 +23132,11 @@ export interface operations {
     register_table_v1_table__id__register_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: {
-                /** @description Optional; a UUID. The same request resent under the key (the same body bytes and parameters) is answered with the first request's response and applies nothing; the key sent with a different request, or on another door or object, is refused 400 (code 13). A resend after the first request was lost unanswered is answered with the first request's response where the catalog can prove that request landed (a recoverable drop, by its trash record, a namespace's create, by its name naming the namespace it made, and an insert, merge_insert, update or delete, by the commit its key stamped); is refused 409 (code 14), its outcome unknown, on a door whose second run would apply again (a restore, a create with mode=Overwrite, a namespace's drop, a project's or a warehouse's delete) or where the name now names another object: read the object, then send a new key; and otherwise runs again against the state it finds, so it refuses where the first landed (409 for a name that exists, 404 for one that is gone) and applies again where another request undid it in between. A resend after a deregister, whose table's grants went with it, is answered the first request's response, as long as the key's record stands. */
+                /** @description Optional; a UUID. The same request resent under the key within a day of the first is answered with the first request's response and applies nothing. The same request means the same body bytes, query parameters and x-rask-* headers: the same JSON with other spacing is a different one. The key sent with a different request, or for another operation or object, is refused 400 (code 13); one sent while the first request still runs is refused 409 (code 14). If the first request ended without an answer, the resend is answered with the first request's response where the catalog can prove that its change was made: a table's create, declare, register, rename, deregister, undrop or recoverable drop, a namespace's create or undrop, and an insert, merge_insert, update or delete. It is refused 409 (code 14) where the outcome cannot be known and running again could apply the change twice (a restore, a table's create with mode=Overwrite, a namespace's drop, a project's or a warehouse's delete), or where the name now names another object: read the object, then send a new key. In every other case the resend runs again on what it finds, so it may be refused because the first request's change stands, or apply again if another request undid it in between. */
                 "Idempotency-Key"?: string | null;
             };
             path: {
@@ -23329,11 +23247,11 @@ export interface operations {
     rename_table_v1_table__id__rename_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: {
-                /** @description Optional; a UUID. The same request resent under the key (the same body bytes and parameters) is answered with the first request's response and applies nothing; the key sent with a different request, or on another door or object, is refused 400 (code 13). A resend after the first request was lost unanswered is answered with the first request's response where the catalog can prove that request landed (a recoverable drop, by its trash record, a namespace's create, by its name naming the namespace it made, and an insert, merge_insert, update or delete, by the commit its key stamped); is refused 409 (code 14), its outcome unknown, on a door whose second run would apply again (a restore, a create with mode=Overwrite, a namespace's drop, a project's or a warehouse's delete) or where the name now names another object: read the object, then send a new key; and otherwise runs again against the state it finds, so it refuses where the first landed (409 for a name that exists, 404 for one that is gone) and applies again where another request undid it in between. A resend after a deregister, whose table's grants went with it, is answered the first request's response, as long as the key's record stands. */
+                /** @description Optional; a UUID. The same request resent under the key within a day of the first is answered with the first request's response and applies nothing. The same request means the same body bytes, query parameters and x-rask-* headers: the same JSON with other spacing is a different one. The key sent with a different request, or for another operation or object, is refused 400 (code 13); one sent while the first request still runs is refused 409 (code 14). If the first request ended without an answer, the resend is answered with the first request's response where the catalog can prove that its change was made: a table's create, declare, register, rename, deregister, undrop or recoverable drop, a namespace's create or undrop, and an insert, merge_insert, update or delete. It is refused 409 (code 14) where the outcome cannot be known and running again could apply the change twice (a restore, a table's create with mode=Overwrite, a namespace's drop, a project's or a warehouse's delete), or where the name now names another object: read the object, then send a new key. In every other case the resend runs again on what it finds, so it may be refused because the first request's change stands, or apply again if another request undid it in between. */
                 "Idempotency-Key"?: string | null;
             };
             path: {
@@ -23444,11 +23362,11 @@ export interface operations {
     restore_table_v1_table__id__restore_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: {
-                /** @description Optional; a UUID. The same request resent under the key (the same body bytes and parameters) is answered with the first request's response and applies nothing; the key sent with a different request, or on another door or object, is refused 400 (code 13). A resend after the first request was lost unanswered is answered with the first request's response where the catalog can prove that request landed (a recoverable drop, by its trash record, a namespace's create, by its name naming the namespace it made, and an insert, merge_insert, update or delete, by the commit its key stamped); is refused 409 (code 14), its outcome unknown, on a door whose second run would apply again (a restore, a create with mode=Overwrite, a namespace's drop, a project's or a warehouse's delete) or where the name now names another object: read the object, then send a new key; and otherwise runs again against the state it finds, so it refuses where the first landed (409 for a name that exists, 404 for one that is gone) and applies again where another request undid it in between. A resend after a deregister, whose table's grants went with it, is answered the first request's response, as long as the key's record stands. */
+                /** @description Optional; a UUID. The same request resent under the key within a day of the first is answered with the first request's response and applies nothing. The same request means the same body bytes, query parameters and x-rask-* headers: the same JSON with other spacing is a different one. The key sent with a different request, or for another operation or object, is refused 400 (code 13); one sent while the first request still runs is refused 409 (code 14). If the first request ended without an answer, the resend is answered with the first request's response where the catalog can prove that its change was made: a table's create, declare, register, rename, deregister, undrop or recoverable drop, a namespace's create or undrop, and an insert, merge_insert, update or delete. It is refused 409 (code 14) where the outcome cannot be known and running again could apply the change twice (a restore, a table's create with mode=Overwrite, a namespace's drop, a project's or a warehouse's delete), or where the name now names another object: read the object, then send a new key. In every other case the resend runs again on what it finds, so it may be refused because the first request's change stands, or apply again if another request undid it in between. */
                 "Idempotency-Key"?: string | null;
                 "x-lance-originator"?: string | null;
             };
@@ -23551,9 +23469,9 @@ export interface operations {
     update_table_schema_metadata_v1_table__id__schema_metadata_update_post: {
         parameters: {
             query?: {
-                /** @description The ref to write when the body is the bare metadata map. Omit for main. */
+                /** @description The branch to write; omit for main. */
                 branch?: string | null;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: {
@@ -23660,7 +23578,7 @@ export interface operations {
     get_table_stats_v1_table__id__stats_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -23763,7 +23681,7 @@ export interface operations {
     create_table_tag_v1_table__id__tags_create_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -23875,7 +23793,7 @@ export interface operations {
     delete_table_tag_v1_table__id__tags_delete_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -23979,9 +23897,9 @@ export interface operations {
         parameters: {
             query?: {
                 page_token?: string | null;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
-                /** @description An inclusive upper bound of the number of results. An absent limit, or one above 1000, is answered at most 1000 results and a page_token that continues the listing. Zero and below are refused 400. */
+                /** @description The most results to answer. An absent limit, or one above 1000, answers at most 1000 results and a page_token that continues the listing. Zero and below are refused with 400. */
                 limit?: number | null;
             };
             header?: never;
@@ -24080,7 +23998,7 @@ export interface operations {
     update_table_tag_v1_table__id__tags_update_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -24183,7 +24101,7 @@ export interface operations {
     get_table_tag_version_v1_table__id__tags_version_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -24286,11 +24204,11 @@ export interface operations {
     update_table_v1_table__id__update_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: {
-                /** @description Optional; a UUID. The same request resent under the key (the same body bytes and parameters) is answered with the first request's response and applies nothing; the key sent with a different request, or on another door or object, is refused 400 (code 13). A resend after the first request was lost unanswered is answered with the first request's response where the catalog can prove that request landed (a recoverable drop, by its trash record, a namespace's create, by its name naming the namespace it made, and an insert, merge_insert, update or delete, by the commit its key stamped); is refused 409 (code 14), its outcome unknown, on a door whose second run would apply again (a restore, a create with mode=Overwrite, a namespace's drop, a project's or a warehouse's delete) or where the name now names another object: read the object, then send a new key; and otherwise runs again against the state it finds, so it refuses where the first landed (409 for a name that exists, 404 for one that is gone) and applies again where another request undid it in between. A resend after a deregister, whose table's grants went with it, is answered the first request's response, as long as the key's record stands. */
+                /** @description Optional; a UUID. The same request resent under the key within a day of the first is answered with the first request's response and applies nothing. The same request means the same body bytes, query parameters and x-rask-* headers: the same JSON with other spacing is a different one. The key sent with a different request, or for another operation or object, is refused 400 (code 13); one sent while the first request still runs is refused 409 (code 14). If the first request ended without an answer, the resend is answered with the first request's response where the catalog can prove that its change was made: a table's create, declare, register, rename, deregister, undrop or recoverable drop, a namespace's create or undrop, and an insert, merge_insert, update or delete. It is refused 409 (code 14) where the outcome cannot be known and running again could apply the change twice (a restore, a table's create with mode=Overwrite, a namespace's drop, a project's or a warehouse's delete), or where the name now names another object: read the object, then send a new key. In every other case the resend runs again on what it finds, so it may be refused because the first request's change stands, or apply again if another request undid it in between. */
                 "Idempotency-Key"?: string | null;
                 "x-lance-originator"?: string | null;
             };
@@ -24393,7 +24311,7 @@ export interface operations {
     update_field_metadata_v1_table__id__update_field_metadata_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: {
@@ -24498,7 +24416,7 @@ export interface operations {
     create_table_version_v1_table__id__version_create_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: {
@@ -24612,7 +24530,7 @@ export interface operations {
     batch_delete_table_versions_v1_table__id__version_delete_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -24715,7 +24633,7 @@ export interface operations {
     describe_table_version_v1_table__id__version_describe_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -24820,11 +24738,11 @@ export interface operations {
             query?: {
                 page_token?: string | null;
                 descending?: boolean | null;
-                /** @description The ref whose version history to list. Omit for main. */
+                /** @description The branch whose versions to list; omit for main. */
                 branch?: string | null;
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
-                /** @description An inclusive upper bound of the number of results. An absent limit, or one above 1000, is answered at most 1000 results and a page_token that continues the listing. Zero and below are refused 400. */
+                /** @description The most results to answer. An absent limit, or one above 1000, answers at most 1000 results and a page_token that continues the listing. Zero and below are refused with 400. */
                 limit?: number | null;
             };
             header?: never;
@@ -24923,7 +24841,7 @@ export interface operations {
     alter_transaction_v1_transaction__id__alter_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;
@@ -25035,7 +24953,7 @@ export interface operations {
     describe_transaction_v1_transaction__id__describe_post: {
         parameters: {
             query?: {
-                /** @description Identifier separator. Must match the server's, which is returned in the refusal when it does not. */
+                /** @description The separator used in the identifier. Must be `$`, the default; any other is refused with 400. */
                 delimiter?: string | null;
             };
             header?: never;

@@ -1,15 +1,7 @@
 <script lang="ts">
-	// Home's "needs attention": four questions, each answered from a door the catalog already serves and
-	// judged there for the reader, and each said as one of four things: nothing to do, how many need
-	// it, that the reader may not read it, or that it could not be read and why. A summary the reader
-	// cannot read is said, never left out, so an empty list is never mistaken for "all is well".
-	//
-	//  - maintenance due: the tables a compaction or index optimize is due on that the reader maintains;
-	//  - maintenance failed: the last pass of each of the reader's recently changed tables (one tasks read
-	//    a table, at most `RECENT_TABLES` of them, so the summary never reads the whole estate);
-	//  - trash about to expire: what each warehouse the reader can list keeps in its trash, past
-	//    `SOON_DAYS` from its deadline (at most `TRASH_WAREHOUSES` warehouses, the rest said as unread);
-	//  - refused events: the events the bus refused, an estate admin's to read.
+	// What needs the reader's attention: maintenance that is due or failed, trash about to expire, and refused events.
+	// What could not be read is said, so that it does not look like nothing to do. Failed maintenance covers only the
+	// recently changed tables, and trash only the first `TRASH_WAREHOUSES` warehouses.
 	import { CircleCheck, TriangleAlert } from '@lucide/svelte';
 	import { Badge } from '@ui-kit/core/badge';
 	import { Spinner } from '@ui-kit/core/spinner';
@@ -27,9 +19,7 @@
 	import { fetchLastPass } from '#lib/data/remote/table-health.api.ts';
 	import { recentTables } from './recent.ts';
 
-	/** How close to its deadline a drop must be to need attention. */
 	const SOON_DAYS = 7;
-	/** How many warehouses' trash Home reads. */
 	const TRASH_WAREHOUSES = 20;
 
 	type Answer =
@@ -44,8 +34,7 @@
 			? { kind: 'not-yours', text: notYours }
 			: { kind: 'failed', text: `Could not be read: ${failedInWords(answer)}.` };
 
-	// Each read is created once (or once per table or warehouse), apart from the derivations that read
-	// its answer: calling a read re-reads it, so a derivation that re-ran on an answer must not call it.
+	// Calling a read sends it again, so a derived that uses an answer must not make the call itself.
 	const dueRead = fetchMaintenanceDue();
 	const refusedRead = fetchRefusedEvents();
 	const commitsRead = fetchRecentCommits(RECENT_WINDOW);
@@ -71,8 +60,7 @@
 		const commits = commitsRead.current;
 		return commits?.ok ? recentTables(commits.data) : null;
 	});
-	/** The recent tables that still stand: one a drop, a deregister or a rename ended has no pass to read, and
-	 *  asking for it only draws the catalog's refusal. */
+	/** Without the tables that are gone: the catalog refuses a read of their last pass. */
 	const standing = $derived((recent ?? []).filter((r) => !r.ended).map((r) => r.table));
 	const passReads = $derived(standing.map((table) => ({ table, read: fetchLastPass(table) })));
 	const failedPasses = $derived.by((): Answer => {

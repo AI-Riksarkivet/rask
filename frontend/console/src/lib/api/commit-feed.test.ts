@@ -1,11 +1,5 @@
-/**
- * The catalog's commit feed, as the console reads it: one row read as a commit, and the pulse that
- * follows the feed forward.
- *
- * The rows are the two worked examples of docs/COMMIT-EVENTS.md, as the catalog publishes them
- * (`lineage_envelope(...).as_wire()`, each facet's `_producer` and `_schemaURL` left out): a write under a
- * pipeline's run, and a rename (a dataset change, which names no run).
- */
+/** The rows are the two worked examples of docs/COMMIT-EVENTS.md, without each facet's `_producer` and
+ *  `_schemaURL`. */
 
 import { describe, expect, it } from 'vitest';
 
@@ -159,11 +153,8 @@ interface Page {
 	reset: boolean;
 }
 
-/**
- * A feed that answers each request from a script, recording what each one asked. The pulse never
- * ends and swallows a failed read by design, so the wait between polls throws once the script is
- * used up: a pulse that asks more than the script holds fails its test instead of spinning.
- */
+/** A feed that answers each request from a script and records what each one asked. The pulse never ends, so
+ *  the wait between polls throws once the script is used up. */
 function scripted(answers: (Page | 'offline' | 401)[]) {
 	const asked: string[] = [];
 	const fetch = async (input: string): Promise<Response> => {
@@ -180,9 +171,7 @@ function scripted(answers: (Page | 'offline' | 401)[]) {
 }
 
 const FEED = '/api/catalog/management/v1/commit-events';
-/** The request for the stream's head: no `since`, one message. */
 const HEAD = `${FEED}?limit=1`;
-/** The request for what lies after `since`. */
 const after = (since: number) => `${FEED}?since=${since}&limit=100`;
 const page = (cursor: number, events: CommitEntry[] = [], reset = false): Page => ({
 	events,
@@ -194,14 +183,13 @@ describe('the commit pulse', () => {
 	it('settles at the head, then asks only what lies after its cursor and pulses once a burst', async () => {
 		const { asked, pulse } = scripted([
 			page(5131, [WRITE]),
-			// Commits the caller may not see: the cursor passes them and nothing pulses.
+			// Commits the caller may not see.
 			page(5620),
 			page(5700, [RENAME]),
 			page(5745),
 		]);
 
 		expect((await pulse.next()).value).toEqual({ generation: 0 });
-		// One visible commit among a burst is one pulse, at the head the burst reached.
 		expect((await pulse.next()).value).toEqual({ generation: 1 });
 		expect(asked).toEqual([HEAD, after(5131), after(5620), HEAD]);
 	});
@@ -217,7 +205,6 @@ describe('the commit pulse', () => {
 	it('does not tick or end when a read fails, and settles on the first that answers', async () => {
 		const { asked, pulse } = scripted(['offline', 401, page(0)]);
 
-		// An empty stream answers 0, which settles the consumers as any head does.
 		expect((await pulse.next()).value).toEqual({ generation: 0 });
 		expect(asked).toEqual([HEAD, HEAD, HEAD]);
 	});

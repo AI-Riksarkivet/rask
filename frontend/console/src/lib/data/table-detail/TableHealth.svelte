@@ -1,30 +1,42 @@
 <script lang="ts">
-	// The table's maintenance, read: its last pass (the table's tasks door), what is due on it (the estate's due
-	// list, read in part, see `fetchTableDue`), and the policy in force. Changing the policy is behind the Settings
-	// menu; compaction and index rebuilds are the reader's own compute, which the due list steers.
+	// A table's last maintenance pass, what is due on it, and the policy that governs it, read only; `MaintenanceSection`
+	// changes the table's own policy.
 	import * as Alert from '@ui-kit/core/alert';
 	import { Badge } from '@ui-kit/core/badge';
 	import { Spinner } from '@ui-kit/core/spinner';
 	import { formatZoned } from '@ui-kit/core/utils';
-	import type { Policy } from '#lib/policies.ts';
+	import { governedBy, type EffectivePolicy } from '#lib/policies.ts';
 	import {
 		DUE_PAGE_LIMIT,
 		DUE_PAGES,
 		fetchLastPass,
 		fetchTableDue,
+		type LastPass,
 	} from '../remote/table-health.api';
 
 	let {
 		table,
-		policy,
+		effectivePolicy,
 		policyUnavailable,
-	}: { table: string; policy: Policy | null; policyUnavailable: boolean } = $props();
+	}: {
+		table: string;
+		/** `null` where nothing was read, for a table that holds no version yet. */
+		effectivePolicy: EffectivePolicy | null;
+		policyUnavailable: boolean;
+	} = $props();
 
-	// Each read and its answer are separate deriveds: a derived does not track the state of a read it created.
+	// The reads and their answers are separate deriveds, because a derived does not track the state of a read that it
+	// created itself.
 	const passRead = $derived(fetchLastPass(table));
 	const dueRead = $derived(fetchTableDue(table));
 	const pass = $derived(passRead.current);
 	const due = $derived(dueRead.current);
+
+	const OUTCOME = {
+		ok: { variant: 'success', label: 'Succeeded' },
+		failed: { variant: 'destructive', label: 'Failed' },
+		declined: { variant: 'secondary', label: 'Not fully maintained' },
+	} as const satisfies Record<LastPass['outcome'], { variant: string; label: string }>;
 
 	const STEP: Record<string, string> = {
 		open: 'opening the table',
@@ -62,8 +74,8 @@
 				</p>
 			{:else}
 				<p class="flex flex-wrap items-center gap-2 text-[0.8125rem]">
-					<Badge variant={pass.data.outcome === 'ok' ? 'success' : 'destructive'}
-						>{pass.data.outcome === 'ok' ? 'Succeeded' : 'Failed'}</Badge
+					<Badge variant={OUTCOME[pass.data.outcome].variant}
+						>{OUTCOME[pass.data.outcome].label}</Badge
 					>
 					<span class="font-mono">{formatZoned(pass.data.attempted_at)}</span>
 				</p>
@@ -128,37 +140,37 @@
 				<Alert.Root variant="warning" size="sm">
 					<Alert.Title>The table’s maintenance policy could not be read right now.</Alert.Title>
 				</Alert.Root>
-			{:else if policy === null}
-				<p class="text-[0.8125rem]">
-					No policy of its own: its namespace’s policy applies, or else the estate’s defaults.
+			{:else if effectivePolicy === null}
+				<p class="text-muted-foreground text-[0.8125rem]">
+					Which policy applies was not read for this table.
 				</p>
-				{#if due?.ok && due.data.record?.policy}
-					<p class="text-muted-foreground text-[0.8125rem]">
-						The last measure was governed by <span class="font-mono">{due.data.record.policy}</span
-						>.
-					</p>
-				{/if}
 			{:else}
+				{@const policy = effectivePolicy}
+				<p class="text-[0.8125rem]">{governedBy(policy)}</p>
 				<dl class="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-0.5 text-[0.8125rem]">
-					<dt class="text-muted-foreground">Compaction</dt>
+					<dt class="text-muted-foreground">Maintained</dt>
 					<dd>
-						{policy.compact_enabled === false
-							? 'Off'
-							: policy.compact_interval_hours
-								? `At most every ${plural(policy.compact_interval_hours, 'hour')}`
-								: 'On every sweep'}
+						{policy.compact_interval_hours
+							? `At most every ${plural(policy.compact_interval_hours, 'hour')}`
+							: 'On every pass'}
 					</dd>
-					<dt class="text-muted-foreground">Rows per fragment</dt>
-					<dd>{policy.target_rows_per_fragment ?? 'Lance’s default'}</dd>
 					<dt class="text-muted-foreground">Old versions kept</dt>
 					<dd>
-						{[
-							policy.retention_days ? `${plural(policy.retention_days, 'day')}` : null,
-							policy.retain_versions ? `the newest ${policy.retain_versions}` : null,
-						]
-							.filter(Boolean)
-							.join(' and ') || 'The estate’s default'}
+						{policy.cleanup_enabled
+							? [
+									policy.retention_days ? plural(policy.retention_days, 'day') : null,
+									policy.retain_versions ? `the newest ${policy.retain_versions}` : null,
+								]
+									.filter(Boolean)
+									.join(' and ')
+							: 'All: none is cleaned up'}
 					</dd>
+					<dt class="text-muted-foreground">Compaction</dt>
+					<dd>{policy.compact_enabled ? 'Listed when due' : 'Off'}</dd>
+					<dt class="text-muted-foreground">Rows per fragment</dt>
+					<dd>{policy.target_rows_per_fragment ?? 'Lance’s default'}</dd>
+					<dt class="text-muted-foreground">Index updates</dt>
+					<dd>{policy.optimize_indices_enabled ? 'Listed when due' : 'Off'}</dd>
 				</dl>
 			{/if}
 		</div>

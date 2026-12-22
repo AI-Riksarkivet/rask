@@ -1,34 +1,14 @@
 /**
- * The saved-views state model — the list, WHICH ONE IS ACTIVE, and whether the live arrangement has
- * DIVERGED from it. All three readable by the UI without polling.
+ * The saved views, which one is active, and whether the layout on screen still equals it.
  *
- * THE DECISION THE BACKLOG SKIPPED, made here and pinned by tests:
- *
- *   Once a view is loaded and the user drags a sash, autosave keeps writing the implicit DRAFT. The
- *   named view stays frozen until an explicit Save.
- *
- * The two alternatives are both worse and both silent. Overwriting the view on every drag means you
- * can never open a saved arrangement to look at it without destroying it — the exact opposite of what
- * saving one is for. Silently forking (auto-creating "Compare two runs (2)") fills the sidebar with
- * layouts nobody asked for and makes the name you chose stop meaning anything. So: the draft absorbs
- * every change, the view is a snapshot, and the gap between them is shown rather than resolved
- * behind the user's back — `dirty` is that gap, and the UI renders it as a modified marker beside the
- * active view's name.
- *
- * `dirty` is computed by comparing the live layout against the loaded snapshot rather than by setting
- * a flag on every mutation. A flag would drift the moment anything changed a layout without going
- * through this class — and the honest question is not "did something happen?" but "does what is on
- * screen still match what was saved?", which only a comparison can answer. Serialized layouts are
- * plain JSON of bounded size, so the comparison is cheap and, unlike a flag, self-correcting: drag a
- * panel away and back, and the marker clears itself.
+ * Changes to the layout never change the active view: they are autosaved as the live layout, and the view is
+ * overwritten only by `save`.
  */
 import type { LayoutConfig } from 'horizon-layout';
 import { readStoredLayout, type LayoutRead } from './layout.ts';
 import type { StoredView, ViewsStore } from './store.ts';
 
-/** JSON with SORTED object keys, recursively — the divergence baseline's serializer. A layout built
- *  by the dock and the same layout read back from storage can list their keys in different orders,
- *  and key order is not layout. */
+/** JSON with sorted keys, because the dock and the storage may list the same layout's keys in different orders. */
 function stableStringify(value: unknown): string {
 	return JSON.stringify(value, (_key, v: unknown) => {
 		if (v !== null && typeof v === 'object' && !Array.isArray(v)) {
@@ -43,7 +23,6 @@ function stableStringify(value: unknown): string {
 	});
 }
 
-/** What the UI needs from a view row, without exposing the layout payload to it. */
 export interface ViewSummary {
 	readonly id: string;
 	readonly name: string;
@@ -54,19 +33,18 @@ export type ViewsPhase = 'loading' | 'ready' | 'unreadable';
 
 export class DockViews {
 	#store: ViewsStore;
-	/** Reads the dock's CURRENT arrangement. */
+	/** Reads the layout on screen. */
 	#snapshot: () => LayoutConfig | null;
 
 	#views = $state<StoredView[]>([]);
 	#activeId = $state<string | null>(null);
-	/** The layout as it was when the active view was loaded or last saved — the divergence baseline. */
+	/** The active view's layout when it was applied or last saved. */
 	#baseline = $state<string | null>(null);
-	/** Bumped whenever the dock's layout changes, so `dirty` re-derives. */
+	/** Counts the layout's changes, so that `dirty` is computed again after each. */
 	#revision = $state(0);
 	#phase = $state<ViewsPhase>('loading');
 	#detail = $state<string | null>(null);
 	#busy = $state(false);
-	/** The last refused write, or null — the sidebar renders it instead of failing silently. */
 	#lastError = $state<string | null>(null);
 
 	constructor(store: ViewsStore, snapshot: () => LayoutConfig | null) {
@@ -74,7 +52,7 @@ export class DockViews {
 		this.#snapshot = snapshot;
 	}
 
-	/** Every saved view, newest first. Layout payloads stay inside — the sidebar renders summaries. */
+	/** Newest first. */
 	get views(): ViewSummary[] {
 		return this.#views.map(({ id, name, updated }) => ({ id, name, updated }));
 	}
@@ -92,51 +70,39 @@ export class DockViews {
 		return this.#phase;
 	}
 
-	/** Why the library could not be read. Shown rather than swallowed — see `unreadable`. */
+	/** Why the views could not be read. */
 	get detail(): string | null {
 		return this.#detail;
 	}
 
-	/** True while a write is in flight, so the UI can disable the controls that would race it. */
+	/** True while a write is out. */
 	get busy(): boolean {
 		return this.#busy;
 	}
 
-	/** The last refused write's description, cleared by the next success. Review finding: every
-	 *  refused save/rename/delete was a silent no-op — the name input just sat there. */
+	/** Why the last write was refused; the next successful one clears it. */
 	get lastError(): string | null {
 		return this.#lastError;
 	}
 
-	/**
-	 * Has the live arrangement moved away from the active view?
-	 *
-	 * False when no view is active: the draft is not "dirty" against nothing, it is simply the draft.
-	 */
+	/** Whether the layout on screen differs from the active view; false when none is active. */
 	get dirty(): boolean {
 		if (this.#activeId === null || this.#baseline === null) return false;
-		// `#revision` is read so this re-derives when `touch()` fires; the comparison is the answer.
+		// Read only to be tracked: `#snapshot` may read nothing reactive.
 		void this.#revision;
 		const live = this.#snapshot();
 		return live !== null && stableStringify(live) !== this.#baseline;
 	}
 
-	/**
-	 * The dock's layout changed. Call on every change of the bound `LayoutConfig`.
-	 *
-	 * Deliberately NOT debounced, unlike autosave: this writes no bytes, and a modified marker that
-	 * appears a second after the drag reads as a bug.
-	 */
+	/** Call on every change of the dock's layout. */
 	touch(): void {
 		this.#revision += 1;
 	}
 
-	/** Load the library. Safe to call again — a refresh keeps the active selection if it survived. */
+	/** Reads the views again; the active one stays active if it still exists. */
 	async refresh(): Promise<void> {
 		const read = await this.#store.list();
 		if (read.status === 'unreadable') {
-			// Surfaced, never treated as empty: reporting an unreadable library as "no saved views" would
-			// invite the user to recreate work that is still there.
 			this.#phase = 'unreadable';
 			this.#detail = read.detail;
 			return;
@@ -149,21 +115,15 @@ export class DockViews {
 		}
 	}
 
-	/**
-	 * The layout to apply for a view, as the dock's own three-outcome contract: a missing view is
-	 * `absent` (a stale sidebar click is ordinary, not a crash), and a stored layout this workbench
-	 * cannot show is `unreadable`.
-	 *
-	 * Read-only: the caller applies the layout first, then commits with `activate(id)`, so a click
-	 * that does not apply never leaves a checked, unapplied view.
-	 */
+	/** A view's layout, `absent` when there is no such view. The caller applies the layout and then calls `activate`, so
+	 *  that a view that could not be applied is not shown as active. */
 	select(id: string): LayoutRead {
 		const view = this.#views.find((v) => v.id === id);
 		if (view === undefined) return { status: 'absent' };
 		return readStoredLayout(view.layout);
 	}
 
-	/** Commit a view as ACTIVE — call after its layout was actually applied to the dock. */
+	/** Marks a view as active, once its layout is on screen. */
 	activate(id: string): void {
 		const view = this.#views.find((v) => v.id === id);
 		if (view === undefined) return;
@@ -172,15 +132,12 @@ export class DockViews {
 		this.#revision += 1;
 	}
 
-	/** Say why something the person asked for did not happen (a view that could not be applied). */
+	/** Sets `lastError`. */
 	report(problem: string): void {
 		this.#lastError = problem;
 	}
 
-	/**
-	 * The person's explicit reset of views that could not be read: none are kept, the layout on screen
-	 * stays, and saving views works again.
-	 */
+	/** Deletes every view, which is how views that cannot be read are given up. The layout on screen stays. */
 	async reset(): Promise<boolean> {
 		if (this.#busy) return false;
 		this.#busy = true;
@@ -197,13 +154,13 @@ export class DockViews {
 		}
 	}
 
-	/** Stop tracking a view — the arrangement stays exactly as it is, it just stops being "the view". */
+	/** Leaves no view active; the layout on screen stays. */
 	clearActive(): void {
 		this.#activeId = null;
 		this.#baseline = null;
 	}
 
-	/** Save the current arrangement as a NEW view, and make it active. */
+	/** Saves the layout on screen as a new view and makes it active. */
 	async saveAs(name: string): Promise<boolean> {
 		const layout = this.#snapshot();
 		if (layout === null || name.trim() === '') return false;
@@ -217,7 +174,7 @@ export class DockViews {
 		});
 	}
 
-	/** Overwrite the ACTIVE view with the current arrangement — the explicit Save `dirty` invites. */
+	/** Overwrites the active view with the layout on screen. */
 	async save(): Promise<boolean> {
 		const id = this.#activeId;
 		const layout = this.#snapshot();
@@ -243,14 +200,12 @@ export class DockViews {
 		return this.#write('Delete', async () => {
 			if (!(await this.#store.remove(id))) return false;
 			this.#views = this.#views.filter((v) => v.id !== id);
-			// Deleting the active view leaves the arrangement on screen untouched — it is now the draft
-			// again. Clearing the dock would destroy work the user never asked to lose.
 			if (this.#activeId === id) this.clearActive();
 			return true;
 		});
 	}
 
-	/** One busy flag, one refusal rule: nothing writes while the library is unreadable. */
+	/** Refuses while the views cannot be read or another write is out. */
 	async #write(op: string, fn: () => Promise<boolean>): Promise<boolean> {
 		if (this.#phase === 'unreadable') {
 			this.#lastError = `${op} refused — the library is unreadable`;

@@ -5,9 +5,8 @@ import { fileURLToPath } from 'node:url';
 
 import { test, expect } from '@playwright/test';
 
-// The console's own static server and its runtime config, as the image ships them (`serve.ts` behind
-// the e2e edge). A config the console cannot use FAILS CLOSED: it runs nothing and says why, rather
-// than quietly signing nobody in. Sign-in is off only where the config says `{"signIn": false}`.
+// `serve.ts` and the `/config.json` that the console reads at start. With a config that it cannot use, the console must
+// refuse to start: sign-in is off only where the config says `{"signIn": false}`.
 
 for (const { name, answer, why } of [
 	{
@@ -43,8 +42,7 @@ test('a malformed percent-escape in the path is a 400, not a server error', asyn
 	expect(res.status()).toBe(400);
 	const sent = res.headers();
 	expect(sent['content-security-policy']).toContain("frame-ancestors 'none'");
-	// Every answer carries the policies, an error's too: no http after one https visit, and no handle on
-	// the console's window for a page on another origin.
+	// An error answer carries the security headers too.
 	expect([sent['strict-transport-security'], sent['cross-origin-opener-policy']]).toEqual([
 		'max-age=31536000',
 		'same-origin',
@@ -62,7 +60,7 @@ test('the server answers /readyz as ready, and told to stop it exits cleanly', a
 		stdio: 'ignore',
 	});
 	try {
-		// What the kubelet's readiness probe reads: JSON saying ready, never the app's page.
+		// The readiness probe of the chart reads this path, so it must not answer the app's page.
 		await expect
 			.poll(() =>
 				fetch(`http://127.0.0.1:${port}/readyz`).then(

@@ -1,19 +1,17 @@
-// The e2e stand-in for the platform's Gateway: one origin that routes each `/api/*` prefix to its
-// (mock) service, as a deployment's HTTPRoutes do, and everything else to the console's own static
-// server, `serve.ts` — the very server the image ships, so its CSP and SPA fallback are what the specs
-// meet. Bun-native on purpose: Bun's `node:http` emulation is not reliable under a Node HTTP proxy.
+// Stands in for the platform's Gateway in the browser tests: one origin that sends `/api/catalog` and `/oidc` to the mocks
+// and everything else to `serve.ts`, the server that the image ships. It uses `Bun.serve`, because a Node HTTP proxy is
+// not reliable on Bun's `node:http`.
 //
-//   PORT                the origin the browser uses
-//   CATALOG_API         /api/catalog  → its root paths (the prefix stripped)
-//   OIDC_MOCK           /oidc → the mock issuer, told this origin's host in `x-forwarded-host`
-//   CONSOLE_CONFIG_FILE passed through to serve.ts (absent: /config.json 404s and the console refuses to run)
-//   INNER is PORT + 1000, where serve.ts listens behind this edge.
+//   PORT                 the origin the browser uses; `serve.ts` listens on PORT + 1000
+//   CATALOG_API          the mock catalog
+//   OIDC_MOCK            the mock issuer, which reads this origin's host from `x-forwarded-host`
+//   CONSOLE_CONFIG_FILE  passed on to `serve.ts`; without it `/config.json` is a 404 and the console does not start
 
 const PORT = Number(process.env.PORT);
 const INNER = PORT + 1000;
 
 const env = process.env;
-// Each route strips its prefix: the upstream answers at its root.
+// The prefix is removed before the request is sent on.
 const routes: { prefix: string; target: string | undefined }[] = [
 	{ prefix: '/api/catalog', target: env.CATALOG_API },
 	{ prefix: '/oidc', target: env.OIDC_MOCK },
@@ -25,8 +23,7 @@ const inner = Bun.spawn(['bun', 'serve.ts'], {
 	stdout: 'inherit',
 	stderr: 'inherit',
 });
-// The edge owns its serve.ts: stopping the edge stops it, or a stopped suite leaves the console
-// listening on INNER, and the next run's edge fails to bind there.
+// Otherwise `serve.ts` would keep its port after a stopped run, and the next run could not start.
 process.on('exit', () => inner.kill());
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
 	process.on(signal, () => {
@@ -44,7 +41,7 @@ for (let tries = 0; ; tries++) {
 	await Bun.sleep(50);
 }
 
-/** Response headers that describe bytes `fetch` has already decoded, or the hop itself. */
+/** `fetch` has already decoded the body, so these headers no longer describe it. */
 const DROPPED = ['content-encoding', 'content-length', 'transfer-encoding', 'connection'];
 
 Bun.serve({

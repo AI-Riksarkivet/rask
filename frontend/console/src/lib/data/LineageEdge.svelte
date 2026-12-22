@@ -1,9 +1,6 @@
 <script lang="ts">
-	// One step of a table's lineage: the link from the table read to the table written, labelled with
-	// the newest commit that declared it (its job or operation, the version it wrote, its run and its
-	// time and its author), which opens that commit's run on the Versions tab of the table it
-	// wrote. A broken edge stands for a path through at least one table the reader
-	// may not see, and says only that.
+	// One step of a table's lineage, from the table read to the table written. Its label is the newest commit that
+	// declared it, and links to that commit. A dashed edge passes through a table the reader may not see.
 	import { BaseEdge, EdgeLabel, getBezierPath, type EdgeProps } from '@xyflow/svelte';
 	import { formatZoned } from '@ui-kit/core/utils';
 	import type { LineageEdgeType } from './lineage.ts';

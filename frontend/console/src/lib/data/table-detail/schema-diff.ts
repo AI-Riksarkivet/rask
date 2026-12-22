@@ -1,16 +1,13 @@
-// The difference between a table's schema at two versions, as rows the design system's diff table draws.
-// Fields are matched by name: Lance keeps a field's id across a rename, but the describe door answers the
-// Arrow schema without ids, so a rename shows as one field removed and one added.
+// The catalog answers a schema without Lance's field ids, so fields are matched by name and a rename shows as one field
+// removed and one added.
 import type { DiffRow } from '@ui-kit/core/diff-table';
 import { typeName, type SchemaField } from './type-name';
 
-/** A field's type as one line: its Arrow type, and "nullable" when it may hold nulls. */
 function describeField(field: SchemaField): string {
 	return `${typeName(field.type)}${field.nullable ? ', nullable' : ''}`;
 }
 
-/** What changed from `before` to `after`: each field removed, added, or changed in type or nullability, in the
- *  order the fields stand in (`after`'s order, then what only `before` had). */
+/** The fields added, removed, or changed in type or nullability: `after`'s in their order, then those removed. */
 export function schemaDiff(
 	before: readonly SchemaField[],
 	after: readonly SchemaField[],

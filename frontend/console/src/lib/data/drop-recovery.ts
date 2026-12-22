@@ -3,11 +3,8 @@ import { warehouseOf } from '#lib/api/identifiers.ts';
 import type { Warehouse } from './catalog';
 import { fetchServedWarehouses, fetchWarehouse } from './remote/warehouses.api';
 
-// What a drop under a warehouse does, as the warehouse's record keeps it (`delete_profile`, ADR
-// 0146): `soft` keeps the dropped object recoverable for `grace_days`, `hard` destroys it at once,
-// and `estate` (or no profile) takes the estate's own grace period, which no catalog door publishes.
-// A drop dialog says which, so "permanently" appears only where it is true.
-
+/** What a drop under a warehouse does: `soft` keeps the object recoverable for `grace_days`, `hard` destroys it
+ *  at once, and `estate`, or no profile, takes the estate's grace period, which the catalog does not publish. */
 type DeleteProfile = Warehouse['delete_profile'];
 
 export type DropRecovery =
@@ -18,7 +15,7 @@ export type DropRecovery =
 
 const DAY_MS = 86_400_000;
 
-/** The recovery a drop made at `now` gets under `profile`; `undefined` is a profile that could not be read. */
+/** The recovery a drop at `now` (epoch ms) gets; an `undefined` profile is one that could not be read. */
 export function dropRecovery(profile: DeleteProfile | undefined, now: number): DropRecovery {
 	if (profile === undefined) return { kind: 'unknown' };
 	if (profile === null || profile.mode === 'estate') return { kind: 'estate-default' };
@@ -43,9 +40,8 @@ export function dropRecoveryText(recovery: DropRecovery): string {
 	}
 }
 
-/** The delete profile of the warehouse a catalog object lives under, the first segment of its id;
- *  `undefined` when it could not be read. The estate's own warehouse has no registry record, so no
- *  profile of its own: what lies in it takes the estate's grace period (`null`). */
+/** The delete profile of the warehouse `id` lies in; `undefined` when it could not be read. The estate's own
+ *  warehouse has no record (404) but is in the root listing, and it answers `null`. */
 export async function deleteProfileOf(id: string): Promise<DeleteProfile | undefined> {
 	const warehouse = warehouseOf(id);
 	const record = await fetchWarehouse(warehouse);

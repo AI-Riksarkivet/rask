@@ -3,14 +3,9 @@ import * as v from 'valibot';
 import type { components } from '#lib/api/generated/catalog.ts';
 import { mirrors } from '#lib/api/mirrors.ts';
 
-// The control-plane change-event wire contract (services/catalog endpoints/events.py) — parsed (not cast)
-// at the wire boundary so a drift from the backend throws here rather than lying downstream (the `#lib/api`
-// parse-don't-validate rule). Each schema mirrors its generated docs/catalog-openapi.json model
-// (`#lib/api/mirrors.ts`), so a renamed or removed wire field stops compiling here. `action`/`object_type`
-// deliberately stay open strings at runtime — a NEW backend action must render in the feed, not wedge it.
-// `event_id`, `occurred_at` and `extra` are required here although the model marks them optional: the
-// catalog fills each with a default, so every event it serializes carries them, and the feed keys and
-// orders by them.
+// `action` and `object_type` are open strings, so an action the catalog adds still shows in the feed.
+// `event_id`, `occurred_at` and `extra` are required although the model marks them optional: the catalog
+// fills each with a default.
 
 type EventWire = components['schemas']['CatalogControlEvent'];
 type PageWire = components['schemas']['EventsResponse'];
@@ -34,8 +29,8 @@ export const ControlEventSchema = mirrors<
 );
 export type ControlEvent = v.InferOutput<typeof ControlEventSchema>;
 
-/** The page ENVELOPE, parsed strictly; its events are parsed one by one (`readEvent`), so one event
- *  that drifted from the contract is shown as unreadable and does not stop the cursor. */
+/** A page of events. Each event is parsed on its own (`readEvent`), so one that does not fit is shown as
+ *  unreadable and does not stop the cursor. */
 export const EventsEnvelopeSchema = mirrors<PageWire, 'events'>()(
 	v.object({
 		events: v.array(v.unknown()),
@@ -44,7 +39,6 @@ export const EventsEnvelopeSchema = mirrors<PageWire, 'events'>()(
 	}),
 );
 
-/** One entry of the feed's window: an event, or one the console could not read and says so. */
 export type FeedEntry =
 	| { kind: 'event'; key: string; event: ControlEvent }
 	| { kind: 'unreadable'; key: string; reason: string };
@@ -61,9 +55,7 @@ export function readEvent(raw: unknown, fallbackKey: string): FeedEntry {
 	};
 }
 
-/** What a grant event's `extra` names: the relation and the subject it was granted to or revoked
- *  from, and the condition a time-boxed grant carries. The catalog's grant doors write these keys;
- *  `extra` is open per action, so it is parsed here, where a grant is read out of it. */
+/** A grant event's `extra`; `condition` is set on a time-boxed grant. */
 const GrantExtraSchema = v.object({
 	relation: v.string(),
 	subject: v.string(),
@@ -71,11 +63,10 @@ const GrantExtraSchema = v.object({
 });
 type GrantDetail = v.InferOutput<typeof GrantExtraSchema>;
 
-/** The grant an event announces, or `null` for an event whose `extra` names none. */
+/** The grant an event announces, or `null` when it announces none. */
 export function grantDetail(e: ControlEvent): GrantDetail | null {
 	const parsed = v.safeParse(GrantExtraSchema, e.extra);
 	return parsed.success ? parsed.output : null;
 }
 
-/** The object an event is about, by the name the catalog gave it; the id only when it named none. */
 export const objectLabel = (e: ControlEvent): string => e.object_name ?? e.object_id;

@@ -3,11 +3,8 @@ import { mockMe, signIn, TOKEN } from './session';
 import { MOCK_CATALOG } from './ports';
 import { pasteSubject } from '../principal-field';
 
-// A project's Members and Roles pages (FE-025): each principal by the name the catalog keeps, with its
-// key to copy, a machine by its ServiceAccount's name; each write through the members and role doors,
-// asserted through the mock catalog's per-bearer ledger; and every write control rendered only where
-// the reader's batch self-view allows it, none on what git declares, and none, said in words, when the
-// self-view did not answer.
+// A project's Members and Roles pages. They offer a write only where `access/my-permissions` allows it, and never on what
+// git declares.
 
 type Body = Record<string, unknown>;
 
@@ -125,7 +122,7 @@ test('Members lists each principal by name with its key to copy, and adds, chang
 	await expect(gina).toContainText('member');
 	await expect(gina).not.toContainText(GINA);
 	await expect(gina.getByRole('button', { name: `Copy ${GINA}` })).toBeVisible();
-	// A machine by its ServiceAccount's name, its key behind the copy control; no name is asked for it.
+	// A ServiceAccount's name is in its key, so the catalog is not asked for it.
 	const machine = rows.filter({ hasText: 'rask-operator' });
 	await expect(machine.getByRole('button', { name: `Copy ${SA}` })).toBeVisible();
 	await expect(machine).not.toContainText('system:serviceaccount');
@@ -135,15 +132,14 @@ test('Members lists each principal by name with its key to copy, and adds, chang
 	expect(asked).not.toContain(SA);
 	expect(new Set(asked).size).toBe(asked.length);
 
-	// What the reader may do here was asked once, for the project, in one batch.
+	// One request asks for everything that the page needs to know.
 	const judged = await callsTo(page, '/management/v1/access/my-permissions');
 	expect(judged).toHaveLength(1);
 	expect(judged[0]?.body).toEqual({
 		items: [{ kind: 'project', id: 'acme', relations: ['can_grant_admin', 'can_grant_member'] }],
 	});
 
-	// Add, found in the directory by name.
-	// The design system's combobox: found by name in the directory, picked from its list.
+	// Search by name in the directory.
 	await page.getByRole('combobox', { name: 'Member to add', exact: true }).click();
 	await page.getByLabel('Member to add: search').fill('nils');
 	await page.getByRole('option', { name: /Nils Holm/ }).click();
@@ -153,7 +149,7 @@ test('Members lists each principal by name with its key to copy, and adds, chang
 	await page.getByRole('button', { name: 'Add member' }).click();
 	await expect(page.getByTestId('members-message')).toHaveText('Added dex~nils as member.');
 
-	// Change rung: the other rung granted, then this one revoked.
+	// The new level is granted before the old one is revoked.
 	await gina.getByRole('button', { name: `Make ${GINA} admin` }).click();
 	await expect(page.getByTestId('members-message')).toHaveText('Changed to admin.');
 
@@ -170,7 +166,6 @@ test('Members lists each principal by name with its key to copy, and adds, chang
 		['DELETE', { user: `user:${GINA}`, relation: 'member' }],
 	]);
 
-	// The bell names the principal with its key to copy.
 	await page.getByRole('button', { name: /^Activity/ }).click();
 	const entry = page
 		.locator('[data-slot="activity-entry"]')
@@ -183,7 +178,7 @@ test('a member git declares is marked so and offers no write control', async ({ 
 	const olle = page.getByTestId('member-row').filter({ hasText: 'Olle Ås' });
 	await expect(olle).toContainText('Declared in git');
 	await expect(olle.getByRole('button', { name: /^(Make|Remove) / })).toHaveCount(0);
-	// Its neighbour, not declared, keeps its controls: the page did judge the reader allowed.
+	// Gina's row keeps its buttons, so Olle's lack them because of git and not because the reader may not write.
 	const gina = page.getByTestId('member-row').filter({ hasText: 'Gina Ek' });
 	await expect(gina.getByRole('button', { name: `Remove ${GINA} as member` })).toBeVisible();
 });
@@ -248,9 +243,7 @@ test('a reader the self-view refuses sees the people and no write control', asyn
 		'can_create_role',
 		'can_read_assignments',
 	]);
-	// The names door names a plain member only role assignees, themselves, and the members of projects
-	// they are a security admin of: Gina is in role stewards, so her name is this reader's to see, and
-	// the ServiceAccount, in no role, is named from its key alone.
+	// The catalog tells a plain member the names of people who hold a role, as Gina does.
 	await page.request.post(`${MOCK_CATALOG}/__mock/names`, {
 		data: { bearer: token, names: { [GINA]: { display_name: 'Gina Ek', email: null } } },
 	});
@@ -294,14 +287,13 @@ test('Members, Roles and Access use the width at 1440 px, and their body text is
 		await page.goto(path);
 		const content = page.getByTestId(region);
 		await expect(content).toBeVisible();
-		// The page's column spans the content area less its padding, with no narrow cap.
+		// The page uses the whole width except its padding.
 		const [column, main] = await Promise.all([
 			content.boundingBox(),
 			page.locator('#main-content').boundingBox(),
 		]);
 		expect(column!.width, path).toBeGreaterThan(main!.width - 80);
-		// Body text: every paragraph and table cell that holds words. Uppercase labels and table heads
-		// are labels, not body, and keep the design system's label size.
+		// Labels and table heads may be smaller than 13 px, so they are left out.
 		const small = await content.evaluate((root) =>
 			[...root.querySelectorAll('p, td, li')]
 				.filter((el) => el.textContent?.trim())

@@ -1,5 +1,4 @@
 <script lang="ts" module>
-	/** The table's settings, each a panel the Settings menu opens. */
 	export type SettingsSection =
 		| 'columns'
 		| 'properties'
@@ -11,15 +10,12 @@
 </script>
 
 <script lang="ts">
-	// The table's one Settings menu: every write the table page offers lives behind it, so the page itself reads
-	// first. Each item opens its own panel at the page's side, holding the section that owns that write; the last
-	// group is the destructive one (rename, protection, deregister, drop), each destroying action asking for the
-	// table's name, typed. A panel's draft lives while it is open: closing it, or opening another, starts afresh.
+	// The Settings menu of a table's page. Each item opens a side panel, and closing it drops what was typed there.
 	import * as DropdownMenu from '@ui-kit/core/dropdown-menu';
 	import * as Sheet from '@ui-kit/core/sheet';
 	import { Button } from '@ui-kit/core/button';
 	import { Settings } from '@lucide/svelte';
-	import type { Policy } from '#lib/policies.ts';
+	import type { EffectivePolicy, Policy } from '#lib/policies.ts';
 	import type { Scope } from '#lib/scope.ts';
 	import TableProperties from '../TableProperties.svelte';
 	import DangerZone from './DangerZone.svelte';
@@ -38,6 +34,7 @@
 		propertiesReady,
 		indexes,
 		policy,
+		effectivePolicy,
 		policyUnavailable,
 		onchanged,
 	}: {
@@ -45,10 +42,11 @@
 		scope: Scope;
 		fields: SchemaField[];
 		tableMeta: Record<string, string>;
-		/** Whether this visit has read the table good, so a properties editor may be seeded from it. */
+		/** False while `tableMeta` may be an earlier visit's answer, which the properties editor must not start from. */
 		propertiesReady: boolean;
 		indexes: { index_name?: string; columns?: string[]; index_type?: string | null }[];
 		policy: Policy | null;
+		effectivePolicy: EffectivePolicy | null;
 		policyUnavailable: boolean;
 		onchanged: () => Promise<void>;
 	} = $props();
@@ -71,7 +69,7 @@
 		indexes: { title: 'Indexes', description: 'The indexes on the table, and dropping one.' },
 		maintenance: {
 			title: 'Maintenance policy',
-			description: 'How often the table is compacted and how long old versions are kept.',
+			description: 'How often the table is maintained and how long old versions are kept.',
 		},
 		danger: {
 			title: 'Rename, protect or drop',
@@ -137,7 +135,7 @@
 				{:else if section === 'indexes'}
 					<IndexesSection {table} {indexes} {onchanged} />
 				{:else if section === 'maintenance'}
-					<MaintenanceSection {table} {policy} {policyUnavailable} {onchanged} />
+					<MaintenanceSection {table} {policy} {effectivePolicy} {policyUnavailable} {onchanged} />
 				{:else if section === 'danger'}
 					<DangerZone {table} {scope} />
 				{/if}

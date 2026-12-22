@@ -1,13 +1,6 @@
 <script lang="ts">
-	// Who a member, an assignment, a grant or a check is about: the console's one person picker, the
-	// design system's combobox (`@ui-kit/core/combobox`). It offers, as the caller asks, the project's
-	// roles and members as the catalog names them, and the principal directory for a reader the catalog
-	// lets search it (whoever may grant): by name, email or key. Whatever is typed is offered as itself
-	// too, so a principal key pasted (`dex~<sub>`, `kubernetes~…`) or a userset (`role:<id>#assignee`) is
-	// always a choice. With nothing to offer (no directory, no project), it is a plain field for that key.
-	// The value is what the doors take back verbatim: a member's stored `user:<principal>`, a role's
-	// `role:<id>#assignee`, a found principal's key, or the text typed. A read or search the catalog
-	// refuses offers nothing of its own, and a refused people read says why on one line.
+	// Picks a person, a machine or a role. It offers a project's roles and members, the people the directory finds, and
+	// always the text as typed, so that a key can be pasted. With nothing to offer it is a plain text field.
 	import { onDestroy } from 'svelte';
 	import * as Combobox from '@ui-kit/core/combobox';
 	import { Input } from '@ui-kit/core/input';
@@ -25,14 +18,13 @@
 		searchable = false,
 		project,
 	}: {
-		/** The principal key, user string or userset the form sends. */
+		/** As the catalog takes it: a principal key, `user:<key>` or `role:<id>#assignee`. */
 		value?: string;
-		/** The field's accessible name ("Member to add", "Grant to"). */
 		label: string;
-		/** Whether to offer the directory: the reader may grant here. */
+		/** Offers the directory, which the catalog answers only to someone who may grant. */
 		searchable?: boolean;
-		/** The project whose roles and members are offered; `null` when the object belongs to none the
-		 *  reader can name (said on one line); absent when none is offered. */
+		/** Whose roles and members to offer: `null` when the reader cannot see the object's project, absent to offer
+		 *  none. */
 		project?: string | null;
 	} = $props();
 
@@ -43,8 +35,7 @@
 	const members = $derived(membersRead?.current);
 	const roles = $derived(rolesRead?.current);
 
-	/** The project's roles, then its members, one row per subject; a subject holding both rungs is one
-	 *  row naming both. */
+	/** The project's roles, then its members, each once. */
 	const people = $derived.by((): Row[] => {
 		const roleRows = (roles?.ok ? roles.data : []).map((r) => ({
 			value: roleSubject(r),
@@ -62,7 +53,7 @@
 		Boolean(project) && (members === undefined || roles === undefined),
 	);
 
-	/** Why the project's people are not all offered, or `null` when both reads answered. */
+	/** Why the project's people are not all offered. */
 	const note = $derived.by((): string | null => {
 		if (project === undefined) return null;
 		if (project === null) return 'This object belongs to no project you can see, so paste an id.';
@@ -76,14 +67,11 @@
 			: `Project ${project} does not list ${refused.join('; ')}. Paste an id for anyone else.`;
 	});
 
-	/** A list to pick from: the directory, or a project's people (offered even before, or without, any
-	 *  answer, so the field is the same control however the reads go). */
 	const offers = $derived(searchable || Boolean(project));
 
 	let open = $state(false);
-	/** What is typed in the search field. */
 	let typed = $state('');
-	/** The text searched, settled a moment after typing stops, so a word typed asks once. */
+	/** The text searched for: what was typed, once typing has stopped for a moment. */
 	let term = $state('');
 	let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -96,12 +84,11 @@
 
 	onDestroy(() => clearTimeout(timer));
 
-	// The read and its answer are two deriveds: state a derived creates is not tracked by that same
-	// derived, so one that created the read and read its answer would never see the answer land.
+	// The read and its answer are separate deriveds, because a derived does not track the state of a read that it
+	// created itself.
 	const directory = $derived(searchable && term !== '' ? searchPrincipals(term) : null);
 	const found = $derived(directory?.current);
-	// Hits are for the text typed only once typing has settled on it: until then the last text's hits are
-	// gone, so Enter never picks someone the new text would not find.
+	// While the reader types, the last text's hits are hidden, so that Enter cannot pick one of them.
 	const wanted = $derived(typed.trim().length >= 2 ? typed.trim() : '');
 	const settled = $derived(term === wanted);
 	const hits = $derived(settled && found?.ok ? found.data : []);
@@ -114,7 +101,6 @@
 			: people.filter((p) => `${p.label} ${p.value}`.toLowerCase().includes(text.toLowerCase())),
 	);
 
-	/** What the trigger shows: the chosen row's words, else the value as typed. */
 	const shown = $derived(people.find((p) => p.value === value)?.label ?? value);
 
 	function choose(next: string): void {

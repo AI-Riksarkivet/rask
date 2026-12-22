@@ -1,8 +1,4 @@
-/**
- * What a drop dialog says about recovery, read when the dialog opens: the warehouse's delete profile
- * for the object about to be dropped (`deleteProfileOf`), as a `DropRecovery`. One read at a time
- * answers: a dialog opened for another object, or opened again, retires the answer still in flight.
- */
+/** What a drop dialog says about recovery. Call `load` when it opens; a later call drops the answer still out. */
 import { deleteProfileOf, dropRecovery, type DropRecovery } from './drop-recovery';
 
 export class DropRecoveryRead {

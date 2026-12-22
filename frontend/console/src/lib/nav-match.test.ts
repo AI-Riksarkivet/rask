@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { exact, norm, seg, under } from './nav-match.ts';
 
-// The matchers the sidebar's rows are built with.
 describe('PageNav matchers', () => {
 	it('seg: matches the exact route and anything nested under it', () => {
 		const m = seg('/catalog/tables');

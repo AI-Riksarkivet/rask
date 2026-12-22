@@ -1,21 +1,19 @@
 import { expect, test, type Page } from '@playwright/test';
 import { mockMe, signIn, TOKEN } from './session';
 import { MOCK_CATALOG } from './ports';
+import { tableStats } from '../table-stats';
 
-// A table's Lineage tab, through the built app: the catalog's `upstream` and `downstream` answers
-// seeded on the mock catalog and drawn as one graph, each table a link to its page, a table reached
-// only through a hidden one drawn on a broken edge, the door's `complete: false` said in words, and a
-// door's refusal stated beside what the other door answered.
+// A table's Lineage tab, which draws the catalog's `upstream` and `downstream` answers as one graph.
 
-const TABLE = 'db1%24t'; // the id as it reaches the catalog: encodeURIComponent('db1$t')
+const TABLE = 'db1%24t'; // `db1$t` in a URL
 
 const DETAIL_ROUTES = {
 	[`POST /v1/table/${TABLE}/describe`]: {
 		version: 4,
 		location: 's3://lance-catalog/db1$t',
-		schema: { fields: [{ name: 'id', type: 'int64', nullable: false }] },
+		schema: { fields: [{ name: 'id', type: { type: 'int64' }, nullable: false }] },
 	},
-	[`POST /v1/table/${TABLE}/stats`]: { num_rows: 1, total_bytes: 10, num_indices: 0 },
+	[`POST /v1/table/${TABLE}/stats`]: tableStats(1, 10),
 	[`POST /v1/table/${TABLE}/tags/list`]: { tags: {} },
 	[`POST /v1/table/${TABLE}/branches/list`]: { branches: {} },
 	[`POST /v1/table/${TABLE}/index/list`]: { indexes: [] },
@@ -94,11 +92,10 @@ test('draws what the table was written from, links each table, marks a hidden pa
 		'This picture is incomplete',
 	);
 
-	// The step carries its commit: the job, the version written, the run.
 	const step = lineage.locator('[data-slot="lineage-step"]', { hasText: 'clean-orders' });
 	await expect(step).toContainText('clean-orders · v4');
 	await expect(step).toContainText('run 0198c3a1-run');
-	// The table reached only through a hidden one is joined by a broken edge that names nothing of it.
+	// The way to this table leads through one that the reader may not see. The dashed line must not name that one.
 	await expect(
 		page.locator('[data-slot="lineage-step"]', { hasText: 'through a table you cannot see' }),
 	).toHaveCount(1);

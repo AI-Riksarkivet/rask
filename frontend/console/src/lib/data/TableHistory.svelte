@@ -1,25 +1,6 @@
 <script lang="ts">
-	// #113 the commit log — one scannable table answering what changed and when, for every version
-	// of a catalog table. It replaces the old three-column "Versions, branches & tags" block, which showed
-	// `version | committed | manifest` for the newest ten and hid the rest.
-	//
-	// Where each column comes from, and why it can only come from there:
-	//  · WHAT — Lance's own transaction log (`GET /management/v1/table/{id}/history`). Its `operation` is the FORMAT's
-	//    vocabulary (`Overwrite`/`Append`/`Delete`/`Update`/`Merge`/`Rewrite`/`CreateIndex`/`Restore`), and
-	//    its detail fields are whatever that operation carries — absent, not null, when it does not. So
-	//    "what changed" is rendered from the keys present (see `summarizeChange`), never from a switch on
-	//    the operation name.
-	//  · WHEN — the row's own `timestamp`, an aware UTC time (rendered `…Z`); one carrying no offset is shown
-	//    verbatim, never handed to `new Date()` (`committedAt`).
-	//  · WHO and WHICH RUN — the commit the catalog recorded behind the version (`author`, `job`,
-	//    `job_namespace`, `run_id` on the same row, ADR 0231): the log asks nothing per row.
-	//
-	// The rows themselves come from the FORMAT: the versions the log reports are the only versions that
-	// exist. It is read a page at a time, newest first, and an older page on the reader's ask, following the
-	// door's `page_token`.
-	//
-	// This file holds the read, the filters and the selection; the table view is `CommitLogTable`, the
-	// selected commit's fields and actions `CommitPanel`, and the branches and tags `TableRefs`.
+	// The Versions tab: the commits of a table's main branch, newest first and a page at a time, with filters, and the
+	// table's branches and tags. The commit selected is in the URL, as `?version=` and `?branch=`.
 	import * as Alert from '@ui-kit/core/alert';
 	import { Button } from '@ui-kit/core/button';
 	import { Checkbox } from '@ui-kit/core/checkbox';
@@ -30,7 +11,7 @@
 	import { page } from '$app/state';
 	import CommitLogTable from './CommitLogTable.svelte';
 	import CommitPanel from './CommitPanel.svelte';
-	import { committedAt, isSchemaChange, summarizeChange, type LogRow } from './history';
+	import { committedAt, summarizeChange, type LogRow } from './history';
 	import { fetchTableLog, LOG_PAGE_SIZE } from './remote/catalog.api';
 	import SchemaDiff from './table-detail/SchemaDiff.svelte';
 	import TableRefs from './TableRefs.svelte';
@@ -46,16 +27,14 @@
 		table: string;
 		tags: [string, { version?: number; branch?: string | null }][];
 		branches: [string, { createAt?: number; manifestSize?: number | null }][];
-		/** The version the page believes is current, for the restore staleness check. */
+		/** The newest version the page has read. */
 		currentVersion: number | null;
-		/** Reload the page's aggregate after a write (a restore/tag/branch changes it). */
+		/** After a restore, or a write to a tag or a branch; the caller must read the table again. */
 		onchange: () => void;
 	} = $props();
 
-	// The log, a page at a time through the read layer: the first page, then each older page the reader
-	// asked for, held per (table, page token). The reads and their answers are separate deriveds, since a
-	// derived does not track the state of a read it created itself. A payload that drifts from the
-	// contract rejects; say so — rendering from a half-understood payload is how a log starts lying.
+	// The reads and their answers are separate deriveds, because a derived does not track the state of a read that it
+	// created itself.
 	let olderTokens = $state<string[]>([]);
 	const pageReads = $derived([
 		fetchTableLog({ table }),
@@ -65,7 +44,7 @@
 	const loading = $derived(pageReads.some((read) => read.loading));
 	const answer = $derived(first?.error === undefined ? first?.current : undefined);
 	const failure = $derived(pageReads.find((read) => read.error !== undefined)?.error);
-	/** Every page read so far, in order, while each answered; the rows stop at the first that did not. */
+	/** The pages read, up to the first that failed. */
 	const pages = $derived.by(() => {
 		const answered = [];
 		for (const read of pageReads) {
@@ -76,7 +55,7 @@
 		return answered;
 	});
 	const history = $derived(pages.length > 0 ? pages.flatMap((p) => p.versions) : null);
-	/** Where the log continues below the oldest page read; `null` once the oldest version is read. */
+	/** The next older page; `null` when there is none, or while a page is out. */
 	const nextToken = $derived(
 		pages.length === pageReads.length ? (pages.at(-1)?.page_token ?? null) : null,
 	);
@@ -89,7 +68,7 @@
 	const historyDrift = $derived(
 		failure === undefined ? null : `history response drifted from the contract: ${String(failure)}`,
 	);
-	/** Read the log again from its newest page; a failure is held on the read and rendered from there. */
+	/** Reads the newest page again and drops the older ones. A failure is shown from the read. */
 	function reloadLog(): Promise<void> {
 		olderTokens = [];
 		return (first?.refresh() ?? Promise.resolve()).catch(() => undefined);
@@ -106,7 +85,6 @@
 		}, {}),
 	);
 
-	// The log's rows are the versions the FORMAT reports, newest first, as the log's pages answered them.
 	const rows = $derived(
 		(history ?? []).map((txn): LogRow => ({
 			version: txn.version,
@@ -120,11 +98,10 @@
 			refs: tagsByVersion[txn.version] ?? [],
 			operation: txn.operation ?? null,
 			change: summarizeChange(txn),
-			schemaChange: isSchemaChange(txn),
+			schemaChange: txn.schema_set === true,
 		})),
 	);
 
-	// ── filters (the payoff of having an operation column at all) ──
 	let opFilter = $state('');
 	let schemaOnly = $state(false);
 	let search = $state('');
@@ -138,7 +115,6 @@
 		return Object.entries(counts).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
 	});
 
-	// The operation filter is one state strip: one filter at a time, none pressed is every commit.
 	const opItems = $derived(opCounts.map(([op, n]) => ({ value: op, label: op, count: n })));
 	const haystack = (row: LogRow): string =>
 		[
@@ -161,10 +137,6 @@
 		}),
 	);
 
-	// ── selection: the row's run, actions and raw fields hang off the selected commit (`CommitPanel`), so
-	// a dense log stays scannable and the detail has room. The selection is the page's address
-	// (`?version=`, and `?branch=` for a commit on a branch), so a lineage edge, an input of another run
-	// and a shared link each open one commit. ──
 	const selectedVersion = $derived.by((): number | null => {
 		const wanted = page.url.searchParams.get('version');
 		if (wanted === null || !/^\d+$/.test(wanted)) return null;
@@ -176,8 +148,7 @@
 			? (filtered.find((r) => r.version === selectedVersion) ?? null)
 			: null,
 	);
-	/** A selected commit the log does not list: one on a branch (the log is main's), or one older than
-	 *  the newest commits read. Its run is still the catalog's to answer. */
+	/** The commit selected is on another branch, or older than the pages read. Its run can still be shown. */
 	const unlisted = $derived(
 		selectedVersion !== null &&
 			(selectedBranch !== undefined ||
@@ -261,7 +232,6 @@
 			</Alert.Title>
 		</Alert.Root>
 	{/if}
-	<!-- Without the commit log there are no rows, so no operation to filter by and no schema toggle. -->
 	{#if history !== null && opItems.length > 0}
 		<StateStrip
 			items={opItems}
@@ -314,8 +284,7 @@
 		</Button>
 	{/if}
 	{#if restoreNote}
-		<!-- The advisory outlives the panel: a successful restore closes the selection, and "this write was
-		     NOT checked against the current tip" is exactly the sentence that must not vanish with it. -->
+		<!-- Outside the panel, which a restore closes. -->
 		<Alert.Root variant="info" size="sm"><Alert.Title>{restoreNote}</Alert.Title></Alert.Root>
 	{/if}
 	{#if selected}

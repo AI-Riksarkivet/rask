@@ -5,12 +5,7 @@ import { MOCK_CATALOG } from '../ports';
 import { contrastRatios } from '../contrast';
 import { pasteSubject } from '../principal-field';
 
-// `/projects/<p>` — ONE project's Overview, the place a reader is in (ADR 0236): the project is the
-// TOP of the hierarchy and every page below it is under its path. Its read is a `query` running in the browser, so the catalog answer is seeded
-// on the mock rather than `page.route`d.
-//
-// The drill-down goes DOWN a rung at the project→warehouse step: every warehouse the hierarchy draws
-// links to its `/projects/acme/warehouses/<id>` page, which this file pins.
+// A project's Overview: its admins, its hierarchy, its labels and its latest commits.
 
 const DETAIL = {
 	project: 'acme',
@@ -40,12 +35,10 @@ test('the summary lists its effective admins and no warehouse table of its own',
 	await expect(page.getByRole('heading', { name: 'acme', exact: true })).toBeVisible();
 	await expect(page.getByRole('heading', { name: 'Admins', exact: true })).toBeVisible();
 
-	// The Warehouses tab lists the warehouses with their controls, and the hierarchy and the sidebar's
-	// tree draw them: the summary prints no second list of the same rows.
+	// The warehouses have a tab of their own.
 	await expect(page.getByRole('heading', { name: 'Warehouses', exact: true })).toHaveCount(0);
 
-	// The effective admins: a person by their principal key, what a grant names, and a userset
-	// (`role:<id>#assignee`) whole — a real grant that must not be flattened into a plain user.
+	// An admin can be a person or everyone who has a role (`role:<id>#assignee`).
 	await expect(page.getByText('alice', { exact: true })).toBeVisible();
 	await expect(page.getByText('user:alice', { exact: true })).toHaveCount(0);
 	await expect(
@@ -63,8 +56,8 @@ test('every rung of the hierarchy graph reads against its own box, in dark and i
 	await page.goto('/projects/acme');
 	await expect(page.getByRole('link', { name: /^namespace gold/ })).toBeVisible();
 	await page.addStyleTag({ content: '* { transition: none !important; }' });
-	// Each mode as a person picks it, through the account menu: the canvas follows the appearance, so
-	// flipping the class on <html> alone is not what a reader does.
+	// Switched through the menu: the graph takes its mode from the `appearance` store, which a class set on `<html>` does not
+	// change.
 	const modes: boolean[] = [];
 	for (const step of ['as loaded', 'toggled']) {
 		if (step === 'toggled') {
@@ -81,7 +74,6 @@ test('every rung of the hierarchy graph reads against its own box, in dark and i
 		for (const name of names)
 			expect(name.ratio, `${name.text} node, dark=${dark}`).toBeGreaterThanOrEqual(4.5);
 	}
-	// The two passes measured the two modes, not one mode twice.
 	expect(new Set(modes).size).toBe(2);
 });
 
@@ -108,7 +100,7 @@ test('the hierarchy graph is drawn whole inside its box at a readable zoom, unde
 		await expect(page.locator('[data-slot="hierarchy-node"]', { hasText: 'notes_b' })).toHaveCount(
 			1,
 		);
-		// The project's summary is on the first screen.
+		// Visible without scrolling.
 		for (const heading of ['Admins']) {
 			const box = await page.getByRole('heading', { name: heading, exact: true }).boundingBox();
 			expect(box, `${heading} at ${viewport.width}px`).not.toBeNull();
@@ -116,7 +108,7 @@ test('the hierarchy graph is drawn whole inside its box at a readable zoom, unde
 				viewport.height,
 			);
 		}
-		// Every node and every edge lies inside the graph's box once the view has framed it.
+		// Every node and edge lies inside the graph's box.
 		await expect
 			.poll(
 				() =>
@@ -140,8 +132,7 @@ test('the hierarchy graph is drawn whole inside its box at a readable zoom, unde
 				{ message: `drawn outside the box at ${viewport.width}px` },
 			)
 			.toEqual([]);
-		// …at a zoom a label reads at: near its natural size at a desktop width, never fitted by
-		// shrinking the whole fan-out. A phone draws it smaller; the zoom it gets is recorded.
+		// The names must stay readable, so the graph may not be made much smaller to fit.
 		const zoom = await page
 			.locator('[data-slot="project-hierarchy"] .svelte-flow__viewport')
 			.evaluate((el) => new DOMMatrixReadOnly(getComputedStyle(el).transform).a);
@@ -157,7 +148,6 @@ test('each warehouse the hierarchy draws links to its catalog page', async ({ pa
 		const node = page.locator('[data-slot="hierarchy-node"]', { hasText: id });
 		await expect(node).toHaveAttribute('href', `/projects/acme/warehouses/${id}`);
 	}
-	// The trail starts at the project: the project IS this page.
 	const crumbs = page.getByRole('navigation', { name: 'Breadcrumb' }).locator('li');
 	await expect(crumbs).toHaveText(['acme']);
 });
@@ -165,7 +155,7 @@ test('each warehouse the hierarchy draws links to its catalog page', async ({ pa
 test('a project the reader cannot see reads as missing or not theirs, never as an empty project', async ({
 	page,
 }) => {
-	// The catalog answers a non-member exactly as it answers a missing project: 404, code 1.
+	// The catalog gives somebody who is not a member the same 404 as for a project that does not exist.
 	await page.route('**/api/catalog/management/v1/projects/secret', (route) =>
 		route.fulfill({
 			status: 404,
@@ -183,13 +173,12 @@ test('a project the reader cannot see reads as missing or not theirs, never as a
 	await expect(
 		page.getByText('that you can see: it does not exist, or you hold no grant on it.'),
 	).toBeVisible();
-	// Nothing is read for a project that is not there: no policies, no events.
 	expect(sent.filter((p) => p.endsWith('/projects/secret/policies'))).toEqual([]);
 	expect(sent.filter((p) => p.endsWith('/management/v1/events'))).toEqual([]);
 	await expect(
 		page.getByTestId('project-not-visible').locator('code', { hasText: 'secret' }),
 	).toBeVisible();
-	// An honest answer, not a project that looks like it has nothing in it.
+	// The page must not look like a project without admins.
 	await expect(page.getByRole('heading', { name: 'Admins' })).toHaveCount(0);
 });
 
@@ -200,8 +189,7 @@ test('a visit to a project reads the project once', async ({ page }) => {
 		if (new URL(req.url()).pathname.endsWith('/management/v1/projects/acme')) reads.push(req.url());
 	});
 	await page.goto('/projects/acme');
-	// The latest commits are the page's last read, made after the project's; the sidebar's tree reads
-	// the same answer rather than asking again.
+	// The latest commits are the page's last read.
 	await expect(page.getByTestId('project-commits')).toBeVisible();
 	await expect(
 		page.getByTestId('project-tree').getByRole('treeitem', { name: 'acme-wh' }),
@@ -219,7 +207,6 @@ test('a project admin defines a label on the project page, and evolves it', asyn
 	await form.getByLabel('Label name').fill('sensitivity');
 	await form.getByLabel('Label kind').click();
 	await page.getByRole('option', { name: 'one of a list' }).click();
-	// Nothing to submit until the label says what it applies to and what values it allows.
 	await expect(form.getByRole('button', { name: 'Define label' })).toBeDisabled();
 	await form.getByLabel('Allowed values').fill('internal, restricted');
 	await form.getByLabel('Label description').fill('How tightly the data is held');
@@ -231,7 +218,7 @@ test('a project admin defines a label on the project page, and evolves it', asyn
 	await expect(row).toContainText('internal, restricted');
 	await expect(row).toContainText('How tightly the data is held');
 
-	// Evolving it may only grow it: the kind is fixed, and it may now apply to namespaces too.
+	// The kind of a label is fixed. Its scope and its values can only grow.
 	await row.getByRole('button', { name: 'Evolve label sensitivity' }).click();
 	const evolve = labels.getByRole('form', { name: 'Evolve label sensitivity' });
 	await expect(evolve.getByLabel('Label kind')).toBeDisabled();
@@ -306,8 +293,14 @@ test('a project admin reviews, grants and revokes access on the project’s Acce
 
 	await pasteSubject(page, access, 'Grant to', 'dex~bob');
 	await access.getByLabel('Access level to grant').click();
-	// Exactly the rungs the project's grant door takes.
-	await expect(page.getByRole('option')).toHaveText([/^describer/, /^modifier/, /^decider/]);
+	// A project takes no other levels.
+	await expect(page.getByRole('option')).toHaveText([
+		/^describer/,
+		/^modifier: may read, write, change and drop everything in the project’s warehouses, not/,
+		/^security_admin: may manage the project’s roles/,
+		/^role_creator: may make roles/,
+		/^decider/,
+	]);
 	await page.getByRole('option', { name: /^describer/ }).click();
 	await access.getByRole('button', { name: 'Grant', exact: true }).click();
 	await expect(access.getByTestId('grant-result')).toHaveText('describer granted to dex~bob.');

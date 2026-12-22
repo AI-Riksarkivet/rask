@@ -1,7 +1,5 @@
 <script lang="ts">
-	// One control event, as every list of them prints it: the action, the object by its name, for a
-	// grant the access level and the subject it names, the actor, and the full local date and time with
-	// its zone. Each principal is its key, the form the access doors take back, on one line.
+	// One governance event, as every list of them shows it.
 	import { formatZoned } from '@ui-kit/core/utils';
 	import { Subject } from '#lib/access/identity/index.ts';
 	import { principalKey } from '#lib/access/principal.ts';
@@ -12,8 +10,6 @@
 	const grant = $derived(grantDetail(event));
 </script>
 
-<!-- One row on a desktop (action, object, time) with who beneath the object; one column below 861 px,
-     the time last. -->
 <li
 	class="border-border/45 text-muted-foreground grid grid-cols-1 items-baseline gap-x-3 gap-y-0.5 border-b py-1.5 text-[0.8125rem] min-[861px]:grid-cols-[9rem_minmax(0,1fr)_auto]"
 >
@@ -24,9 +20,7 @@
 	<time class="font-mono whitespace-nowrap max-[860px]:order-last" datetime={event.occurred_at}
 		>{formatZoned(event.occurred_at)}</time
 	>
-	<!-- Who: the grant's subject and the actor share the row beneath, each on one line, so a key has
-	     the width of the list rather than a fifth of it and is cut only where that room ends. Each
-	     principal keeps its introducing words whole, and its key takes the rest of the line. -->
+	<!-- On a row of its own, so a long principal key has the width of the list. -->
 	<span class="flex min-w-0 flex-wrap gap-x-4 min-[861px]:col-span-2 min-[861px]:col-start-2">
 		{#if grant}
 			<span class="flex max-w-full min-w-0 items-baseline gap-1">

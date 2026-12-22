@@ -1,22 +1,14 @@
 import type { BrowserContext } from '@playwright/test';
 import { AUTH_ON } from './ports';
 
-// Sign the e2e browser context in. The estate pages' preview runs auth-ON (it serves a config naming
-// the mock issuer), because the whole surface keys off `/management/v1/me`: the estate-admin create door,
-// the membership gallery and one project's overview all read an identity, and an identity needs a
-// bearer. `signIn` tells the mock issuer who to sign in as; the console's real PKCE round trip then
-// hands that bearer to every API call.
-//
-// The mock catalog derives NO identity from the token: each spec SEEDS the `me` it is testing under its
-// bearer. The prefixes below are naming, not behaviour — they keep a ledger dump readable.
+// Signs a test in on the origin of the project and settings pages. The mock catalog there takes no identity from the
+// token, so each test seeds its own answer to `GET /management/v1/me`.
 export const TOKEN = {
 	admin: 'e2e-token:admin',
 	member: 'e2e-token:member',
 } as const;
 
-/** The frozen `/management/v1/me` shape of an ESTATE ADMIN — the only identity the create affordance renders for.
- *  `projects: []` on purpose: an estate admin's gallery comes from the estate listing, not memberships,
- *  so a spec that wants memberships states them itself (`{...ME_ADMIN, projects: [...]}`). */
+/** An estate admin who is a member of no project. */
 export const ME_ADMIN = {
 	sub: 'alice',
 	name: 'Alice',
@@ -26,8 +18,7 @@ export const ME_ADMIN = {
 	projects: [] as Array<{ project: string; role: 'admin' | 'member' }>,
 };
 
-/** A bob-shaped identity: verified, but WITHOUT the estate-admin privilege. Its gallery is the projects
- *  it reaches (its memberships, and the projects of the warehouses it sees), and its create is disabled. */
+/** A reader who is no estate admin. */
 export const ME_MEMBER = {
 	sub: 'bob',
 	name: 'Bob',
@@ -37,13 +28,8 @@ export const ME_MEMBER = {
 	projects: [{ project: 'acme', role: 'member' }],
 };
 
-/**
- * Sign the e2e browser context in with a given bearer.
- *
- * The bearer is what the catalog sees — every read and write this surface makes carries it — so it is
- * also the key the mock catalog files this test's seeds and ledger under. Specs mint one per test
- * (`${TOKEN.admin}:${testInfo.testId}`) so the fullyParallel suite shares no mutable mock state.
- */
+/** The mock issuer will answer this browser context with `token`. The mock catalog keeps its state per token and the tests
+ *  run in parallel, so use one per test: `${TOKEN.admin}:${testInfo.testId}`. */
 export async function signIn(
 	context: BrowserContext,
 	{ token = TOKEN.admin, origin = AUTH_ON }: { token?: string; origin?: string } = {},

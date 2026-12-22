@@ -2,14 +2,14 @@ import { describe, expect, it } from 'vitest';
 
 import { query } from './reads.svelte';
 
-/** A read whose every start waits for the test to answer it, in whatever order the test chooses. */
+/** A read that waits for the test to answer each of its starts, in any order. */
 function heldRead() {
 	const answer: ((value: string) => void)[] = [];
 	const read = query(() => new Promise<string>((resolve) => answer.push(resolve)));
 	return { read, answer };
 }
 
-/** Let every pending promise callback run: a read starts after its input is validated. */
+/** Lets pending promises finish. A read starts only after its input has been validated. */
 const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe('query', () => {
@@ -97,5 +97,28 @@ describe('visit', () => {
 
 		expect(visit.settled).toBe(true);
 		expect(visit.current).toBe('just read');
+	});
+});
+
+describe('a refresh nobody waits for', () => {
+	it('that fails is kept as the read’s error and is no unhandled rejection', async () => {
+		const unhandled: unknown[] = [];
+		const note = (reason: unknown): void => void unhandled.push(reason);
+		process.on('unhandledRejection', note);
+		try {
+			const read = query(async (): Promise<string> => {
+				throw new Error('refused');
+			});
+			void read().refresh();
+			read.refreshIfRead();
+			read.refreshEveryRead();
+			await settle();
+			await settle();
+
+			expect(unhandled).toEqual([]);
+			expect(read().error).toEqual(new Error('refused'));
+		} finally {
+			process.off('unhandledRejection', note);
+		}
 	});
 });

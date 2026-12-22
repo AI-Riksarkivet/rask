@@ -1,8 +1,6 @@
 <script lang="ts">
-	// #75 on-demand GC, the second half of the maintenance section: preview the versions a retention
-	// bound would reclaim (a dry run), then reclaim them behind the table's name, typed. Owner-gated
-	// (can_drop) at the catalog. Its bounds, preview and armed confirm are its own; the parent mounts it
-	// under the detail page's `{#key table}`, so none of them survives a navigation.
+	// Previews which old versions of a table a retention bound would remove, then removes them once the table's name is
+	// typed. Needs `can_drop`.
 	import { Trash2 } from '@lucide/svelte';
 	import * as Alert from '@ui-kit/core/alert';
 	import { Button } from '@ui-kit/core/button';
@@ -24,14 +22,13 @@
 	let gcError = $state<string | null>(null);
 	let gcConfirm = $state(false);
 	const gcHasBound = $derived(gcDays != null || gcKeep != null);
-	/** A preview states what ITS bounds reclaim, and the reclaim sends the current ones: changing either
-	 *  bound drops the preview, so "Reclaim now" is offered only for the bounds that were previewed. */
+	/** Drops the preview, so that nothing is removed under bounds that were not previewed. */
 	function setBound(next: () => void): void {
 		next();
 		gcPreview = null;
 		gcConfirm = false;
 	}
-	/** What the reclaim asks to be typed: the table's own name, its last segment. */
+	/** What must be typed to confirm. */
 	const tableName = $derived(table.slice(table.lastIndexOf(DELIMITER) + 1));
 
 	function gcFail(status: number, detail: string): void {
@@ -51,7 +48,7 @@
 		const bounds = { retention_days: gcDays, retain_versions: gcKeep };
 		try {
 			const res = await previewMaintenance({ table, bounds });
-			// An answer for bounds edited while it was in flight is not the preview of the current ones.
+			// The bounds may have been edited while the preview was out.
 			const current = bounds.retention_days === gcDays && bounds.retain_versions === gcKeep;
 			if (!res.ok) gcFail(res.status, res.detail);
 			else if (current) gcPreview = res.data;
@@ -72,9 +69,9 @@
 			if (res.ok) {
 				gcResult = `Reclaimed ${res.data.old_versions_removed} version(s) · ${formatBytes(res.data.bytes_removed)}.`;
 				gcPreview = null;
-				// Closed on success only: a refusal stays beside the typed name, where it can be read.
+				// Closed only here: a refusal is shown in the dialog.
 				gcConfirm = false;
-				await onchanged(); // GC changed the version set — refresh
+				await onchanged();
 			} else gcFail(res.status, res.detail);
 		} finally {
 			gcBusy = false;

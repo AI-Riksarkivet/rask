@@ -1,9 +1,6 @@
 <script lang="ts">
-	// Retiring a tenant: the project page's danger zone and the confirm it opens. Last on the page and
-	// fenced off, because it is the one action there that cannot be undone by repeating it. The catalog
-	// is the gate (project `can_administer`), so this renders for anyone who can READ the project and
-	// the refusal is rendered honestly rather than the affordance being guessed at from an identity the
-	// page does not hold.
+	// Deleting a project, and the confirm it opens. It renders for anyone who can read the project; the
+	// catalog refuses a caller without `can_administer`, and the dialog shows the refusal.
 	import { Trash2 } from '@lucide/svelte';
 	import { Button } from '@ui-kit/core/button';
 	import { resolve } from '$app/paths';
@@ -17,14 +14,13 @@
 		declared,
 	}: {
 		project: string;
-		/** How many warehouses still claim the project: each is retired on its own first. */
+		/** How many warehouses the project still has. */
 		warehouses: number;
 		/** Git declares the project, so its delete door answers 403. */
 		declared: boolean;
 	} = $props();
 
-	// The confirm is open only for the project it was opened on, and mounted per project, so a typed
-	// confirmation or a refusal never carries into another project's page.
+	// Held by project, so a typed confirmation never carries into another project's page.
 	let deletingFor = $state<string | null>(null);
 </script>
 
@@ -37,8 +33,6 @@
 		{warehouses === 1 ? 'it' : 'them'} — have to be retired one level at a time first.
 	</p>
 	{#if declared}
-		<!-- Its delete answers 403 for a project git declares, so the control stays on screen,
-		     disabled, with the reason beside it. -->
 		<p class="text-muted-foreground text-[0.8125rem]" id="project-git-reason">
 			{DECLARED_IN_GIT_REASON}
 		</p>
@@ -59,8 +53,6 @@
 		bind:open={() => deletingFor === project, (open) => (deletingFor = open ? project : null)}
 		{project}
 		ondeleted={() => {
-			// The project is gone — this very route's read would 404 on the next tick. Back to the
-			// estate list, re-read from the server so the retired tenant is not still on it.
 			goto(resolve('/projects'), { refreshAll: true });
 		}}
 	/>

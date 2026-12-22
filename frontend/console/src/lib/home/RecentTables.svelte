@@ -1,10 +1,5 @@
 <script lang="ts">
-	// The reader's recent tables: the tables the newest commits they may see wrote, newest first, each
-	// once, with what its newest commit did, who made it and when. It reads the catalog's commit feed
-	// (its widest page, each commit judged per table at the catalog), so it hides nothing the reader may
-	// see and shows nothing they may not; two readers see two different lists. Nothing is kept in the
-	// browser: a table opened here and not written lately is not "recent". Each commit names its author
-	// through the principal names door, as the commit log does.
+	// The tables that the newest commits the reader may see changed, each with its last change.
 	import { formatZoned } from '@ui-kit/core/utils';
 	import * as Alert from '@ui-kit/core/alert';
 	import * as Empty from '@ui-kit/core/empty';
@@ -26,12 +21,10 @@
 	const commits = $derived(commitsRead.current);
 	const warehouses = $derived(warehousesRead.current);
 
-	/** Each table once, with the newest commit that wrote it. */
 	const recent = $derived(commits?.ok ? recentTables(commits.data) : null);
 
-	/** The project a table's page is under: its warehouse's, as the registry names it; `null` for the
-	 *  estate's own. A table whose warehouse the reader cannot list is sent to the estate path, whose
-	 *  page moves it to its project once it reads one. */
+	/** The table's project, or `null` for the estate's own. It is also `null` when the reader cannot list the warehouse;
+	 *  the estate page then moves on to the right project. */
 	function scopeOf(table: string): string | null {
 		const wh = warehouseOf(table);
 		return warehouses?.ok ? (warehouses.data.find((w) => w.id === wh)?.project ?? null) : null;
@@ -71,7 +64,6 @@
 				{#each recent as { table, commit, ended } (table)}
 					<Table.Row>
 						<Table.Cell>
-							<!-- A table its newest change ended has no page to open: its name is said, not linked. -->
 							{#if ended}<span class="font-mono">{catalogPath(table)}</span>{:else}<Link
 									class="font-mono"
 									href={tableHref(scopeOf(table), table)}>{catalogPath(table)}</Link

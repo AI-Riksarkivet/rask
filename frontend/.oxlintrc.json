@@ -17,36 +17,23 @@
 			}
 		],
 
-		// The two Svelte gates the retired ESLint config enforced as errors — kept verbatim.
-		// Keyless {#each} silently re-renders/reorders DOM on mutation; reassigning reactive state
-		// imperatively is the "assigned but not reactive" footgun. Error, not warn, so CI fails.
 		"svelte/require-each-key": "error",
 		"svelte/no-reactive-reassign": "error",
 
-		// OFF, each with its reason. rsvelte's recommended set is generated from the live rule
-		// catalog, so it is the right thing to extend — but it is written for a
-		// components-own-their-CSS codebase, and a few of its rules are actively wrong here. Each is
-		// named rather than dodged by extending a smaller preset, so a fix upstream is a visible edit.
-
-		// Reports every Tailwind utility: it looks for a matching selector in the component's own
-		// <style> block, and a utility class has none BY DESIGN. Cannot be true in this codebase.
+		// Looks for a selector in the component's own <style> block; a Tailwind utility has none.
 		"svelte/no-unused-class-name": "off",
-		// Advises "select by ID instead of class" — the opposite of a utility-CSS convention.
+		// Advises selecting by ID instead of class.
 		"svelte/consistent-selector-style": "off",
-		// Every hit is a RUNTIME-COMPUTED geometry value (LayerChart marks, GSAP transforms,
-		// progress widths). A utility class cannot express a number known only at runtime.
+		// Every hit is a geometry value computed at runtime, which no utility class can express.
 		"svelte/no-inline-styles": "off",
 		"svelte/require-optimized-style-attribute": "off",
 		// Prefers `{const …}`, newer than the `{@const …}` this repo's Svelte compiles.
 		"svelte/no-at-const-tags": "off",
 		// Wants the <script> lang attribute omitted; every component here is lang="ts".
 		"svelte/block-lang": "off",
-		// Carried over from the ESLint config these rules replaced — same rules, same reasons.
 		"svelte/prefer-svelte-reactivity": "off",
-		// Every in-app link and `goto` goes through SvelteKit's `resolve()` (`$app/paths`), which adds
-		// the base path and fills a route id's parameters. The two `-without-base` rules predate it:
-		// they demand the `base` string concatenated by hand, which SvelteKit 3 removes, and they flag
-		// `resolve()` itself, so they cannot both hold. `no-navigation-without-resolve` is the one kept.
+		// The two `-without-base` rules flag SvelteKit's `resolve()` itself, which every in-app link
+		// and `goto` goes through.
 		"svelte/no-navigation-without-base": "off",
 		"svelte/no-goto-without-base": "off",
 		"svelte/no-navigation-without-resolve": "error",
@@ -56,18 +43,16 @@
 		{
 			"files": ["**/*.svelte", "**/*.svelte.ts", "**/*.svelte.js"],
 			"rules": {
-				// oxlint's .svelte support reads the <script> block and NOT the markup, so a variable
-				// assigned only by `bind:this={el}` looks unassigned — wrong on every element ref.
+				// oxlint reads the <script> block and not the markup, so a variable assigned only by
+				// `bind:this={el}` looks unassigned.
 				"no-unassigned-vars": "off",
-				// Carried from the retired ESLint config verbatim: `$effect(() => …)` is an expression
-				// statement, not an assignment — expected Svelte 5 usage, not a dead expression.
+				// `$effect(() => …)` is an expression statement.
 				"no-unused-expressions": "off"
 			}
 		},
 		{
-			// The shell renders root paths from the nav config it is handed (`nav-config.ts`, a `href`
-			// prop), which are what `resolve()` gives in the console: its `sveltekit()` options set no
-			// `paths.base` (`vite.config.ts`).
+			// The shell renders the root paths of the nav config it is handed. They are what `resolve()`
+			// gives as long as `vite.config.ts` sets no `paths.base`.
 			"files": ["console/src/lib/shell/**"],
 			"rules": {
 				"svelte/no-navigation-without-resolve": "off"
@@ -76,8 +61,7 @@
 		{
 			"files": ["**/tests/**", "**/*.test.ts", "**/*.spec.ts"],
 			"rules": {
-				// A test that asserts how a helper handles a constant/falsy argument must WRITE that
-				// constant (`cn('a', false && 'hidden', 'b')`). Flagging it reports the test's premise.
+				// A test of how a helper handles a falsy argument writes `cn('a', false && 'hidden')`.
 				"no-constant-binary-expression": "off"
 			}
 		}

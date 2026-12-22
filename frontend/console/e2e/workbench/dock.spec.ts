@@ -1,13 +1,13 @@
 import { expect, test, type Locator, type Page, type Route } from '@playwright/test';
+import { tablesDoor } from '../mock-tables';
 
-// The /workbench dock on the auth-off origin. Its two reads are answered in the browser (`page.route`)
-// rather than by seeding the shared mock catalog, whose auth-off bucket another spec seeds.
+// The workbench, with sign-in off. The reads are answered with `page.route`, because without a bearer the state in the mock
+// catalog is shared with `catalog/shell-responsive.spec.ts`.
 
 const TABLES = ['db1$t', 'db1$u'];
-/** A table as the Tables panel's table column names it: its own name, the namespace column beside it
- *  holding the path. */
+/** The table's own name, as the Tables panel shows it. */
 const leaf = (id: string | undefined): string => (id ?? '').slice((id ?? '').lastIndexOf('$') + 1);
-/** A page of the catalog's commit feed holding one run's announcement, as the catalog publishes it. */
+/** A page of the commit feed with one commit. */
 const EVENTS = {
 	events: [
 		{
@@ -39,21 +39,27 @@ test.use({ timezoneId: 'UTC' });
 const json = (route: Route, body: unknown) =>
 	route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
 
-/** Answer the registry and the commit feed; `hold` stops answering both, so what a panel shows after
- *  that comes from what was read before. */
+const TABLES_READ = '**/api/catalog/management/v1/tables?*';
+/** Answers a read of tables as the catalog does, from the estate's `tables`. */
+async function foundTables(route: Route, tables: string[]): Promise<void> {
+	await json(route, await tablesDoor(new URL(route.request().url()), { tables }).json());
+}
+
+/** Answers the list of tables and the commit feed, until `hold` is called. */
 async function answerReads(page: Page): Promise<{ hold: () => void }> {
 	let held = false;
 	const answer = (body: unknown) => (route: Route) =>
 		held ? new Promise<void>(() => {}) : json(route, body);
-	await page.route('**/api/catalog/v1/table', answer({ tables: TABLES }));
+	await page.route(TABLES_READ, (route) =>
+		held ? new Promise<void>(() => {}) : foundTables(route, TABLES),
+	);
 	await page.route('**/api/catalog/management/v1/commit-events?*', answer(EVENTS));
 	return { hold: () => (held = true) };
 }
 
 const tab = (page: Page, title: string) => page.getByRole('tab', { name: new RegExp(`^${title}`) });
 
-/** The titles of the tabs a tab list owns. A list owns its tabs through `aria-owns`, so they are not
- *  its DOM descendants and a locator scoped to the list finds none of them. */
+/** The titles of a tab list's tabs. The list names them in `aria-owns`; they are not inside it in the DOM. */
 const ownedTabs = (list: Locator): Promise<string[]> =>
 	list.evaluate((el) =>
 		(el.getAttribute('aria-owns') ?? '')
@@ -62,7 +68,7 @@ const ownedTabs = (list: Locator): Promise<string[]> =>
 			.map((id) => document.getElementById(id)?.textContent?.trim() ?? ''),
 	);
 
-/** The titles of the tabs the focused tab list owns; empty when the focus is not on a tab list. */
+/** The tabs of the tab list that has the focus; empty when none has it. */
 const focusedListOwns = (page: Page): Promise<string[]> =>
 	page.evaluate(() => {
 		const el = document.activeElement;
@@ -86,7 +92,6 @@ test('both panels render their data, side by side', async ({ page }) => {
 	await expect(page.getByRole('tablist')).toHaveCount(2);
 	await expect(tab(page, 'Tables')).toBeVisible();
 	await expect(tab(page, 'Events')).toBeVisible();
-	// A moment prints as every list of them prints it, in the reader's zone.
 	await expect(page.getByText('2026-11-11 10:00:00 UTC', { exact: true })).toBeVisible();
 });
 
@@ -118,9 +123,8 @@ test('a popped-out panel opens styled in its own window, and comes back when it 
 	page,
 	context,
 }) => {
-	// No routed reads here: with a route on the context, Playwright holds the stylesheet requests of
-	// a window opened as `about:blank`, so the window would look unstyled for a reason the console
-	// does not have. The Events panel renders whatever the mock catalog's commit feed answers.
+	// No `page.route` here: with one, Playwright 1.65 holds back the stylesheets of a window opened as `about:blank`, which
+	// would then look unstyled.
 	const refused: string[] = [];
 	const watch = (m: { text: () => string }) => {
 		if (/Content Security Policy/i.test(m.text())) refused.push(m.text());
@@ -136,8 +140,7 @@ test('a popped-out panel opens styled in its own window, and comes back when it 
 	popout.on('console', watch);
 	await expect(popout).toHaveTitle('Events');
 	await expect(tab(page, 'Events')).toHaveCount(0);
-	// Styled: the page's sheets reached the window: the library's popout frame lays out as a column,
-	// and the panel's Tailwind utilities apply (`overflow-auto`), rather than the browser's defaults.
+	// The new window has the stylesheets of horizon-layout and of Tailwind.
 	const frame = popout.locator('.horizon-layout__popout');
 	await expect(frame).toHaveCSS('display', 'flex');
 	await expect(frame).toHaveCSS('flex-direction', 'column');
@@ -152,7 +155,7 @@ test('popped-out windows stay open when the dock is left empty, and their panels
 	page,
 	context,
 }) => {
-	// No routed reads, for the reason the test above gives.
+	// No `page.route`, as in the test above.
 	await page.goto('/workbench');
 	await expect(tab(page, 'Events')).toBeVisible();
 	const popOut = async (title: string) => {
@@ -197,8 +200,7 @@ test('the keyboard alone moves a tab between groups, splits it out again and res
 	await open(page);
 	const lists = page.getByRole('tablist');
 
-	// Ctrl+Left moves the Events tab into the group on its left: one group of two tabs. The group the
-	// keyboard was in is gone, so the keyboard goes with the tab, and the tab is the selected one.
+	// Ctrl+Left moves the Events tab into the group on its left. The focus must follow it, because its old group is gone.
 	await lists.nth(1).focus();
 	await page.keyboard.press('Control+ArrowLeft');
 	await expect(lists).toHaveCount(1);
@@ -207,14 +209,12 @@ test('the keyboard alone moves a tab between groups, splits it out again and res
 	await expect(page.getByRole('tab', { name: /^Events/, selected: true })).toBeVisible();
 	await expect(page.getByRole('tabpanel', { name: /^Events/ })).toContainText('bronze.ingest');
 
-	// Alt+Right splits the active tab (Events, the one just moved in) back out into a pane of its own,
-	// pressed where the keyboard already is.
+	// Alt+Right gives the active tab a pane of its own again.
 	await page.keyboard.press('Alt+ArrowRight');
 	await expect(lists).toHaveCount(2);
 	await expect.poll(() => ownedTabs(lists.nth(1))).toEqual(['Events']);
 	await expect.poll(() => focusedListOwns(page)).toEqual(['Events']);
 
-	// The resizer is a focusable separator (the window-splitter pattern): an arrow key moves it a step.
 	const resizer = page.getByRole('separator', { name: 'Resize pane 1' });
 	await expect(resizer).toHaveAttribute('aria-valuenow', '50');
 	await resizer.focus();
@@ -224,16 +224,16 @@ test('the keyboard alone moves a tab between groups, splits it out again and res
 });
 
 test("a panel's data is there again after its tab was switched away and back", async ({ page }) => {
+	await page.clock.install();
 	const reads = await open(page);
 	await page.getByRole('button', { name: 'Close Events' }).click();
 	await page.getByRole('button', { name: 'Open a panel' }).click();
 	await page.getByRole('menuitem', { name: 'Events' }).click();
 
-	// From here no read is answered: what the panels show comes from what they read before. The wait
-	// outlasts the 1 s in which a read settled is reused (`reads.svelte.ts`), so a remounted panel
-	// that read again would get no answer.
+	// From here on no read is answered, so the panels must show what they read before. A finished read is reused for 1 s, so
+	// the test moves the clock past that.
 	reads.hold();
-	await page.waitForTimeout(1_100);
+	await page.clock.runFor(1_100);
 	await tab(page, 'Tables').click();
 	await expect(page.getByRole('link', { name: leaf(TABLES[0]), exact: true })).toBeVisible();
 	await tab(page, 'Events').click();
@@ -242,11 +242,24 @@ test("a panel's data is there again after its tab was switched away and back", a
 	await expect(page.getByRole('link', { name: leaf(TABLES[1]), exact: true })).toBeVisible();
 });
 
-test('the tables panel lists every table with its project, each linked under its own project', async ({
+test('the tables panel lists the first tables with their projects, says there may be more, and searches the rest', async ({
 	page,
 }) => {
 	await page.route('**/api/catalog/management/v1/projects', (route) =>
-		json(route, { projects: [{ project: 'acme' }, { project: 'globex' }] }),
+		json(route, {
+			projects: [
+				{
+					project: 'acme',
+					warehouses: [{ id: 'acme-wh', bucket: 'a', status: 'active' }],
+					admins: [],
+				},
+				{
+					project: 'globex',
+					warehouses: [{ id: 'globex-wh', bucket: 'g', status: 'active' }],
+					admins: [],
+				},
+			],
+		}),
 	);
 	await page.route('**/api/catalog/management/v1/warehouses', (route) =>
 		json(route, {
@@ -271,19 +284,30 @@ test('the tables panel lists every table with its project, each linked under its
 		}),
 	);
 	await answerReads(page);
-	// Each table's project is its warehouse's, the first segment of its id.
-	await page.route('**/api/catalog/v1/table', (route) =>
-		json(route, { tables: ['acme-wh$db1$t', 'globex-wh$db2$u'] }),
-	);
+	// A table's id starts with its warehouse, which names its project.
+	const many = Array.from({ length: 130 }, (_, i) => `acme-wh$db1$t${String(i).padStart(3, '0')}`);
+	const asked: URLSearchParams[] = [];
+	await page.route(TABLES_READ, (route) => {
+		asked.push(new URL(route.request().url()).searchParams);
+		return foundTables(route, [...many, 'globex-wh$db2$u']);
+	});
 	await page.goto('/workbench');
+	await expect(page.getByRole('link', { name: 't000', exact: true })).toHaveAttribute(
+		'href',
+		'/projects/acme/tables/acme-wh%24db1%24t000',
+	);
+	await expect(page.getByTestId('tables-more')).toContainText('The first 100 tables by name.');
+	// Five pages of 20, and nothing after the hundredth table.
+	expect(asked).toHaveLength(5);
+
+	await page.getByPlaceholder('Search tables…').fill('DB2');
 	await expect(page.getByRole('link', { name: 'u', exact: true })).toHaveAttribute(
 		'href',
 		'/projects/globex/tables/globex-wh%24db2%24u',
 	);
-	await expect(page.getByRole('link', { name: 't', exact: true })).toHaveAttribute(
-		'href',
-		'/projects/acme/tables/acme-wh%24db1%24t',
-	);
+	await expect(page.getByTestId('tables-more')).toHaveCount(0);
+	await page.getByPlaceholder('Search tables…').fill('nothing');
+	await expect(page.getByText('No table you can see has “nothing” in its name.')).toBeVisible();
 });
 
 test('at phone width the views rail sits above the dock, which keeps the full width', async ({
@@ -296,7 +320,6 @@ test('at phone width the views rail sits above the dock, which keeps the full wi
 	const rail = await page.locator('aside').filter({ hasText: 'Views' }).boundingBox();
 	const dock = await page.locator('.horizon-layout').first().boundingBox();
 	if (!rail || !dock) throw new Error('the rail and the dock are both on the page');
-	// The panels share the screen's width, not what a fixed-width rail leaves of it.
 	expect(dock.width).toBeGreaterThan(360);
 	expect(dock.y).toBeGreaterThanOrEqual(rail.y + rail.height - 1);
 });
@@ -313,11 +336,11 @@ test('a list inside a panel takes the panel’s width, not its page’s column a
 	const heading = await panel.getByRole('heading', { name: 'Tables' }).boundingBox();
 	const card = await panel.locator('[data-slot="data-table-card"]').boundingBox();
 	if (!frame || !heading || !card) throw new Error('the panel, its heading and its table render');
-	// A slim inset, where the page keeps 20 px and a 56 px top.
+	// Less space around the list than on its own page.
 	expect(heading.x - frame.x).toBeLessThanOrEqual(16);
 	expect(heading.y - frame.y).toBeLessThanOrEqual(32);
-	// The table's box fits the panel; a table wider than it scrolls inside that box.
+	// A wide table scrolls inside its box.
 	expect(card.x + card.width).toBeLessThanOrEqual(frame.x + frame.width + 1);
-	// Its heading sits under the workbench's own h1.
+	// The workbench itself has the `h1`.
 	await expect(panel.getByRole('heading', { name: 'Tables', level: 2 })).toBeVisible();
 });

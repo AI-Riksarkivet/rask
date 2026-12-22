@@ -1,17 +1,12 @@
 /**
- * How a person reads a catalog object: by its path, warehouse first, then each namespace, then the
- * table, and never by the flat `$` identifier the doors take (that one is for copying, beside the name).
- *
- * The breadcrumb of every page inside a project starts at the project (ADR 0236): project › warehouse ›
- * namespace(s) › table, each a link to its own page, or project › Members (Roles, Access, Activity). What lies in the estate's own
- * warehouse starts at the Estate group instead. Every id names its whole path, so the trail is read off
- * the route alone, with no request.
+ * How a person reads a catalog object: by its path, never by the `$` identifier the doors take. Every id
+ * names its whole path, so a page's breadcrumb is read off its route, with no request.
  */
 import type { ShellCrumb } from '#lib/shell/index.ts';
 import { DELIMITER, childId } from '#lib/api/identifiers.ts';
 import { namespaceHref, projectHref, tableHref, warehouseHref, type Scope } from '#lib/scope.ts';
 
-/** The names of a project's own pages, one per page across the sidebar, the crumb, the h1 and the title. */
+/** The names of a project's own pages, for the sidebar, the crumb, the h1 and the title. */
 export const PROJECT_PAGE_NAMES = {
 	overview: 'Overview',
 	warehouses: 'Warehouses',
@@ -21,16 +16,14 @@ export const PROJECT_PAGE_NAMES = {
 	activity: 'Activity',
 } as const;
 
-/** The separator a person reads between the levels of a path. */
 const PATH_SEPARATOR = ' › ';
 
-/** The object's path for a person: `acme$bronze$orders` reads `acme › bronze › orders`. */
+/** `acme$bronze$orders` reads `acme › bronze › orders`. */
 export function catalogPath(id: string): string {
 	return id.split(DELIMITER).join(PATH_SEPARATOR);
 }
 
-/** A namespace's path inside its warehouse, for a list that prints the warehouse in a column of its
- *  own: `acme$workbench_demo$corpus` reads `workbench_demo › corpus`. */
+/** The path below the warehouse: `acme$bronze$corpus` reads `bronze › corpus`. */
 export function pathInWarehouse(id: string): string {
 	return catalogPath(id.split(DELIMITER).slice(1).join(DELIMITER));
 }
@@ -45,7 +38,6 @@ const OBJECT_PAGES: Readonly<Record<string, { param: string; table: boolean }>> 
 	'/estate/tables/[table]': { param: 'table', table: true },
 };
 
-/** A project's own pages below its Overview, by the name the sidebar gives them. */
 const PROJECT_PAGES: Readonly<Record<string, string>> = {
 	'/projects/[project]/members': PROJECT_PAGE_NAMES.members,
 	'/projects/[project]/roles': PROJECT_PAGE_NAMES.roles,
@@ -53,7 +45,7 @@ const PROJECT_PAGES: Readonly<Record<string, string>> = {
 	'/projects/[project]/activity': PROJECT_PAGE_NAMES.activity,
 };
 
-/** The crumb of each level of the object `id`, the last the object itself. */
+/** One crumb per level of `id`, the last the object itself. */
 function levels(scope: Scope, id: string, isTable: boolean): ShellCrumb[] {
 	const segments = id.split(DELIMITER);
 	return segments.map((label, i): ShellCrumb => {
@@ -69,9 +61,8 @@ function levels(scope: Scope, id: string, isTable: boolean): ShellCrumb[] {
 }
 
 /**
- * The breadcrumb for the route `routeId` with `params`: on a project's pages the project, then its page
- * or one crumb per level of the object's path; on the estate's own warehouse's pages Estate, then the
- * levels. `null` for any other route, whose breadcrumb is its own path.
+ * The breadcrumb of a project's or a catalog object's page, from the project or, for the warehouse no
+ * project owns, from Estate. `null` for any other route, whose breadcrumb is its own path.
  */
 export function catalogTrail(
 	routeId: string | null,

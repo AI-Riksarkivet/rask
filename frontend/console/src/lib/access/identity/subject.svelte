@@ -1,10 +1,5 @@
 <script lang="ts">
-	// One rendered principal, wherever the console shows one: its name, and its key behind a control
-	// that copies it. A person's name is what the catalog's names door answers the reader (batched for
-	// the page, `#lib/remote/principal-names.svelte.ts`); a machine's is its ServiceAccount's or client's,
-	// read off its key; anything else, and a person whose name is not the reader's to see, shows its key.
-	// The key is what every door takes back, so it is what the copy writes and what the title holds.
-	// A name authorizes nothing: it is for reading.
+	// One principal: its name where the reader may see it, else its key, and a control that copies the key.
 	import type { ClassValue } from 'svelte/elements';
 	import { CopyButton } from '@ui-kit/core/copy-button';
 	import { principalKey } from '../principal.ts';
@@ -16,16 +11,12 @@
 		truncate = false,
 		class: className = undefined,
 	}: {
-		/** The raw subject — a principal key, a stored `user:<id>`, a userset, or `null` for a
-		 *  system/unattributed action. */
+		/** A principal key, a stored `user:<id>` or a userset; `null` for an action nobody is named for. */
 		value: string | null | undefined;
-		/** What to render when there is no subject at all. `system` reads correctly for control events. */
+		/** Shown when there is no subject. */
 		fallback?: string;
-		/** One line, cut with an ellipsis where the room ends, for a list that scans by row; the whole key
-		 *  is still in its title and what the copy control writes. */
+		/** Keep to one line, cut with an ellipsis; the title holds the whole. */
 		truncate?: boolean;
-		/** Classes for the root, in clsx form. A parent's scoped class never reaches a child's element,
-		 *  so a caller styles a subject with utilities. */
 		class?: ClassValue;
 	} = $props();
 
@@ -36,7 +27,6 @@
 	const title = $derived(label?.title ?? (truncate ? shown : undefined));
 </script>
 
-<!-- A key is an identifier: monospace, selected whole with one click. A name is words, in the page's own face. -->
 <span
 	data-slot="subject"
 	data-key={key}

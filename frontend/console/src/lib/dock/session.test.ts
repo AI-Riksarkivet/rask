@@ -1,25 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { defaultLayout } from './layout.ts';
 import type { LayoutRead } from './layout.ts';
+import { memoryStorage } from './memory-storage.ts';
 import { startWorkbench, type WorkbenchSession } from './session.ts';
 import { openWorkbenchStore, type WorkbenchStore } from './store.ts';
 
-/** A `Storage` over a Map: the test environment has no DOM. */
-function memoryStorage(initial: Record<string, string> = {}): Storage {
-	const kept = new Map(Object.entries(initial));
-	return {
-		getItem: (key) => kept.get(key) ?? null,
-		setItem: (key, value) => void kept.set(key, value),
-		removeItem: (key) => void kept.delete(key),
-		clear: () => kept.clear(),
-		key: (index) => [...kept.keys()][index] ?? null,
-		get length() {
-			return kept.size;
-		},
-	};
-}
-
-/** Start a workbench as a page does, and answer the session it was handed: null when none started. */
+/** Null when no session started. */
 async function start(
 	opening: Promise<WorkbenchStore>,
 	left: () => boolean = () => false,

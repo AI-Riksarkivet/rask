@@ -13,16 +13,13 @@ import {
 	type ObjectLabels,
 } from '../labels';
 
-// A project's labels on the catalog's label doors (ADR 0211). Reading a project's definitions or its
-// labelled objects is a member's or the estate admin's (anyone else is answered 404); defining and
-// deleting one is the project admin's; attaching and removing one is the object owner's (`can_label`).
-// The catalog decides every one of those: the console offers the control and says the refusal.
+// Labels. A project's members and the estate admin read its definitions and labelled objects; anyone else gets a
+// 404. The project's admin defines and deletes a label. Attaching and removing one needs `can_label` on the object.
 
 const enc = encodeURIComponent;
 
 const ObjectRef = { kind: v.picklist(LABEL_SCOPES), id: v.string() };
 
-/** Every label `project` defines. */
 export const fetchLabelDefinitions = query(
 	v.string(),
 	async (project): Promise<ApiResult<LabelDefinition[]>> =>
@@ -32,8 +29,7 @@ export const fetchLabelDefinitions = query(
 		),
 );
 
-/** Every object of `project` that carries a label the caller may see, each with its labels; every
- *  page of the listing is read. */
+/** Every object of `project` that carries a label and that the caller may see. */
 export const fetchLabelledObjects = query(
 	v.string(),
 	async (project): Promise<ApiResult<LabelledObjects>> =>
@@ -43,8 +39,8 @@ export const fetchLabelledObjects = query(
 		),
 );
 
-/** Define a label, or evolve the definition its name holds (its scope and allowed values only grow,
- *  its kind never changes). */
+/** Defines a label, or changes the one with that name. Its scope and allowed values can only grow, and its kind
+ *  cannot change. */
 export const defineLabel = command(
 	({ project, label }) => `Define label ${label.name} in project ${project}`,
 	v.object({ project: v.string(), label: DefineLabelSchema }),
@@ -61,7 +57,7 @@ export const defineLabel = command(
 	},
 );
 
-/** Delete a label definition; the catalog refuses (409) while any object carries it. */
+/** The catalog answers 409 while any object carries the label. */
 export const deleteLabel = command(
 	({ project, name }) => `Delete label ${name} in project ${project}`,
 	v.object({ project: v.string(), name: v.string() }),
@@ -90,8 +86,6 @@ export const fetchObjectLabels = query(
 		),
 );
 
-/** After a label write: the object's own labels, and, when the caller knows the object's project, the
- *  project's labelled objects the lists read. */
 function refreshAfterLabelWrite(
 	kind: ObjectLabels['kind'],
 	id: string,
@@ -101,8 +95,8 @@ function refreshAfterLabelWrite(
 	if (project !== undefined) void fetchLabelledObjects(project).refresh();
 }
 
-/** Attach a label the object's project defines, or change the value it carries. A marker carries no
- *  value. `project`, when known, is the object's, which the write refreshes the labelled objects of. */
+/** Attaches a label, or changes its value; a marker takes none. Give the object's `project`, or the lists that
+ *  show its labels are not read again. */
 export const setObjectLabel = command(
 	({ kind, id, name }) => `Label ${kind} ${id} with ${name}`,
 	v.object({
@@ -124,7 +118,7 @@ export const setObjectLabel = command(
 	},
 );
 
-/** Remove a label from the object (the catalog answers the same whether or not it carried it). */
+/** Succeeds where the object does not carry the label too. */
 export const removeObjectLabel = command(
 	({ kind, id, name }) => `Remove label ${name} from ${kind} ${id}`,
 	v.object({ ...ObjectRef, project: v.optional(v.string()), name: v.string() }),

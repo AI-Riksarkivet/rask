@@ -1,13 +1,11 @@
 <script lang="ts" module>
-	/** What the namespaces page says about the last write it sent: its banner. */
+	/** The outcome of the namespaces page's last write. */
 	export type Banner = { tone: 'ok' | 'fail'; text: string };
 </script>
 
 <script lang="ts">
-	// The namespaces page's create: a namespace directly under a warehouse, named `<warehouse>$<name>`,
-	// through the spec's CreateNamespace (`createWarehouseNamespace`). Mounted with the page and shown
-	// as a dialog from its header's button, so the draft survives closing it; a create that succeeded
-	// goes up to the page's notice, which the drop shares, and one that failed is said in the dialog.
+	// The dialog that creates a namespace directly under a warehouse. Keep it mounted while it is closed, so that what
+	// was typed is kept.
 	import { Button } from '@ui-kit/core/button';
 	import { Input } from '@ui-kit/core/input';
 	import { Select } from '@ui-kit/core/select';
@@ -27,21 +25,18 @@
 		onchanged,
 	}: {
 		open: boolean;
-		/** The dialog closes: Escape, a click outside it, Cancel, or a create that succeeded. */
 		onclose: () => void;
-		/** The warehouses the root listing answered, to create in. */
+		/** The choices to create in. */
 		warehouses: readonly string[];
-		/** One write at a time on the page: the drop and the create share it. */
+		/** Shared with the drop, so that the page sends one write at a time. */
 		busy: boolean;
 		onresult: (banner: Banner | null) => void;
-		/** Read the lists again: the write changed them. */
+		/** After a create; the caller must read its lists again. */
 		onchanged: () => Promise<void>;
 	} = $props();
 
 	let draft = $state({ warehouse: '', name: '' });
-	/** Why the create failed, said in the dialog; cleared by the next try. */
 	let failure = $state<string | null>(null);
-	/** A name holding the delimiter is no name of its own: said on the name's field. */
 	const nameError = $derived(
 		draft.name.includes(DELIMITER)
 			? `A name holds no ${DELIMITER}: this creates a namespace directly under the warehouse.`
@@ -82,7 +77,6 @@
 	}
 </script>
 
-<!-- A dialog, so Escape is handled once and the focus goes back to the button that opened it. -->
 <Dialog.Root {open} onOpenChange={(next) => !next && onclose()}>
 	<Dialog.Content>
 		<Dialog.Title>New namespace</Dialog.Title>
@@ -98,8 +92,7 @@
 				void create();
 			}}
 		>
-			<!-- The design system's Select takes no id for a Field's label to name, so it carries its own
-			     name and the word above it is shown, not wired. -->
+			<!-- `Select` takes no id that a label could name, so `ariaLabel` names it. -->
 			<div class="flex flex-col gap-1.5">
 				<span class="text-foreground text-xs" aria-hidden="true">Warehouse</span>
 				<Select

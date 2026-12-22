@@ -1,6 +1,5 @@
 <script lang="ts">
-	// The table's schema, read: each column, its type and whether it may hold nulls. Changing a column is a write
-	// behind the table's Settings menu (`SchemaEditor`), so this page reads first.
+	// A table's columns, read only; `SchemaEditor` changes them.
 	import * as Empty from '@ui-kit/core/empty';
 	import * as Table from '@ui-kit/core/table';
 	import { typeName, type SchemaField } from './type-name';

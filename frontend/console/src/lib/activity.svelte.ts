@@ -1,35 +1,26 @@
 /**
- * The reader's own activity: the outcome of every write this console sent for the signed-in person,
- * newest first. It is what the navbar's bell lists, and it is kept in the browser alone: nothing here
- * is read from or sent to a service.
+ * What the bell lists: the outcome of every write (`command` in `reads.svelte.ts`) the signed-in person made
+ * in this tab. No service reads it or is sent it.
  *
- * Every write declared with `command` (`reads.svelte.ts`) records here, a success or a failure with its
- * HTTP status and detail. Reads record nothing: a read's failure renders on the page it belongs to.
- *
- * Where it is kept: `sessionStorage`, under the signed-in person's principal, so a reload in the same
- * tab keeps it and another tab, browser or person does not see it. Not `localStorage`: the next person
- * on the same browser profile would find it. When storage is unavailable (a private window, blocked
- * site data) it is kept in memory for the page's life. Sign-out forgets it (`activity.forget()`), as the
- * tokens, which stay in memory, are forgotten: nothing of a person outlives the session in this tab.
+ * It is kept in `sessionStorage` under the person's principal, because the next person on the same browser
+ * profile would find it in `localStorage`. Where storage is refused it is kept in memory. Sign-out
+ * forgets it.
  */
 import * as v from 'valibot';
 import { auth } from './auth.svelte.ts';
 
-/** At most this many entries are kept, the newest. */
 export const MAX_ENTRIES = 100;
-/** No entry older than this is kept. */
 export const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 const KEY_PREFIX = 'rask.activity:';
 /** The one log of a stack that signs nobody in. */
 const ANONYMOUS = '';
-/** The memory-only log of a page whose sign-in is still completing; never written to storage. */
+/** The log of a page whose sign-in is still completing; never written to storage. */
 const NO_SESSION = '\0';
 
 const OutcomeSchema = v.variant('ok', [
 	v.object({ ok: v.literal(true) }),
-	/** `status` is the HTTP status the door answered (0: it was unreachable), or `null` when the write
-	 *  failed in the browser before any answer, a thrown error. */
+	/** `status` is what the door answered, 0 when it was unreachable, `null` when the write threw. */
 	v.object({ ok: v.literal(false), status: v.nullable(v.number()), detail: v.string() }),
 ]);
 export type ActivityOutcome = v.InferOutput<typeof OutcomeSchema>;
@@ -39,7 +30,7 @@ const EntrySchema = v.intersect([
 		id: v.string(),
 		label: v.string(),
 		at: v.number(),
-		/** The principal keys the label names, each shown by the bell with its key to copy. */
+		/** The principal keys the label names. */
 		principals: v.optional(v.array(v.string())),
 	}),
 	OutcomeSchema,
@@ -51,15 +42,13 @@ type Stored = v.InferOutput<typeof StoredSchema>;
 
 const EMPTY: Stored = { entries: [], lastOpened: 0 };
 
-/** The entries worth keeping at `now`: none older than {@link MAX_AGE_MS}, at most
- *  {@link MAX_ENTRIES}, newest first (the order they are held in). */
+/** The entries kept at `now`; `entries` is newest first. */
 export function prune(entries: readonly ActivityEntry[], now: number): ActivityEntry[] {
 	return entries.filter((entry) => now - entry.at < MAX_AGE_MS).slice(0, MAX_ENTRIES);
 }
 
-/** The log as this tab holds it: the truth while the page lives. Storage only carries it across a
- *  reload, so a write storage refuses still lands here. A plain `Map` on purpose: storage is not
- *  reactive either, so the log's one reactive signal is the store's revision, moved by every write. */
+/** The log this page holds; storage only carries it across a reload. Not reactive: `ActivityLog`'s revision
+ *  is the signal. */
 const memory = new Map<string, Stored>();
 
 function storage(): Storage | null {
@@ -70,8 +59,7 @@ function storage(): Storage | null {
 	}
 }
 
-/** This tab's log for a principal: memory when this page has held one, else what storage kept from
- *  before a reload (then held in memory from here on). */
+/** A principal's log: from memory, else what storage kept from before a reload. */
 function load(principal: string): Stored {
 	const held = memory.get(principal);
 	if (held) return held;
@@ -83,7 +71,7 @@ function load(principal: string): Stored {
 			if (read.success) stored = read.output;
 		}
 	} catch {
-		// Unreadable storage or a corrupt entry: nothing to rehydrate.
+		// Unreadable storage or a corrupt entry: start empty.
 	}
 	memory.set(principal, stored);
 	return stored;
@@ -99,11 +87,10 @@ function save(principal: string, stored: Stored): void {
 }
 
 class ActivityLog {
-	/** Moved by every write here, so what is derived from the log reads it again. */
+	/** Moved by every write, so what is derived from the log reads it again. */
 	#revision = $state(0);
 
-	/** Whose log this is: the signed-in person, the anonymous log of a stack that signs nobody in, or
-	 *  nobody while sign-in is completing (a log held in memory only, keyed by no principal). */
+	/** Whose log this is; `null` while sign-in is completing. */
 	readonly #principal = $derived(auth.enabled ? (auth.session?.sub ?? null) : ANONYMOUS);
 
 	readonly #stored = $derived.by((): Stored => {
@@ -112,7 +99,7 @@ class ActivityLog {
 		return principal === null ? (memory.get(NO_SESSION) ?? EMPTY) : load(principal);
 	});
 
-	/** Newest first, pruned to what is kept. */
+	/** Newest first. */
 	get entries(): ActivityEntry[] {
 		return prune(this.#stored.entries, Date.now());
 	}
@@ -130,7 +117,6 @@ class ActivityLog {
 		this.#revision++;
 	}
 
-	/** Record one write's outcome, with the principal keys its label names. */
 	record(label: string, outcome: ActivityOutcome, principals?: readonly string[]): void {
 		const now = Date.now();
 		const entry: ActivityEntry = {
@@ -144,7 +130,6 @@ class ActivityLog {
 		this.#write({ ...stored, entries: prune([entry, ...stored.entries], now) });
 	}
 
-	/** The panel was opened: everything recorded so far has been seen. */
 	markRead(): void {
 		const stored = this.#stored;
 		this.#write({ ...stored, lastOpened: Date.now() });
@@ -155,7 +140,7 @@ class ActivityLog {
 		this.#write(EMPTY);
 	}
 
-	/** Sign-out: forget every log this tab holds, in storage and in memory. */
+	/** Forget every log this tab holds, whoever's it is; for sign-out. */
 	forget(): void {
 		memory.clear();
 		const store = storage();

@@ -1,11 +1,6 @@
 <script lang="ts">
-	// #64 blob preview — one blob cell's bytes (GET /blobs?column=&row=), reader-gated can_read_data at
-	// the catalog. Fetched with the person's bearer and shown from a blob URL: an `<img src>` cannot
-	// carry a bearer. Only offered for binary/blob-typed columns, which this section derives from the
-	// schema itself.
-	//
-	// Split out of TableDetail.svelte (#98). Mounted under the parent's `{#key table}`, so the
-	// instance never survives a navigation.
+	// Shows one cell of a binary column as an image. The bytes are fetched, because an `<img src>` cannot carry the
+	// bearer.
 	import * as Alert from '@ui-kit/core/alert';
 	import { Button } from '@ui-kit/core/button';
 	import * as Empty from '@ui-kit/core/empty';
@@ -18,7 +13,6 @@
 
 	let { table, fields }: { table: string; fields: SchemaField[] } = $props();
 
-	// Columns whose type is binary/blob — the ones the blob preview can read a cell from.
 	const blobColumns = $derived(
 		fields
 			.filter((f) => /binary|blob/i.test(typeName(f.type)))
@@ -48,8 +42,7 @@
 		blobSrc = URL.createObjectURL(new Blob([res.data]));
 	}
 
-	// An object URL holds its bytes until revoked: each one is released when the next replaces it, and
-	// the last when the section unmounts.
+	// An object URL holds its bytes in memory until it is revoked.
 	$effect(() => {
 		const src = blobSrc;
 		if (!src) return;

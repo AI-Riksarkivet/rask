@@ -4,12 +4,7 @@ import { MOCK_CATALOG } from './ports';
 import { cellUnder } from '../table-cell';
 import { pasteSubject } from '../principal-field';
 
-// The hierarchy drill-down (goal cond 3): project → warehouse → namespace → table, driven with an
-// alice-shaped /management/v1/me (`page.route`d). The warehouse and registry reads are seeded on the
-// mock catalog per bearer.
-//
-// The table-DETAIL rung of the old file stayed in `e2e/catalog/hierarchy.spec.ts`: its aggregate route
-// is a different area's migration.
+// The way from a warehouse to its namespaces and tables and back up, and the warehouse's trash.
 
 const json = (route: Route, body: unknown, status = 200) =>
 	route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
@@ -50,7 +45,6 @@ const TABLES = [
 
 let token: string;
 
-/** Pre-seed exact catalog responses for THIS test's bearer ("METHOD /path" → body). */
 const seed = async (page: Page, routes: Record<string, unknown>): Promise<void> => {
 	await page.request.post(`${MOCK_CATALOG}/__mock/seed`, { data: { bearer: token, routes } });
 };
@@ -61,22 +55,14 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 	await page.route('**/api/catalog/management/v1/me', (route) => json(route, ME_ALICE));
 	await seed(page, {
 		'GET /management/v1/projects': { projects: PROJECTS },
-		// No `GET /management/v1/projects/acme` seed: the only page that read it was `/catalog/projects/<p>`,
-		// which is deleted (see the drill test below).
-		// Wrapped in the seed's explicit {status, body} form ON PURPOSE: a bare object carrying its own
-		// `status` key — which every warehouse record does — is otherwise read as that form, and the
-		// record's `"active"` becomes the HTTP status.
 		'GET /management/v1/warehouses/acme-wh': { status: 200, body: WAREHOUSE },
-		// The warehouse's own listing (the spec's ListNamespaces on its name) answers the NAMES of the
-		// namespaces under it — the list the page renders, an empty one included (#66).
+		// `raw` has no tables.
 		'GET /v1/namespace/acme-wh/list': { namespaces: ['silver', 'gold', 'raw'] },
-		// A namespace nests: silver holds `deep`, so the drill-down must lead there too.
 		'GET /v1/namespace/acme-wh%24silver/list': { namespaces: ['deep'] },
-		'GET /v1/table': { tables: TABLES },
+		'GET /management/v1/tables': { tables: TABLES },
 	});
 });
 
-/** The bodies this test's bearer POSTed to one path, as the mock recorded them. */
 const postsTo = async (page: Page, path: string): Promise<unknown[]> => {
 	const res = await page.request.get(`${MOCK_CATALOG}/__mock/calls`, {
 		headers: { authorization: `Bearer ${token}` },
@@ -136,7 +122,7 @@ test('a warehouse grant manager reviews, grants and revokes access on the wareho
 });
 
 test.describe('the warehouse trash', () => {
-	// Every moment on the page prints in the browser's zone.
+	// The page shows times in the browser's zone.
 	test.use({ timezoneId: 'UTC' });
 
 	const DROPPED_NAMESPACE = {
@@ -161,7 +147,7 @@ test.describe('the warehouse trash', () => {
 	};
 	const TRASH = 'GET /management/v1/warehouses/acme-wh/trash';
 
-	/** Every undrop this test's bearer sent, as the path and query the mock recorded. */
+	/** The undrops sent, with their query. */
 	const undrops = async (page: Page): Promise<string[]> => {
 		const res = await page.request.get(`${MOCK_CATALOG}/__mock/calls`, {
 			headers: { authorization: `Bearer ${token}` },
@@ -194,7 +180,7 @@ test.describe('the warehouse trash', () => {
 			page.getByRole('cell').getByRole('link', { name: 'staging', exact: true }),
 		).toHaveCount(0);
 
-		// What the catalog answers once the namespace is back: out of the trash, in the listing.
+		// Read after the undrop.
 		await seed(page, {
 			[TRASH]: { objects: [DROPPED_TABLE] },
 			'GET /v1/namespace/acme-wh/list': { namespaces: ['silver', 'gold', 'raw', 'staging'] },
@@ -215,8 +201,7 @@ test.describe('the warehouse trash', () => {
 		page,
 	}) => {
 		const detail = 'a table holds the name acme-wh$silver$old: restore it under another name';
-		// Two drops of one name whose records name no uuid, as the catalog answers a record that has none:
-		// nothing but their place in the listing tells them apart.
+		// Two drops of the same name without a uuid, so only their place in the list tells them apart.
 		const earlier = { ...DROPPED_TABLE, uuid: '', dropped_at: '2026-11-19T09:30:00Z' };
 		const later = { ...DROPPED_TABLE, uuid: '' };
 		await seed(page, {
@@ -249,16 +234,10 @@ test.describe('the warehouse trash', () => {
 });
 
 test('drills warehouse → namespace → table, and the breadcrumb leads back up', async ({ page }) => {
-	// STARTS AT THE WAREHOUSE: a project is the TOP of the hierarchy (project › warehouse › namespace ›
-	// table) and its page is `/projects/<p>`; the up-link back to it is pinned below and in
-	// warehouses-drawers.spec.ts.
 	await page.goto('/projects/acme/warehouses/acme-wh');
 
-	// The warehouse rung: registry facts + the namespaces its listing names, each by its own name; a
-	// namespace in another warehouse must NOT appear.
 	await expect(page).toHaveURL(/\/projects\/acme\/warehouses\/acme-wh$/);
 	await expect(page.getByText('s3://acme-bucket')).toBeVisible();
-	// The way back UP: the project's own page.
 	const up = page.locator('#main-content').getByRole('link', { name: 'acme', exact: true });
 	await expect(up).toHaveAttribute('href', '/projects/acme');
 	const silverRow = page.getByRole('cell').getByRole('link', { name: 'silver', exact: true });
@@ -266,18 +245,15 @@ test('drills warehouse → namespace → table, and the breadcrumb leads back up
 	await expect(
 		page.getByRole('cell').getByRole('link', { name: 'gold', exact: true }),
 	).toBeVisible();
-	// A namespace's count holds the tables beneath it too: its column's heading says so once, and each
-	// row prints the number alone.
+	// Only the column's heading says that nested tables are counted.
 	await expect(await cellUnder(page, 'silver', 'tables, nested included')).toHaveText('2');
 	await expect(page.getByText('nested namespaces included')).toHaveCount(0);
-	// An empty namespace is listed with no tables, not left out.
 	await expect(await cellUnder(page, 'raw', 'tables, nested included')).toHaveText('0');
 	await expect(
 		page.getByRole('cell').getByRole('link', { name: 'bronze', exact: true }),
 	).toHaveCount(0);
 	await silverRow.click();
 
-	// The namespace rung: its child namespace and its member table, each by its own name.
 	await expect(page).toHaveURL(/\/projects\/acme\/namespaces\/acme-wh%24silver$/);
 	await expect(page.getByRole('link', { name: 'deep', exact: true })).toHaveAttribute(
 		'href',
@@ -285,7 +261,6 @@ test('drills warehouse → namespace → table, and the breadcrumb leads back up
 	);
 	await page.getByRole('link', { name: 'features', exact: true }).click();
 
-	// The table, named by its path, and its breadcrumb back through its namespace and warehouse.
 	await expect(page).toHaveURL(/\/projects\/acme\/tables\/acme-wh%24silver%24features$/);
 	await expect(page.getByRole('heading', { level: 1 })).toHaveText('acme-wh › silver › features');
 	const crumbs = page.getByRole('navigation', { name: 'Breadcrumb' });
@@ -298,15 +273,3 @@ test('drills warehouse → namespace → table, and the breadcrumb leads back up
 		'/projects/acme/warehouses/acme-wh',
 	);
 });
-
-// DELETED WITH ITS SURFACE, and the gap is named rather than quietly closed: this file used to end
-// with 'a member without the estate privilege still gets their membership gallery', which drove the
-// projects LIST page — a 403 from /management/v1/projects had to degrade to the caller's own memberships from
-// /management/v1/me rather than 500. That page is gone by the ruling above, and the estate's project gallery is
-// the console's landing (`home/src/routes/+page.svelte`, which already branches on
-// `data.estateAdmin` for exactly this reason).
-//
-// The BEHAVIOUR still matters and is currently UNTESTED: home's e2e suite runs auth-off with no
-// catalog stand-in, so there is nowhere in it to seed a 403 today. Covering it needs home to gain the
-// mock-upstream pattern the lakehouse suite uses. Named here so the deletion reads as a
-// move with a debt, not as coverage that silently evaporated.

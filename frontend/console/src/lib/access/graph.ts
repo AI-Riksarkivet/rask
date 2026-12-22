@@ -1,31 +1,18 @@
-// The FGA access graph's pure layer: turn tuples and derivation trees into a laid-out graph, and decide what
-// the current query highlights. No Svelte, no fetch — so every rule here is unit-testable, which matters
-// because "which nodes are lit" IS the answer the view exists to give.
-//
-// Layout is computed here rather than delegated to dagre. Not dogma: the three shapes this view draws
-// are a TREE (a derivation), a star (one subject → many objects) and its inverse — none needs a general
-// DAG layerer, and a layout that is a pure function of the data is one that a test can assert on.
+// Turns tuples and derivation trees into a laid-out graph, and decides what the current query highlights.
 
 import type { ExpandNode } from '../access';
-// The console's own layered placer — see `layout()` below for why this is reused rather than replaced
-// by a layout library.
 import { layout as placeLayered } from '#lib/flow/index.ts';
 
-/** The three questions the query bar asks. Each is a different OpenFGA primitive, and they answer
- *  genuinely different things — which is why the bar offers all three rather than one "search".
- *  A runtime list + a derived type (#94): the kind also arrives as a USER-EDITED url param, and a
- *  pasted `?q=anything` must be checked against real values, not cast into the union. */
 export const QUERY_KINDS = ['what', 'who', 'why'] as const;
 export type QueryKind = (typeof QUERY_KINDS)[number];
 
-/** The url-param door: a real kind passes, anything else is null (the caller picks the default). */
+/** The kind a URL's `?q=` names, or null when it names none. */
 export function asQueryKind(raw: string | null): QueryKind | null {
 	return (QUERY_KINDS as readonly string[]).includes(raw ?? '') ? (raw as QueryKind) : null;
 }
 
-/** Why a node is on screen. `focus` is the seed, `path` is on the resolving derivation, `dim` is
- *  context that the current query did not touch. Dimming rather than hiding is deliberate: an
- *  operator needs to see that the rest of the graph exists, or "filtered down" reads as "gone". */
+/** Why a node is on screen: `focus` is the seed, `path` is on the derivation, `dim` is what the current query
+ *  did not touch. */
 export type NodeRole = 'focus' | 'path' | 'subject' | 'container' | 'dim';
 
 export type GraphNode = {
@@ -33,24 +20,14 @@ export type GraphNode = {
 	fgaType: string;
 	label: string;
 	role: NodeRole;
-	/**
-	 * Layout column, SIGNED, and the sign is the convention the whole file shares: **negative is
-	 * towards the subject, positive is towards the object, 0 is the focus.**
-	 *
-	 * It matters because it fixes reading order. A tuple reads `user:alice --owner--> table:x`, so the
-	 * subject belongs on the left and the arrows run left-to-right. An earlier version numbered a
-	 * derivation's hops positively, which put the focus OBJECT leftmost and made the whole chain read
-	 * backwards against its own arrowheads — while `buildNeighbourhood` right next to it already used
-	 * the signed form. One convention, both builders.
-	 */
+	/** Layout column: 0 is the focus, negative is towards the subject, positive towards the object, so every
+	 *  arrow runs left to right. */
 	depth: number;
-	/** The mechanism that put this node here, shown on the node so a hop is self-explaining. */
+	/** What put this node here, shown on the node. */
 	via: string | null;
 };
 
-/** What KIND of fact an edge is — the canvas colour-codes these, because on a dense store the three
- *  read very differently: a `parent` edge is scaffolding, a role edge is indirection, and only
- *  the rest are grants somebody chose to write. */
+/** What an edge states: a grant somebody wrote, a role's membership, or a `parent` link. */
 export type EdgeKind = 'grant' | 'membership' | 'structural';
 
 export type GraphEdge = {
@@ -59,18 +36,13 @@ export type GraphEdge = {
 	target: string;
 	label: string;
 	onPath: boolean;
-	/** Absent = uncoded (the model view keeps its single-colour schema look). */
+	/** Absent in the model view, which draws one colour. */
 	kind?: EdgeKind;
-	/** The grant behind this edge is CONDITIONAL — time-boxed, and therefore not what it looks like.
-	 *  An expiring grant drawn identically to a permanent one is the whole failure this feature exists
-	 *  to prevent, so it has to reach the canvas, not just the tuple list. */
+	/** The condition of a time-boxed grant, drawn so that it does not look permanent. */
 	condition?: string | null;
 };
 
-/** A tuple subject may be a USERSET — `role:validators#assignee`, "everyone assigned the role". The
- *  canvas draws that as the ROLE's own node (one card per role, never one per rung) with the rung
- *  kept as the node's `via` — a separate `validators#assignee` card beside `validators` drew the
- *  same thing twice and read as a bug. */
+/** Splits a userset (`role:validators#assignee`), so a role is one node however many rungs name it. */
 const subjectRef = (id: string): { node: string; rung: string | null } => {
 	const hash = id.indexOf('#');
 	return hash === -1 ? { node: id, rung: null } : { node: id.slice(0, hash), rung: id.slice(hash) };
@@ -83,10 +55,7 @@ const edgeKind = (subject: string, label: string): EdgeKind => {
 	return 'grant';
 };
 
-/** The minimum a graph builder reads off a tuple.
- *
- *  Looser than `Tuple` on purpose: `list-objects` / `list-users` answers are SYNTHESISED edges, not
- *  stored tuples, and forcing them to invent a `condition` field would be a lie typed as a convenience. */
+/** A stored tuple, or an edge made from a `list-objects` or `list-users` answer, which has no condition. */
 export type TupleLike = {
 	user: string;
 	relation: string;
@@ -97,9 +66,7 @@ export type TupleLike = {
 export type BuiltGraph = {
 	nodes: GraphNode[];
 	edges: GraphEdge[];
-	/** Every type present, with a count — the facet rail's left column. */
 	typeCounts: Map<string, number>;
-	/** Every relation present, with a count — the facet rail's right column. */
 	relationCounts: Map<string, number>;
 };
 
@@ -107,31 +74,21 @@ export const idType = (id: string): string => id.split(':')[0] || 'unknown';
 
 const idLabel = (id: string): string => {
 	const withoutType = id.includes(':') ? id.slice(id.indexOf(':') + 1) : id;
-	// A userset (`role:<id>#assignee`) keeps its relation — dropping it would render a role and one of its
-	// rungs as the same node, silently merging two different subjects.
 	return withoutType;
 };
 
-/** Subjects (who) vs containers (what) — the model's own split: `user`/`role` are the only
- *  types that appear on the left of a tuple as principals. */
+/** The types that stand on the left of a tuple as principals. */
 const SUBJECT_TYPES = new Set(['user', 'role']);
 
 export const isSubject = (id: string): boolean => SUBJECT_TYPES.has(idType(id));
 
-/** The relation half of a userset reference. Expand answers `"table:db1$t#reader"`, not `"reader"`,
- *  and the qualified form used as a label repeats the object on an edge that already connects it.
- *  A bare relation passes through — the shape is not guaranteed across OpenFGA versions. */
+/** The relation of a userset: `reader` for `table:db1$t#reader`. A bare relation is returned as it is. */
 const relationOf = (userset: string): string => {
 	const hash = userset.lastIndexOf('#');
 	return hash === -1 ? userset : userset.slice(hash + 1) || userset;
 };
 
-// --------------------------------------------------------------------------- //
-// The derivation tree → nodes + edges
-// --------------------------------------------------------------------------- //
-
-/** The OpenFGA mechanism a hop used, in the model's own words. Naming it on the edge is what turns a
- *  picture into an explanation — a grant three hops away otherwise looks identical to a direct one. */
+/** How the model reached a hop. */
 export type Mechanism = 'direct' | 'implied-by' | 'inherited-from' | 'excluded-by' | 'requires';
 
 const MECHANISM_LABEL: Record<Mechanism, string> = {
@@ -149,14 +106,8 @@ type Walked = {
 	edges: GraphEdge[];
 };
 
-/**
- * Flatten a derivation tree into a graph, keeping the operator on every edge.
- *
- * `intersection` and `difference` are carried through as `requires` / `excluded-by` rather than
- * dropped. Both reference playgrounds discard them — the official Types Previewer draws neither, and
- * its tree builder falls through to a default case on both — which is exactly how a subject that the
- * model EXCLUDES renders as granted. That failure is the reason this function exists.
- */
+/** Flatten a derivation tree into a graph. An `intersection` and a `difference` are kept as `requires` and
+ *  `excluded-by`; without them a subject the model excludes would look granted. */
 export function walkDerivation(
 	tree: ExpandNode | null,
 	rootObject: string,
@@ -179,9 +130,7 @@ export function walkDerivation(
 function nodeFor(id: string, depth: number, via: string, acc: Walked): void {
 	const existing = acc.nodes.get(id);
 	if (existing) {
-		// Keep the depth NEAREST the focus: the same subject reached by two paths belongs at its shortest
-		// hop, or the layout stretches to the longest explanation rather than the clearest one. Derivation
-		// depths run negative (see GraphNode.depth), so "nearest" is the GREATER value, not the lesser.
+		// Depths run negative here, so the greater one is nearer the focus.
 		if (depth > existing.depth) existing.depth = depth;
 		return;
 	}
@@ -189,10 +138,7 @@ function nodeFor(id: string, depth: number, via: string, acc: Walked): void {
 		id,
 		fgaType: idType(id),
 		label: idLabel(id),
-		// `path`, because everything a derivation tree contains IS the derivation. This is the role the
-		// facet filter refuses to hide — hiding part of the answer while still calling it the answer is
-		// the one thing this view must not do. Note the contrast with buildNeighbourhood below, whose
-		// nodes are RESULTS and stay filterable: narrowing a result list is the point of the rail.
+		// The facet filter never hides a `path` node.
 		role: 'path',
 		depth,
 		via,
@@ -226,32 +172,25 @@ function visit(
 	const leaf = node.leaf;
 	if (!leaf) return;
 
-	// Terminal subjects — the actual grantees, including a `user:*` public wildcard, which must never
-	// be hidden: a wildcard is the single widest grant the model can express.
+	// The grantees, a `user:*` wildcard included.
 	for (const subject of leaf.users ?? []) {
-		// Usersets fold into their role node here exactly as on the store canvas — see subjectRef.
 		const ref = subjectRef(subject);
 		nodeFor(ref.node, depth - 1, mechanismLabel(mechanism), acc);
-		// The edge carries the RELATION only. The mechanism is already on the node this edge arrives at
-		// (`data.via` → "NAMESPACE · INHERITED FROM"), so repeating it here said the same thing twice and
-		// roughly doubled every label's width — Svelte Flow centres edge labels with no collision
-		// avoidance, so "can_read_data · inherited from" sat on top of the node boxes and of each other.
-		// One fact, one place: relation on the edge, mechanism on the node it explains.
+		// The mechanism is on the node. On the edge it would widen the label, and Svelte Flow lets labels
+		// overlap.
 		link(ref.node, anchor, relation, acc);
 	}
 
-	// A same-object rung: `reader` satisfied because the subject is `writer` here.
+	// A rung on the same object: `reader` because the subject is `writer` here.
 	if (leaf.computed) {
-		// OpenFGA answers `computed` QUALIFIED — "table:bronze$pages#writer", not "writer". Used raw it
-		// becomes the edge label, and the canvas reads "table:bronze$pages#writer · inherited from" on
-		// an edge already drawn between those two nodes: the object repeated, the rung buried.
+		// OpenFGA answers `computed` with its object: `table:bronze$pages#writer`.
 		const rung = relationOf(leaf.computed);
 		for (const child of leaf.expanded ?? []) {
 			visit(child, anchor, rung, depth, 'implied-by', acc);
 		}
 	}
 
-	// `X from Y` — the hop into the parent object, where a concentric model's answer actually lives.
+	// `X from Y`: the hop to the parent object.
 	if (leaf.tuple_to_userset) {
 		for (const child of leaf.expanded ?? []) {
 			const childObject = (child.name ?? '').split('#')[0] ?? '';
@@ -269,30 +208,9 @@ function finish(acc: Walked): BuiltGraph {
 	return { nodes, edges: acc.edges, ...countFacets(nodes, acc.edges) };
 }
 
-// --------------------------------------------------------------------------- //
-// Tuples → the neighbourhood graph (what is on screen before any query)
-// --------------------------------------------------------------------------- //
-
-/**
- * The ENTIRE tuple store as one graph — the canvas's resting state.
- *
- * There is no seed and no focus: the store has no centre, so nothing is privileged until a query
- * names something. This is what "see all relationships, then filter down" actually requires, and its
- * absence was the view's central defect — the canvas opened empty and a query *added* a few nodes, so
- * the facet rail had nothing to narrow and the first thing anyone met was a blank box.
- *
- * Depth is assigned by ROLE rather than by hops, because a whole-store graph has no distance-from-
- * anything to measure: subjects (`user`/`role`) sit left, the containment spine
- * (warehouse → project → namespace) in the middle, and leaf resources (table, view, transaction) right.
- * That is the direction tuples already read in, so arrows run left-to-right here as everywhere else.
- */
+/** Every tuple given as one graph with no focus. A node's column comes from its type: users, roles, then the
+ *  hierarchy from project to table. */
 export function buildWholeGraph(tuples: readonly TupleLike[]): BuiltGraph {
-	// One column per RUNG of the hierarchy, so the canvas reads as the org chart it encodes:
-	// users leftmost (people), then the groupings they belong to (roles — membership edges point
-	// rightward into them), then the containment chain root-first — project is the top of the tenancy
-	// hierarchy, and every parent sits LEFT of its children so the parent→child edges all flow with
-	// the reading direction. A shared subject column would draw a role beside its own members, and a
-	// project sharing its warehouse's column would put the tenancy root mid-canvas.
 	const SUBJECT_DEPTH: Record<string, number> = { user: -2, role: -1 };
 	const CONTAINER_DEPTH: Record<string, number> = {
 		project: 0,
@@ -339,7 +257,7 @@ export function buildWholeGraph(tuples: readonly TupleLike[]): BuiltGraph {
 	return { nodes: list, edges, ...countFacets(list, edges) };
 }
 
-/** One hop of raw tuples around a seed — used for a query's own answer, where a centre does exist. */
+/** One hop of tuples around `seed`. */
 export function buildNeighbourhood(seed: string, tuples: readonly TupleLike[]): BuiltGraph {
 	const nodes = new Map<string, GraphNode>();
 	nodes.set(seed, {
@@ -392,28 +310,18 @@ function countFacets(
 	for (const n of nodes) typeCounts.set(n.fgaType, (typeCounts.get(n.fgaType) ?? 0) + 1);
 	const relationCounts = new Map<string, number>();
 	for (const e of edges) {
-		// The mechanism suffix is presentation; the facet is the RELATION, so a derivation edge and a
-		// stored tuple for the same relation land in one bucket rather than two.
 		const relation = e.label.split(' · ')[0] ?? e.label;
 		relationCounts.set(relation, (relationCounts.get(relation) ?? 0) + 1);
 	}
 	return { typeCounts, relationCounts };
 }
 
-// --------------------------------------------------------------------------- //
-// Merge, filter, lay out
-// --------------------------------------------------------------------------- //
-
-/** Overlay a query's answer on the neighbourhood: shared nodes take the answer's role, and anything
- *  the query did not touch is dimmed rather than removed. */
+/** Lay a query's answer over the graph: a shared node takes the answer's role, and the rest is dimmed. */
 export function overlay(base: BuiltGraph, answer: BuiltGraph | null): BuiltGraph {
 	if (!answer) return base;
 	const merged = new Map<string, GraphNode>();
 	for (const n of base.nodes) merged.set(n.id, { ...n, role: 'dim' });
-	// Roles are taken VERBATIM. An earlier version promoted every answer node to `path` here, which
-	// sounds harmless and is not: `applyFacets` never hides a `path` node, so promoting the results of
-	// "what can alice reach" made the facet rail structurally incapable of narrowing them — the exact
-	// thing it exists for. Only a DERIVATION is `path` (walkDerivation says so); results stay filterable.
+	// The answer's roles are kept. Marking its nodes `path` would stop the facets from narrowing them.
 	for (const n of answer.nodes) merged.set(n.id, { ...n });
 	const edges = new Map<string, GraphEdge>();
 	for (const e of base.edges) edges.set(e.id, { ...e, onPath: false });
@@ -425,13 +333,8 @@ export function overlay(base: BuiltGraph, answer: BuiltGraph | null): BuiltGraph
 
 export type Facets = { types: ReadonlySet<string>; relations: ReadonlySet<string> };
 
-/**
- * Narrow what renders. An empty facet set means "no filter", NOT "nothing" — the distinction is the
- * difference between a fresh view and a view that looks broken.
- *
- * A node on the resolving path is never filtered out. Hiding part of the answer while still calling it
- * the answer is the one thing this view must not do; the facets are for the surrounding context.
- */
+/** Narrow the graph to the facets picked. An empty set filters nothing, and a node on the derivation is never
+ *  hidden. */
 export function applyFacets(graph: BuiltGraph, facets: Facets): BuiltGraph {
 	const { types, relations } = facets;
 	if (types.size === 0 && relations.size === 0) return graph;
@@ -445,37 +348,14 @@ export function applyFacets(graph: BuiltGraph, facets: Facets): BuiltGraph {
 		if (e.onPath || relations.size === 0) return true;
 		return relations.has(e.label.split(' · ')[0] ?? e.label);
 	});
-	// Counts stay those of the UNFILTERED graph so the rail keeps showing what turning a facet back on
-	// would bring — a count that shrinks to match the filter can never be used to undo it.
+	// The unfiltered counts, so the rail shows what turning a facet back on would bring.
 	return { nodes, edges, typeCounts: graph.typeCounts, relationCounts: graph.relationCounts };
 }
 
 export type Positioned = GraphNode & { x: number; y: number };
 
-/**
- * Place the graph, reusing the console's layered placer.
- *
- * Layer assignment alone (each depth a column, rows sorted alphabetically) puts nothing connected near
- * one another, so edges cross arbitrarily. `#lib/flow/layout` adds the barycentre crossing-minimisation
- * sweep, and exists in the console because dagre (1.1 MB) and elkjs (7.9 MB) do not fit its bundle
- * budget.
- *
- * Depth is OURS: a semantic column (subjects left, containment spine, resources right) that survives
- * a graph with no edges at all. So we hand the placer `depthOf` and let it own only the ordering.
- */
-/**
- * Open the placer's gutters for THIS view's node size.
- *
- * The shared placer uses a fixed 240 px column / 110 px row, sized for the console's nodes. An
- * access node is up to 220 px wide, which leaves a 20 px gutter — and Svelte Flow centres every edge
- * label in exactly that gutter, with no collision avoidance. The result was `can_read_data` printed
- * across the node box next to it. Stretching the placed coordinates (rather than forking the placer)
- * keeps the barycentre ordering it computed and only changes the spacing it was never told about.
- */
-// Kept SMALL on purpose. A big stretch does open the gutter, but it also makes the graph wider than the
-// canvas (which is ~760 px here — rail + inspector take the rest), and `fitView` answers that by zooming
-// OUT, so the labels stop colliding by becoming unreadable instead. The gutter is bought from the node's
-// max-width instead (see AccessGraphNode), which costs nothing in graph width.
+/** Widen the placer's spacing, so an edge's label does not print over the node beside it. A larger stretch
+ *  makes the graph wider than the canvas, and `fitView` then zooms out until the labels cannot be read. */
 const COLUMN_STRETCH = 1.15;
 const ROW_STRETCH = 1.1;
 
@@ -484,10 +364,8 @@ export function layout(
 	edges: readonly GraphEdge[] = [],
 ): Positioned[] {
 	if (nodes.length === 0) return [];
-	// The placer's depths must start at 0 — it indexes `layers[d]` directly, and ours run negative —
-	// and run without gaps: a graph drawn from one node holds a few of the rungs, and an empty column
-	// between a person and a table would widen the graph past the canvas, which `fitView` answers by
-	// zooming out until nothing is readable. Ranking the depths keeps their order and drops the gaps.
+	// The placer indexes its layers by depth, so depths must start at 0. Ranking them also drops the empty
+	// columns.
 	const ranks = [...new Set(nodes.map((n) => n.depth))].sort((a, b) => a - b);
 	const depthOf = new Map(nodes.map((n) => [n.id, ranks.indexOf(n.depth)]));
 	const placed = placeLayered(

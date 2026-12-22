@@ -1,7 +1,5 @@
-// What the table page reads about the table's health and settings, from doors the catalog already serves:
-// the last maintenance pass (the table's `tasks` door), what is due on it (the estate's maintenance due list),
-// its deletion protection (read and set at its protection door), and its schema at a given version (the
-// spec's `describe`, which takes a version). Nothing here adds a write the catalog did not already offer.
+// A table's last maintenance pass, what maintenance is due on it, its deletion protection, and its schema at a
+// version.
 import * as v from 'valibot';
 import type { components } from '#lib/api/generated/catalog.ts';
 import type { ApiResult } from '#lib/api/client.ts';
@@ -13,12 +11,12 @@ import type { SchemaField } from '../table-detail/type-name';
 
 const enc = encodeURIComponent;
 
-/** The last maintenance pass of the table its name holds now (`LastMaintenancePass`): never the failure's own
- *  message, which stays in maintenance's log, only its class, the step and a fixed summary. */
+/** A maintenance pass's outcome. It leaves out the failure's own message, which is only in maintenance's log. */
 export const LastPassSchema = mirrors<components['schemas']['LastMaintenancePass']>()(
 	v.object({
 		attempted_at: v.string(),
-		outcome: v.picklist(['ok', 'failed']),
+		/** `declined`: the pass left the table, or a branch of it, alone, and `summary` says why. */
+		outcome: v.picklist(['ok', 'failed', 'declined']),
 		summary: v.string(),
 		consecutive_failures: v.number(),
 		error_class: v.optional(v.nullable(v.string())),
@@ -42,7 +40,7 @@ export const fetchLastPass = query(v.string(), async (table): Promise<ApiResult<
 	),
 );
 
-/** One record of the due list (`DueTable`): what made a compaction or an index optimize due on a table. */
+/** What made a compaction or an index update due on a table. */
 export const DueTableSchema = mirrors<components['schemas']['DueTable']>()(
 	v.looseObject({
 		table: v.string(),
@@ -75,14 +73,12 @@ export const DueTableSchema = mirrors<components['schemas']['DueTable']>()(
 );
 export type DueTable = v.InferOutput<typeof DueTableSchema>;
 
-/** How much of the due list one table's view reads: the door pages the whole estate's list in the order of the
- *  tables' uuids and has no filter by table, so the view reads at most `DUE_PAGES` pages of `DUE_PAGE_LIMIT`
- *  records and says when it stopped before the end. */
+/** The due list covers the whole estate and has no filter by table, so only its first pages are searched. */
 export const DUE_PAGE_LIMIT = 1000;
 export const DUE_PAGES = 3;
 
-/** What the due list says of one table: its record, or none; `complete` is false when the list goes on past
- *  what was read, so "nothing due" is never claimed from a part of the list. */
+/** A table's due record. When `complete` is false the list was not read to its end, so no record does not mean
+ *  that nothing is due. */
 export type TableDue = { record: DueTable | null; complete: boolean };
 
 const DuePageSchema = v.looseObject({
@@ -90,8 +86,8 @@ const DuePageSchema = v.looseObject({
 	page_token: v.optional(v.nullable(v.string())),
 });
 
-/** The due record of `table`, from at most `DUE_PAGES` pages of the due list. The door lists only the tables
- *  the reader may maintain (`can_maintain`), so a reader who may not maintain the table finds none. */
+/** What is due on `table`. The list holds only tables the reader may maintain, so a reader without `can_maintain`
+ *  finds no record. */
 export const fetchTableDue = query(v.string(), async (table): Promise<ApiResult<TableDue>> => {
 	let token: string | null = null;
 	for (let page = 0; page < DUE_PAGES; page += 1) {
@@ -108,7 +104,7 @@ export const fetchTableDue = query(v.string(), async (table): Promise<ApiResult<
 	return { ok: true, data: { record: null, complete: false } };
 });
 
-/** The deletion-protection flag (`ProtectionResponse`), read by whoever may set it: the table's owner. */
+/** The deletion protection; only the table's owner may read or set it. */
 export const ProtectionSchema = mirrors<components['schemas']['ProtectionResponse']>()(
 	v.object({
 		id: v.string(),
@@ -124,7 +120,7 @@ export const fetchTableProtection = query(
 		parsed(await catalogJSON(`/management/v1/table/${enc(table)}/protection`), ProtectionSchema),
 );
 
-/** Arm or clear the table's deletion protection: a protected table refuses a drop until it is cleared. */
+/** A protected table cannot be dropped until the protection is cleared. */
 export const setTableProtection = command(
 	({ table, protect }) =>
 		protect ? `Protect table ${table} from a drop` : `Clear the drop protection of table ${table}`,
@@ -139,7 +135,7 @@ export const setTableProtection = command(
 		),
 );
 
-/** The table's schema at `version` of its main branch: the spec's `describe`, which names a version. */
+/** The table's fields at `version` of its main branch. */
 export const fetchSchemaAt = query(
 	v.object({ table: v.string(), version: v.number() }),
 	async ({ table, version }): Promise<ApiResult<SchemaField[]>> =>

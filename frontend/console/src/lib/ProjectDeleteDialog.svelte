@@ -2,19 +2,9 @@
 	import Link from '#lib/Link.svelte';
 	import { heldChildren, refusedAsProtected, type ApiFailure } from '#lib/api/client.ts';
 	import { warehouseHref } from '#lib/scope.ts';
-	// Retiring a tenant — the confirm side of `DELETE /management/v1/projects/{id}`.
-	//
-	// The whole reason this is a dialog and not a one-shot button is the 409: a project that still holds
-	// warehouses refuses, and the refusal NAMES them in its `holds` member (its `detail` is rendered
-	// verbatim, for the person). Those names are the user's next action, so they are rendered as LINKS straight to each warehouse in the lakehouse — the delete that unblocks
-	// this one is then one click away instead of a manual hunt through the catalog. There is deliberately
-	// no `cascade` on this route (a project cascade would reach a warehouse's bucket purge), so "go do the
-	// rung below" is not a limitation to apologise for — it is the design, and the copy says so.
-	//
-	// Every refusal is rendered from the RFC 9457 `detail` VERBATIM. Those messages are written upstream to
-	// be actionable and to name the fix; paraphrasing them here is how a UI ends up less informative than
-	// curl. The glosses below ADD the thing a status code means and a sentence cannot (401 vs 404 vs a
-	// timeout that may still have committed) — they never replace the message.
+	// Confirms a project's delete. The catalog refuses one that still holds warehouses (409), and each
+	// warehouse it names is a link, since deleting those is what comes next. A refusal's `detail` is shown
+	// as the catalog wrote it.
 	import { ExternalLink, TriangleAlert } from '@lucide/svelte';
 	import { AlertDialog } from '@ui-kit/core/alert-dialog';
 	import { Button } from '@ui-kit/core/button';
@@ -29,38 +19,32 @@
 		ondeleted,
 	}: {
 		open?: boolean;
-		/** The tenant being retired — also the id the confirm posts. */
 		project: string;
-		/** Fired after a CONFIRMED delete (the response landed). The route navigates away on it: the
-		 *  project no longer exists, so staying on its page would 404 on the next read. */
+		/** Called once the delete is confirmed: leave the project's page, whose next read would 404. */
 		ondeleted?: () => void;
 	} = $props();
 
 	let busy = $state(false);
 	let force = $state(false);
-	/** The last refusal, whole: the branches below read what the door's problem says in its own members
-	 *  (a 409 means two different things, told apart by the problem's type), never the sentence. */
+	/** The last refusal. Its problem type tells the two 409s apart: warehouses still held, or protected. */
 	let failure = $state.raw<ApiFailure | null>(null);
 
-	/** The warehouses the refusal names as still held (`holds`): what to delete first. */
+	/** The warehouses the project still holds. */
 	const blockers = $derived(failure ? heldChildren(failure) : []);
-	/** The OTHER 409: the record carries the `protected` flag. `force` is offered only here — it turns
-	 *  exactly that lock and nothing else, so surfacing it on any other failure would misdescribe it. */
+	/** `force` overrides the `protected` flag and nothing else, so it is offered only for this refusal. */
 	const protectedRefusal = $derived(failure !== null && refusedAsProtected(failure));
 
-	/** What the status MEANS, on top of the verbatim detail — never instead of it. */
+	/** What the status means, shown above the refusal's own `detail`. */
 	const gloss = $derived.by((): string | null => {
 		if (!failure) return null;
 		if (failure.status === 401) return 'Sign in — retiring a project is a per-user action.';
 		if (failure.status === 404) {
-			// The catalog collapses "no such project" and "not yours" on purpose: without it, any
-			// authenticated caller could enumerate the estate's tenants by the 404-vs-403 difference. The
-			// UI must not invent the distinction the API refuses to make.
+			// The catalog answers the same 404 for a project that does not exist and one the caller does not
+			// administer, so nobody can enumerate the projects.
 			return `The catalog does not acknowledge ${project} for you — it either no longer exists or you do not administer it, and the catalog deliberately will not say which.`;
 		}
 		if (failure.status === 0) {
-			// A DELETE that timed out may still have committed server-side; a refused connection cannot
-			// have. Only the second may honestly claim "nothing was removed".
+			// A delete that timed out may still have been applied; a refused connection was not.
 			return failure.timedOut
 				? 'Timed out waiting on the catalog — the delete may or may not have been applied; re-read the projects list before retrying.'
 				: 'Catalog unreachable — nothing was deleted.';
@@ -68,19 +52,9 @@
 		return null;
 	});
 
-	// Reset on CLOSE, not on open.
-	//
-	// Both are the same requirement — the next dialog must start clean, because a refusal describes an
-	// estate the user has very likely just gone and CHANGED (that is the entire point of the blocker
-	// links) — but only one of them is observable here. Bits UI calls `onOpenChange` from its own setter
-	// (`bits-ui/dist/bits/dialog/components/dialog.svelte`), so it fires for the closes Bits performs
-	// (Cancel, Escape) and NOT for a parent writing the bound `open`. This dialog has no `Trigger`: the
-	// page's danger-zone button is what opens it, by assignment. Resetting on `next === true` therefore
-	// never runs at all, and the stale state it was meant to clear survives — with `force` still armed,
-	// and, because the confirm is disabled while blockers stand, with nothing on the reopened screen able
-	// to re-enable it. Doing it on the close Bits DOES report leaves the same guarantee with no `$effect`
-	// and no previous-value bookkeeping. (The success path closes by assignment and skips this; it
-	// navigates away, so there is no next dialog to poison.)
+	// The reset runs on close: Bits UI calls `onOpenChange` for its own closes and not for a parent writing
+	// the bound `open`, which is how this dialog is opened. Left over, an old refusal would keep the confirm
+	// disabled and `force` armed.
 	function onOpenChange(next: boolean): void {
 		if (next) return;
 		failure = null;
@@ -92,15 +66,11 @@
 		busy = true;
 		failure = null;
 		try {
-			// `force` is sent only when opted in — an explicit `false` would read on the wire as a
-			// considered choice to leave protection on, which is not what an untouched checkbox means.
 			const res = await deleteProject(force ? { project, force: true } : { project });
 			if (!res.ok) {
 				failure = res;
 				return;
 			}
-			// The toast is written from the RESPONSE, not the request: `tuples_revoked` is the one fact only
-			// the catalog holds, and `0` on an FGA-off stack is a real answer worth showing.
 			const n = res.data.tuples_revoked;
 			toast.success(
 				`Project ${res.data.project} retired — ${n} grant${n === 1 ? '' : 's'} revoked.`,
@@ -140,7 +110,6 @@
 						<ul class="flex list-none flex-wrap gap-1.5">
 							{#each blockers as id (id)}
 								<li>
-									<!-- Each blocking warehouse links to its own page: the fix the refusal hands the user. -->
 									<Link
 										class="bg-muted text-foreground inline-flex items-center gap-1 px-1.5 font-mono hover:underline"
 										href={warehouseHref(project, id)}
@@ -156,12 +125,8 @@
 			</Alert.Root>
 		{/if}
 
-		<!-- Offered when the server named the lock this turns — and, once armed, for as long as it STAYS
-		     armed. `protectedRefusal` alone hid the box the moment any OTHER failure replaced the protected
-		     one (a forced retry that 500s, or that meets the warehouse blockers the catalog only reveals
-		     once protection is out of the way), leaving `force` on with no off-switch on screen: the button
-		     still read "Force delete" and the next click still put ?force=true on the wire. An armed
-		     destructive flag has to keep the control that disarms it. -->
+		<!-- Kept on screen while `force` is on: a forced retry can fail for another reason, and the person
+		     must still be able to turn it off. -->
 		{#if protectedRefusal || force}
 			<label class="text-muted-foreground flex items-start gap-2 text-[0.8125rem]">
 				<Checkbox
@@ -181,10 +146,6 @@
 			<AlertDialog.Cancel disabled={busy}>
 				{blockers.length > 0 ? 'Close' : 'Cancel'}
 			</AlertDialog.Cancel>
-			<!-- A plain Button, NOT AlertDialog.Action: the Action closes the dialog on click, and a 409
-			     that names the blocking warehouses has to stay on screen to be useful. -->
-			<!-- Named for the TENANT, not the noun: this label is the last thing read before an
-			     irreversible action, and it is also what keeps it distinct from the page's own trigger. -->
 			<Button variant="destructive" disabled={busy || blockers.length > 0} onclick={confirm}>
 				{#if busy}…{:else if force}Force delete {project}{:else}Delete {project}{/if}
 			</Button>

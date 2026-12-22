@@ -1,16 +1,13 @@
 /**
- * The labels a catalog list shows and filters by: each project the caller can see is asked for its
- * labelled objects (`GET /management/v1/projects/{p}/labels/objects`), through the shared read the
- * label writes refresh. A project the caller is no member of answers nothing here, so a row in it
- * shows no label: the list says which projects' labels could not be read rather than showing their
- * rows as unlabelled without a word.
+ * The labels a catalog list shows and filters by, read from each project the caller can see. An object in a
+ * project the caller is no member of shows no label. A list must say which projects are in `failures`, or their
+ * objects read as unlabelled.
  */
 import { fetchLabelledObjects } from './remote/labels.api.ts';
 import { objectKey, type LabelScope, type Labels } from './labels.ts';
 import { readFailure, type VisibleProjectsState } from './project-of.ts';
 
-/** A project whose labelled objects could not be read, and why; `project` is null when the projects
- *  to ask could not be read themselves. */
+/** `project` is null when the list of projects itself could not be read. */
 export type LabelReadFailure = { project: string | null; reason: string };
 
 export type LabelIndexState =
@@ -27,17 +24,16 @@ const NONE: Labels = {};
 export class LabelIndexRead {
 	state = $state.raw<LabelIndexState>({ kind: 'loading' });
 
-	/** The label names some object the caller can see carries; none until read. */
+	/** Every label name in use on an object the caller can see. */
 	names = $derived(this.state.kind === 'ready' ? this.state.names : []);
 
-	/** The labels `id` carries, as far as the index knows; none until read. */
 	of(kind: LabelScope, id: string): Labels {
 		return this.state.kind === 'ready'
 			? (this.state.byObject.get(objectKey(kind, id)) ?? NONE)
 			: NONE;
 	}
 
-	/** Read the labelled objects of every project the caller can see, once that read has answered. */
+	/** Does nothing while `visible` is loading; call it again once that answers. */
 	async load(visible: VisibleProjectsState): Promise<void> {
 		if (visible.kind === 'loading') return;
 		if (visible.kind === 'failed') {

@@ -1,16 +1,6 @@
 <script lang="ts">
 	import Link from '#lib/Link.svelte';
-	// A namespace's page, under its project (`/projects/<p>/namespaces/<id>`) or under `/estate/` for one
-	// in the estate's own warehouse — the namespace detail page (sweep group 3): the catalog's namespace-scoped
-	// governance surfaces (its Access tab + maintenance policy set/describe/delete).
-	// Header (id + table count from the registry the /namespaces page already derives from), the
-	// Access tab (`GrantsPanel`), and the maintenance-policy section (`NamespacePolicy`). Same
-	// stack-mode states as the registry — governed without a session ⇒ sign-in, unreachable ⇒ retrying.
-	//
-	// Every read is held through the read layer, one instance per namespace, so a navigation reads the
-	// new namespace's instances with no latest-wins guard to hand-write; what the reader opened or typed
-	// (the tab, the policy editor) is keyed by the namespace, so none of it survives
-	// into the next one.
+	// A namespace's page. `scope` is its project, or null in the estate's own warehouse.
 	import { GrantsPanel } from '#lib/access/grants-panel/index.ts';
 	import { Subject } from '#lib/access/identity/index.ts';
 	import { Boxes } from '@lucide/svelte';
@@ -44,44 +34,36 @@
 
 	let { scope, ns }: { scope: Scope; ns: string } = $props();
 
-	// The FGA view lives on an Access TAB (overview stays the default), and the overview carries the
-	// namespace's labels. The choice holds for the namespace it was made on.
+	// The chosen tab holds only for the namespace it was chosen on.
 	let tabChoice = $state<{ for: string; value: string } | null>(null);
 	const tab = $derived(tabChoice?.for === ns ? tabChoice.value : 'overview');
 
-	// The registry, the describe and the child listing go out together on each namespace the page shows.
-	// A read held in a derivation goes out when the markup first reads it, and each of these is read only
-	// in a branch another's answer decides, so held apart they would go out one after another. The child
-	// listing is skipped while the describe's kept answer already says this caller cannot see the
-	// namespace (its listing would be refused), and asked for once a fresh describe says it can. The
-	// registry is one shared instance, so the call re-reads it unless a read is out or just settled.
+	// One derived, so that the reads go out together: apart, each would wait for the markup that uses it, which waits for
+	// another's answer. The child listing is left out while the last describe says that the reader cannot see the
+	// namespace, because it would be refused.
 	const reads = $derived.by(() => {
 		const describe = describeNamespace(ns);
 		const kept = untrack(() => describe.current);
 		return {
-			tables: fetchTables(),
+			tables: fetchTables({ namespace: ns }),
 			describe,
 			children: kept === undefined || kept.ok ? fetchWarehouseNamespaces(ns) : null,
 		};
 	});
 	const tablesRead = $derived(reads.tables);
 	const tablesAnswer = $derived(tablesRead.current);
-	const tables = $derived(tablesAnswer?.ok ? tablesAnswer.data.tables : null);
+	const tables = $derived(tablesAnswer?.ok ? tablesAnswer.data.tables.map((t) => t.name) : null);
 	const lastStatus = $derived(
 		tablesAnswer === undefined ? 0 : tablesAnswer.ok ? 200 : tablesAnswer.status,
 	);
 	const unauthorized = $derived(tables === null && lastStatus === 401);
 	const offline = $derived(tables === null && tablesAnswer !== undefined && lastStatus !== 401);
 
-	// The namespace's member tables, grouped the way the registry groups them — through the SAME helper
-	// (`parentNamespace`, every segment but the last), not a local re-implementation of it: a copy that
-	// split on the FIRST delimiter would compare a nested namespace's top-level ancestor against `ns`.
 	const members = $derived((tables ?? []).filter((t) => parentNamespace(t) === ns).sort());
 
-	/** When a trash record's drop was made. */
 	const droppedMs = (entry: TrashEntry): number => Date.parse(entry.dropped_at);
 
-	/** The newest of a name's trash records: a name dropped twice keeps a record per drop. */
+	/** A name that was dropped twice has two trash records. */
 	const newestDrop = (entries: readonly TrashEntry[]): TrashEntry | undefined =>
 		entries.reduce<TrashEntry | undefined>(
 			(newest, entry) =>
@@ -89,13 +71,10 @@
 			undefined,
 		);
 
-	// Whether the namespace is there before its governance is read. A describe the catalog refuses (403)
-	// or does not find (404) is a namespace this caller cannot see: dropped, never there, or theirs to see
-	// no more. Its trash record, when the caller may read one, says it was dropped; without one the page
-	// says it cannot show the namespace, and asks for none of its governance, every read of which would
-	// be refused. A describe that failed any other way (a 5xx, an unreachable catalog) claims nothing.
-	// The read is held in its own derivation and read in another: a read created inside the derivation
-	// that reads it would not be tracked by it.
+	// A 403 and a 404 both mean a namespace the reader cannot see; a trash record then tells that it was dropped. Any
+	// other failure says nothing about the namespace.
+	// The read and its answer are separate deriveds, because a derived does not track the state of a read that it
+	// created itself.
 	const describeRead = $derived(reads.describe);
 	const described = $derived(describeRead.current);
 	const refused = $derived(
@@ -120,21 +99,15 @@
 	});
 	const live = $derived(presence.kind === 'live');
 
-	/** The namespaces directly under this one (the spec's ListNamespaces on its id), so a table in a nested
-	 *  namespace is reached from its warehouse through every namespace above it. `null`: the listing failed,
-	 *  said so on the page, never read as "none". */
 	const childrenRead = $derived(reads.children ?? (live ? fetchWarehouseNamespaces(ns) : null));
+	/** `null` when the listing failed. */
 	const children = $derived.by((): string[] | null => {
 		const res = childrenRead?.current;
 		if (res === undefined) return [];
 		return res.ok ? [...res.data.namespaces].sort() : null;
 	});
 
-	// The governance reads, issued together, in this order, and only for a namespace the caller can
-	// see: the policy; what the SIGNED-IN caller may do here (the catalog's self-view: a single-table
-	// grantee reaches this page through upward visibility, so an ungated `Set policy` would be a button
-	// that exists solely to fail); and whether granting here is CENTRALIZED (`perms` says what the caller
-	// may do, this says WHY, since an owner whose grant controls vanished is otherwise looking at a bug).
+	// Read only for a namespace the reader can see: the catalog refuses the rest.
 	const governance = $derived(
 		live
 			? {
@@ -144,8 +117,7 @@
 				}
 			: null,
 	);
-	// `null` means "not answered yet", which is NOT "denied": treating it as denied would hide an
-	// owner's own controls on every first paint. A failed read stays unanswered.
+	/** `null` while there is no answer, and after a failed read; that is not a refusal. */
 	const perms = $derived.by(() => {
 		const res = governance?.perms.current;
 		return res?.ok ? res.data.permissions : null;
@@ -154,10 +126,8 @@
 		const res = governance?.managed.current;
 		return res?.ok ? res.data.managed_access : null;
 	});
-	// The one case worth naming separately: the caller owns this namespace, and granting is still
-	// denied. That is managed access doing its job.
+	// With managed access even an owner, whom `can_delete` tells, cannot grant; the page says why.
 	const grantsCentralized = $derived(managed === true && perms?.can_delete === true);
-	// While the namespace is missing or hidden, the shell's breadcrumb links only the ancestors that exist.
 	$effect(() =>
 		markMissing(
 			scope,
@@ -175,8 +145,7 @@
 	<header class="text-muted-foreground mb-4 flex items-center gap-2">
 		<Boxes size={15} />
 		<CatalogName id={ns} kind="namespace" />
-		<!-- Counted only for a namespace the caller can see: a count beside "no namespace you can see"
-		     would describe one. -->
+		<!-- A count would tell a reader who cannot see the namespace that it exists. -->
 		{#if tables !== null && presence.kind === 'live'}
 			<span class="text-sm" data-testid="namespace-count"
 				>{members.length} table{members.length === 1 ? '' : 's'}</span
@@ -222,14 +191,12 @@
 	{:else if tables === null || presence.kind === 'checking'}
 		<Spinner label="Reading the namespace…" showLabel />
 	{:else}
-		<!-- Goal cond 3: overview (default) | connect | access. -->
 		<DetailTabs
 			tabs={['overview', 'connect', 'access']}
 			active={tab}
 			onselect={(next) => (tabChoice = { for: ns, value: next })}
 		/>
-		<!-- The overview is HIDDEN on the other tabs, not unmounted, so a policy draft being typed
-		     survives a trip to another tab; `{#key ns}` still resets it on a namespace navigation. -->
+		<!-- Hidden on the other tabs, so that a policy being typed is kept. -->
 		<div hidden={tab !== 'overview'}>
 			{#key ns}
 				<ObjectLabels kind="namespace" id={ns} />
@@ -269,11 +236,6 @@
 		{:else if tab === 'access'}
 			<section class="mb-7">
 				<h2 class="mb-2 text-sm">Access</h2>
-				<!-- Managed access is a POLICY, and an unexplained absence is indistinguishable from a
-				     bug. Shown only once the read has landed and only when it actually explains
-				     something the caller can see: they own this namespace and granting is still denied.
-				     Anyone without the owner's access already gets that message and does not need a
-				     second reason. -->
 				{#if grantsCentralized}
 					<p class="text-muted-foreground border-border my-1 max-w-[78ch] border-l-2 pl-2 text-sm">
 						Granting here is centralized. Owners of this namespace keep every other power and cannot

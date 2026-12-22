@@ -1,7 +1,5 @@
 <script lang="ts">
-	// The table's schema at two versions of main, side by side as a diff: each column added, removed, or changed in
-	// type or nullability. Each side is the spec's `describe` at that version, read once per (table, version) and
-	// kept by the read layer. The versions offered are the ones the commit log has read.
+	// How a table's schema differs between two versions of its main branch.
 	import * as Alert from '@ui-kit/core/alert';
 	import * as DiffTable from '@ui-kit/core/diff-table';
 	import { Select } from '@ui-kit/core/select';
@@ -15,12 +13,12 @@
 		currentVersion,
 	}: {
 		table: string;
-		/** The versions the log has read, newest first. */
+		/** Newest first. */
 		versionOptions: { value: string; label: string }[];
 		currentVersion: number | null;
 	} = $props();
 
-	// Unset, the diff compares the version before the latest with the latest; a pick replaces either side.
+	// Until one is picked, the latest version is compared with the one before it.
 	let pickedFrom = $state('');
 	let pickedTo = $state('');
 	const to = $derived(

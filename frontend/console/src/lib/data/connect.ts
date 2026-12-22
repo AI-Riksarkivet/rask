@@ -1,17 +1,12 @@
 /**
- * How a pipeline on its own compute reaches a table or namespace: through the catalog's Lance REST
- * namespace (`lance_docs/ns_catalog/namespace/supported-catalogs/lance-rest.md`), with the caller's own
- * bearer as the `headers.Authorization` property, and the storage credential the catalog vends on each
- * open. The snippets carry no secret: the bearer is read from the environment, and they name the door
- * (the catalog's URL) and the audience the bearer must carry.
- *
- * Identifiers are passed as lists, the namespace client's own form, so no `$` appears in them.
+ * Python snippets that open a table or namespace through the catalog's Lance REST namespace
+ * (`lance_docs/ns_catalog/namespace/supported-catalogs/lance-rest.md`). A snippet never holds a secret: the
+ * bearer is read from the environment.
  */
 import { DELIMITER } from '#lib/api/identifiers.ts';
 import { catalogPath } from '#lib/catalog-trail.ts';
 
-/** What the console signed in with: its issuer and the scopes the release names. Null on a stack that
- *  signs nobody in. */
+/** What the console signed in with; `null` where sign-in is off. */
 export type SignIn = { issuer: string; scopes: readonly string[] } | null;
 
 export type ConnectRequest = {
@@ -30,7 +25,7 @@ function pyList(items: readonly string[]): string {
 	return `[${items.map((item) => JSON.stringify(item)).join(', ')}]`;
 }
 
-/** The comment above every snippet: what it reaches, and which bearer it needs. */
+/** The comment above a snippet. */
 function header({ id, kind, signIn }: ConnectRequest): string {
 	const reads = kind === 'table' ? 'Reads the table' : 'Lists the tables of the namespace';
 	const lines = [
@@ -54,7 +49,7 @@ function header({ id, kind, signIn }: ConnectRequest): string {
 	return lines.join('\n');
 }
 
-/** The namespace client's properties: the door, and the bearer when the stack signs people in. */
+/** The namespace client's properties, as a Python dict literal. */
 function properties({ catalogUrl, signIn }: ConnectRequest): string {
 	const auth =
 		signIn === null
@@ -63,7 +58,6 @@ function properties({ catalogUrl, signIn }: ConnectRequest): string {
 	return `{\n        "uri": ${JSON.stringify(catalogUrl)},${auth}\n    }`;
 }
 
-/** The pylance and LanceDB snippets for one table or namespace. */
 export function connectSnippets(request: ConnectRequest): { pylance: string; lancedb: string } {
 	const segments = request.id.split(DELIMITER);
 	const head = header(request);

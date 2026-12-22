@@ -1,23 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LayoutAutosave } from './autosave.ts';
 import { defaultLayout } from './layout.ts';
+import { memoryStorage } from './memory-storage.ts';
 import { openWorkbenchStore, viewsOf } from './store.ts';
 import type { LayoutConfig } from 'horizon-layout';
-
-/** A `Storage` over a Map: the test environment has no DOM, as `activity.test.ts` does it. */
-function memoryStorage(initial: Record<string, string> = {}): Storage {
-	const kept = new Map(Object.entries(initial));
-	return {
-		getItem: (key) => kept.get(key) ?? null,
-		setItem: (key, value) => void kept.set(key, value),
-		removeItem: (key) => void kept.delete(key),
-		clear: () => kept.clear(),
-		key: (index) => [...kept.keys()][index] ?? null,
-		get length() {
-			return kept.size;
-		},
-	};
-}
 
 const refusing = (): Storage => {
 	throw new DOMException('denied', 'SecurityError');

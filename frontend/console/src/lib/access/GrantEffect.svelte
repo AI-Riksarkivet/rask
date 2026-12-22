@@ -1,8 +1,6 @@
 <script lang="ts">
-	// The grant dialog's "Effect" box: ASSERT BEFORE YOU GRANT. Nothing is written: the store evaluates
-	// the tuple as a hypothesis and answers with the delta. Offered rather than forced, because a
-	// required round trip before every write turns a two-field dialog into a wizard. The dialog keys
-	// this box by the grant it describes, so an answer never outlives the inputs it was asked about.
+	// The grant dialog's "Effect" box: asks the store what a grant would change, and writes nothing. Key it by
+	// the grant it describes, or an answer outlives its question.
 	import * as Alert from '@ui-kit/core/alert';
 	import { Button } from '@ui-kit/core/button';
 	import { simulate } from '../remote/access.api';
@@ -11,21 +9,13 @@
 		user: string;
 		relation: string;
 		object: string | null;
-		/** Whether the grant carries what its condition needs; the store is not asked otherwise. */
+		/** Whether the grant carries what its condition needs. */
 		ready: boolean;
 	};
 
 	let { user, relation, object, ready }: Props = $props();
 
-	/**
-	 * What the proposed grant would actually change, answered by the store BEFORE anything is written.
-	 *
-	 * `allowed` on its own is unusable here: a grant that unlocks access and a grant that changes
-	 * nothing both come back true. Only the delta against `baseline` separates them, and "this grant is
-	 * a no-op" turns out to be the more common finding — a concentric model means the subject often
-	 * already holds the access by inheritance, and granting again just adds a tuple somebody must later
-	 * reason about when revoking.
-	 */
+	/** The answer with the grant, and without it (`baseline`). */
 	let preview = $state<{ allowed: boolean; baseline: boolean } | null>(null);
 	let previewing = $state(false);
 	let previewFailed = $state(false);
@@ -38,9 +28,6 @@
 		preview = null;
 		previewFailed = false;
 		try {
-			// The question is deliberately about the RELATION BEING GRANTED, on the object in hand —
-			// "would writing this tuple make this true" — rather than some derived `can_*` the dialog
-			// would have to guess at.
 			const res = await simulate({
 				user: subject,
 				relation: rel,
@@ -53,7 +40,6 @@
 			}
 			preview = { allowed: res.data.allowed, baseline: res.data.baseline };
 		} catch (err) {
-			// A rejected remote call is a transport failure, not a verdict — the dialog says so.
 			console.error(`simulate transport failure: ${String(err)}`);
 			previewFailed = true;
 		} finally {
@@ -86,9 +72,6 @@
 			Ask the store what this would change, without writing it.
 		</p>
 	{:else if preview.baseline}
-		<!-- The finding people least expect: in a concentric model the subject often already
-		     holds the access by inheritance, so the grant adds a tuple that changes nothing and
-		     that someone must later reason about when revoking. -->
 		<Alert.Root variant="warning" size="sm" role="status">
 			<Alert.Title>No change.</Alert.Title>
 			<Alert.Description>

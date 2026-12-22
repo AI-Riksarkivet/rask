@@ -1,10 +1,6 @@
 <script lang="ts">
-	// A project's roles (`GET /management/v1/projects/{id}/roles`): each by name with what it is for,
-	// who is in it on opening it, and the writes the role doors take: create (`can_create_role` on the
-	// project), add and remove assignees and delete (the project's security admin, whose
-	// `can_read_assignments` the batch self-view answers: a role is no kind the self-view takes, and its
-	// `can_manage_assignees` and `can_delete` are that same security admin's). Each write control renders
-	// only where the reader's own verdict allows it, and a role git declares offers none.
+	// A project's roles, with the controls the reader may use to create, fill and delete them. A role that git declares
+	// has none.
 	import { ChevronRight, Trash2 } from '@lucide/svelte';
 	import { AlertDialog } from '@ui-kit/core/alert-dialog';
 	import { Button, buttonVariants } from '@ui-kit/core/button';
@@ -35,7 +31,8 @@
 		answer?.ok ? [...answer.data].sort((a, b) => a.name.localeCompare(b.name)) : [],
 	);
 
-	/** The project's security admin: who fills, empties and ends its roles. */
+	/** Held on the project by those who may fill and delete its roles. The catalog's `my-permissions` answers nothing
+	 *  about a role itself. */
 	const SECURITY_ADMIN = 'can_read_assignments';
 	const CREATE = 'can_create_role';
 	$effect(() => {
@@ -81,7 +78,7 @@
 		}
 	}
 
-	// The delete's confirm: ending a role revokes every grant made to it.
+	/** The role whose delete is being confirmed; it revokes every grant made to the role. */
 	let ending = $state<ProjectRole | null>(null);
 	let confirmOpen = $state(false);
 	function askDelete(role: ProjectRole): void {

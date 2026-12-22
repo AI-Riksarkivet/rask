@@ -3,8 +3,7 @@ declare global {
 	namespace App {
 		interface Error {
 			message: string;
-			/** The error page's heading and `<title>`, when the code that refused names what was
-			 *  refused ("You don't have access to Events"); absent, the page words the status. */
+			/** The error page's heading and `<title>`; absent, the page words the status. */
 			title?: string;
 		}
 	}

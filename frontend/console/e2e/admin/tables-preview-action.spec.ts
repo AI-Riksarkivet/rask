@@ -4,13 +4,7 @@ import { mockMe, signIn, TOKEN } from './session';
 import { cellUnder } from '../table-cell';
 import { MOCK_CATALOG } from './ports';
 
-// The R18 table-previewer entry point: a registry ROW's drawer carries a Preview action that
-// deep-links onto the detail pane's preview tab (?tab=preview), which reads the catalog's query door
-// — first-N rows parsed from real Arrow bytes onto the shared data-table. The tab
-// itself is covered by tables-preview.spec.ts; this asserts the path from a row to it.
-//
-// The registry list and the detail aggregate are data functions in `*.api.ts`, so they are seeded on
-// the mock catalog; the Arrow query is intercepted per spec.
+// The way from a row in the list of tables, through its drawer, to the table's Preview tab.
 
 const TABLE = 'bronze%24events';
 const ABSENT = { status: 404, body: { detail: 'none' } };
@@ -18,7 +12,7 @@ const ABSENT = { status: 404, body: { detail: 'none' } };
 const DETAIL_ROUTES: Record<string, unknown> = {
 	[`POST /v1/table/${TABLE}/describe`]: {
 		version: 1,
-		schema: { fields: [{ name: 'id', type: 'int32', nullable: false }] },
+		schema: { fields: [{ name: 'id', type: { type: 'int32' }, nullable: false }] },
 	},
 	[`POST /v1/table/${TABLE}/stats`]: ABSENT,
 	[`POST /v1/table/${TABLE}/tags/list`]: ABSENT,
@@ -56,12 +50,15 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 			body: arrowFixture(),
 		}),
 	);
-	await seed(page, { ...DETAIL_ROUTES, 'GET /v1/table': { tables: ['bronze$events'] } });
+	await seed(page, {
+		...DETAIL_ROUTES,
+		'GET /management/v1/tables': { tables: ['bronze$events'] },
+	});
 });
 
 test('the drawer Preview action lands on the detail preview tab with rows', async ({ page }) => {
 	await page.goto('/projects/acme?tab=tables');
-	// open the row drawer via the labels cell (the id/namespace cells are links of their own)
+	// The cell with the labels holds no link.
 	await (
 		await cellUnder(page, page.getByRole('link', { name: 'events', exact: true }), 'labels')
 	).click();
@@ -71,7 +68,6 @@ test('the drawer Preview action lands on the detail preview tab with rows', asyn
 		'/projects/acme/tables/bronze%24events?tab=preview',
 	);
 	await drawer.getByRole('link', { name: 'Preview' }).click();
-	// the deep link selects the preview tab, and the existing query machinery renders the rows
 	await expect(page.getByRole('tab', { name: 'preview' })).toHaveAttribute('aria-selected', 'true');
 	const section = page.getByRole('region', { name: 'Preview' });
 	await expect(section.getByRole('cell', { name: 'alpha' })).toBeVisible();

@@ -15,17 +15,8 @@
 	import { Select } from '@ui-kit/core/select';
 	import ControlEventLine from './ControlEventLine.svelte';
 
-	// The page's one control feed (`feeds.api.ts`): the same poller every surface that re-reads on a
-	// governance change holds, so this page adds no second request. It keeps the cursor, the window
-	// and event_id dedup, and yields each failed poll: this page says what went wrong (the catalog's
-	// status and detail), above the window it already has.
 	const feed = controlFeed();
 
-	// #70 — filter the RENDERED window, client-side. The live cursor's generator owns the
-	// cursor and the window; filtering must never re-query per keystroke or the tail dies with the
-	// eviction rule. So the filter is a pure function over the already-streamed array: typing narrows
-	// what is shown, while the stream keeps appending underneath — clearing the filter shows
-	// everything that arrived meanwhile.
 	let q = $state('');
 	let typeFilter = $state('');
 
@@ -44,11 +35,9 @@
 			.some((f) => f.toLowerCase().includes(needle));
 	}
 
-	// The type dropdown offers what the WINDOW actually contains — no hardcoded list to drift.
 	const typesIn = (entries: readonly FeedEntry[]): string[] =>
 		[...new Set(entries.flatMap((e) => (e.kind === 'event' ? [e.event.object_type] : [])))].sort();
 
-	/** What a failed poll says: the status, and the catalog's own detail. */
 	const failureText = (f: { status: number; detail: string }): string =>
 		f.status === 0
 			? `the catalog could not be reached (${f.detail})`
@@ -65,8 +54,6 @@
 	</header>
 
 	{#if feed.current?.failure}
-		<!-- Above the window, which stays as it was: a failed poll is news about the feed, not about
-		     the changes already shown. -->
 		<Alert.Root variant="destructive" data-testid="control-feed-failure">
 			<ShieldAlert aria-hidden="true" />
 			<Alert.Title>Feed unavailable: {failureText(feed.current.failure)}</Alert.Title>
@@ -79,12 +66,10 @@
 		{@const shown = events.filter(matches)}
 
 		{#if events.length === 0}
-			<!-- The catalog keeps this feed in memory, per replica (`GET /management/v1/events`): a restart
-			     empties it, so an empty feed says what it holds rather than that nothing changed. -->
 			<Empty.Root size="sm" align="start">
 				<Empty.Title>
-					No changes since this catalog started. The feed holds only the governance changes the
-					catalog has seen since its last start; earlier ones are in the audit trail.
+					No governance changes to show. The feed keeps a change for a limited time, which the
+					estate’s operator sets, and it stays empty where the catalog publishes no events.
 				</Empty.Title>
 			</Empty.Root>
 		{:else}

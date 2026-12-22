@@ -7,17 +7,12 @@ import { catalogJSON, catalogListing, parsed } from '#lib/doors.ts';
 import { ControlEventSchema, type ControlEvent } from '#lib/admin/control.ts';
 import type { ProjectSummary } from '../catalog';
 
-// The project + warehouse registry for the estate-level pages (`/projects`, one project's overview).
-// Every call carries only the signed-in person's bearer, so the catalog's own project-admin gate is
-// enforced against a REAL user rather than a service credential. Transport: `#lib/doors`.
+// The reads and writes of projects.
 
 type Wire = components['schemas'];
 
 const enc = encodeURIComponent;
 
-/** `DeleteProjectResponse` — what the retirement REALLY removed. `tuples_revoked` is reported rather
- *  than assumed (a `0` on an FGA-off stack is a fact, not a silent success), which is why the success
- *  toast is written from this body instead of from the request. */
 const DeleteProjectSchema = mirrors<Wire['DeleteProjectResponse']>()(
 	v.object({
 		project: v.string(),
@@ -25,8 +20,6 @@ const DeleteProjectSchema = mirrors<Wire['DeleteProjectResponse']>()(
 	}),
 );
 
-/** `ProjectResponse` — the tenant's warehouses (a narrower record than the registry's) + its
- *  effective admins. */
 const ProjectSchema = mirrors<Wire['ProjectResponse']>()(
 	v.object({
 		project: v.string(),
@@ -38,20 +31,15 @@ const ProjectSchema = mirrors<Wire['ProjectResponse']>()(
 			}),
 		),
 		admins: v.array(v.string()),
-		/** `"git"` for a project git declares, whose lifecycle its doors refuse (XC-213); absent otherwise. */
+		/** The catalog refuses to delete or protect a project that is managed by `git`. */
 		managed_by: v.optional(v.picklist(['git', 'self'])),
 	}),
 );
 
-/** One tenant: its warehouses + effective admins — what `/projects/[project]` renders. Gated by the
- *  catalog (401/403/404 are all honest states the page branches on). */
 export const fetchProject = query(v.string(), async (project): Promise<ApiResult<ProjectSummary>> =>
 	parsed(await catalogJSON(`/management/v1/projects/${enc(project)}`), ProjectSchema),
 );
 
-/** The projects the caller can see, `GET /management/v1/projects` every page: every project to an
- *  estate observer, and to anyone else the projects they are a member of, each with its warehouses.
- *  ONE read for every surface that asks (the project filter, the gallery's estate listing). */
 const VisibleProjectSchema = mirrors<Wire['ProjectResponse']>()(
 	v.object({ project: v.string(), warehouses: v.array(v.object({ id: v.string() })) }),
 );
@@ -64,20 +52,14 @@ export const fetchVisibleProjects = query(async (): Promise<ApiResult<VisiblePro
 	return result.ok ? { ok: true, data: result.data.projects } : result;
 });
 
-/** `events` is the console's own: each event is `ControlEventSchema`, which mirrors its model itself. */
+/** `events` is named because `ControlEventSchema` checks itself against its model. */
 const EventsPageSchema = mirrors<Wire['EventsResponse'], 'events'>()(
 	v.object({ events: v.array(ControlEventSchema) }),
 );
 
-/** The 10 most recent control events touching ONE project (#71) — its own record plus its
- *  warehouses. Scope is honest about its reach: namespace/table events cannot be mapped to a
- *  project without walking the whole hierarchy per event, so this shows the governance rungs the
- *  page itself renders (project + warehouses); the estate-wide, filterable stream stays one link
- *  away at /admin/events. The events feed is estate-admin gated at the catalog — the
- *  page renders the 403 as its own quiet state rather than an error. */
+/** The 10 newest governance changes of a project and its warehouses; those of its namespaces and tables are left out.
+ *  Only an estate admin may read them. */
 export const projectEvents = query(
-	// The project and its warehouses as the page already read them, so the project itself is read
-	// once per visit, by the page.
 	v.object({ project: v.string(), warehouses: v.array(v.string()) }),
 	async ({ project, warehouses }): Promise<ApiResult<ControlEvent[]>> => {
 		const mine = new Set<string>([
@@ -97,44 +79,24 @@ export const projectEvents = query(
 	},
 );
 
-/** Register a project — `POST /management/v1/projects`. The FIRST rung of the hierarchy, and it must be climbed
- *  explicitly: the catalog refuses a warehouse whose project has no registry record with a 404 that
- *  says so verbatim ("A warehouse must belong to an existing project (project > warehouse > namespace
- *  > table) — create it first"). A warehouse create no longer mints its project as a side effect, so
- *  anything provisioning a NEW project calls this first. */
+/** Creates a project, which must exist before a warehouse can be made in it. */
 export const createProject = command(
 	({ id }) => `Create project ${id}`,
 	v.object({ id: v.string(), name: v.optional(v.nullable(v.string())) }),
-	// The catalog keeps a project's id and no name, and refuses a body field its door does not define, so only
-	// the id is sent; `name` stays accepted for the create dialog that passes it.
+	// `name` is not sent: the catalog keeps no project name and refuses an unknown field.
 	async ({ id }): Promise<ApiResult<unknown>> =>
 		catalogJSON('/management/v1/projects', { method: 'POST', body: JSON.stringify({ id }) }),
 );
 
-/** Retire a tenant — `DELETE /management/v1/projects/{id}`. Gated at the catalog on the project's OWN
- *  `can_administer` bar, and every refusal is a state the dialog renders rather than an exception:
+/** Deletes an empty project; its warehouses must be deleted first. Needs `can_administer`.
  *
- *  · **409** is the interesting one, and it comes in two flavours the problem's `type` distinguishes. Either
- *    the project still holds warehouses — the refusal's `holds` member names them, and they are the caller's
- *    next click — or the record carries the `protected` flag, which `force` overrides.
- *  · **404** is deliberately indistinguishable from "not yours": the delete door refuses to be an
- *    existence oracle for the estate's tenants, so the UI must not invent a distinction either.
- *
- *  **`force` is the ONLY parameter, and there is no `cascade` on this route at all.** A project cascade
- *  would reach warehouses, and a warehouse's own delete can purge a bucket — one request must never be
- *  able to destroy a tenant's storage transitively. Emptying goes one rung at a time through
- *  `DELETE /management/v1/warehouses/{id}`, which is exactly what the 409's blocker links point at.
- *
- *  No `.refresh()`: the thing this deletes is what `fetchProject` reads, so refreshing it would re-read a
- *  project that no longer exists purely to watch it 404. The caller navigates back to `/projects`
- *  instead, and that load re-reads the estate. */
+ *  A 409 means that it still holds warehouses, listed in the problem's `holds`, or that it is protected. A 404 also
+ *  covers a project the reader may not delete. The caller must leave the project's page. */
 export const deleteProject = command(
 	({ project, force }) => `${force ? 'Force-delete' : 'Delete'} project ${project}`,
 	v.object({
 		project: v.string(),
-		/** Overrides the registry record's deletion-PROTECTION flag ONLY — the FGA gate ran first and runs
-		 *  identically with or without it, so forcing cannot delete a project the caller may not
-		 *  administer. Omitted (not `false`) unless the caller opted in. */
+		/** Deletes the project even when it is protected; it still has to be empty. */
 		force: v.optional(v.boolean()),
 	}),
 	async ({ project, force }): Promise<ApiResult<{ project: string; tuples_revoked: number }>> =>
@@ -146,8 +108,6 @@ export const deleteProject = command(
 		),
 );
 
-/** The tables under one namespace — the namespace→table rung (#104). The spec's list_tables via
- *  the catalog's GET route, every page of it; the view caps what it draws and SAYS so. */
 const NamespaceTablesSchema = mirrors<Wire['ListTablesResponse']>()(
 	v.object({ tables: v.array(v.string()) }),
 );

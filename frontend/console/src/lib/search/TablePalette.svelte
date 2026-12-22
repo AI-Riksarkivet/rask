@@ -1,51 +1,36 @@
 <script lang="ts">
-	// Jump to a table: a command palette (`@ui-kit/core/command`) opened from the top bar's button or
-	// with ⌘K / Ctrl+K anywhere, which searches the catalog's table search door
-	// (`GET /management/v1/tables?q=`, the tables the reader may see whose name holds the text) once typing
-	// settles, and goes to the table picked. Each row is a link to the table's page under the open
-	// project; the page moves to the project that holds it when that is another (`ScopeCheck`).
+	// Searches the tables the reader may see by name and opens the one picked; ⌘K or Ctrl+K opens it on every page. A
+	// link names the open project, and the table's page moves on to the right one (`ScopeCheck`).
 	import { Search } from '@lucide/svelte';
-	import { onDestroy } from 'svelte';
 	import { Button } from '@ui-kit/core/button';
 	import * as Command from '@ui-kit/core/command';
 	import { catalogPath } from '#lib/catalog-trail.ts';
-	import { searchTables } from '#lib/data/remote/catalog.api.ts';
+	import { fetchTables } from '#lib/data/remote/catalog.api.ts';
 	import { tableHref, type Scope } from '#lib/scope.ts';
 	import { failedRead } from '#lib/sidebar/tree.ts';
+	import { SettledText } from '#lib/settled-text.svelte.ts';
 
 	let { scope }: { scope: Scope } = $props();
 
 	let open = $state(false);
-	let typed = $state('');
-	let term = $state('');
-	let timer: ReturnType<typeof setTimeout> | undefined;
+	const text = new SettledText();
 
-	function search(next: string): void {
-		typed = next;
-		clearTimeout(timer);
-		const text = next.trim();
-		timer = setTimeout(() => (term = text), 200);
-	}
+	/** How many tables the palette lists. */
+	const FOUND = 20;
 
 	function openChange(next: boolean): void {
 		open = next;
-		if (!next) {
-			clearTimeout(timer);
-			typed = '';
-			term = '';
-		}
+		if (!next) text.clear();
 	}
 
-	// The read and its answer are two deriveds: state a derived creates is not tracked by that same
-	// derived, so one that created the read and read its answer would never see the answer land.
-	const read = $derived(term === '' ? null : searchTables(term.slice(0, 255)));
-	// The answer is for the word typed only once typing has settled on it: until then the last word's rows
-	// are gone, so Enter never goes to a table the new word would not find.
-	const settled = $derived(term === typed.trim());
-	const answer = $derived(settled ? read?.current : undefined);
-	const tables = $derived(answer?.ok ? answer.data : []);
-
-	onDestroy(() => clearTimeout(timer));
+	// The read and its answer are separate deriveds, because a derived does not track the state of a read that it
+	// created itself.
+	const read = $derived(
+		text.settled === '' ? null : fetchTables({ q: text.settled, enough: FOUND }),
+	);
+	// While the reader types, the last text's rows are hidden, so that Enter cannot open one of them.
+	const answer = $derived(text.current ? read?.current : undefined);
+	const tables = $derived(answer?.ok ? answer.data.tables : []);
 
 	const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.userAgent);
 
@@ -82,12 +67,12 @@
 	noun={{ one: 'table', other: 'tables' }}
 >
 	<Command.Input
-		bind:value={() => typed, search}
+		bind:value={() => text.typed, (next) => text.type(next)}
 		placeholder="Table name or uuid…"
 		hint="Esc"
 		data-testid="table-palette-input"
 	/>
-	{#if typed.trim() === ''}
+	{#if text.typed.trim() === ''}
 		<Command.Empty>Type part of a table’s name.</Command.Empty>
 	{:else if answer === undefined}
 		<Command.Loading>Searching…</Command.Loading>

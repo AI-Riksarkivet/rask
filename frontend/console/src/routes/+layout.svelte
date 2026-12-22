@@ -26,12 +26,11 @@
 
 	let { children, data }: { children: Snippet; data: LayoutData } = $props();
 
-	/** The open project: the URL's, and nothing else (ADR 0236). */
+	/** The open project. Only the address decides it (ADR 0236). */
 	const project = $derived(page.params.project ?? null);
 
-	// The warehouses no project owns (the estate's own): those the root listing answers and the
-	// registry holds no record of. Read for an estate admin alone, the only reader the Estate group
-	// offers them to.
+	// The estate's own warehouses, which belong to no project: the root lists them and the registry does not. Only an
+	// estate admin sees them in the sidebar.
 	const estateReads = $derived(
 		isEstateAdmin(data.me)
 			? { served: fetchServedWarehouses(), registered: fetchWarehouses() }
@@ -41,24 +40,19 @@
 		estateWarehouseIds(estateReads?.served.current, estateReads?.registered.current) ?? [],
 	);
 
-	// The one navigation: the open project's pages, the estate's rows (disabled for anyone but an
-	// estate admin) and the workbench (`#lib/nav.ts`).
 	const pageNav = $derived(
 		consoleSidebar(data.me, project, { warehouses: warehouseTree, estateWarehouses }),
 	);
 
-	// The theme and mode: the store takes over from the boot script `app.html` loads, with the same
-	// options (`#lib/appearance-options.ts`), and the returned cleanup stops it.
+	// Takes over from the boot script in `app.html`, which uses the same options.
 	$effect(() => appearance.start(APPEARANCE));
 
-	// The WORKBENCH must fill a SIZED flex item rather than scroll inside an auto-height one: a dock
-	// lays its grid out in PIXELS, so inside the plain `overflow-y-auto` wrapper it would size to
-	// nothing and hand its scrolling to the page. Panels own their own overflow.
+	// The workbench needs a parent with a height of its own: in the scrolling wrapper of the other pages the dock would
+	// have no height.
 	const canvasArea = $derived(areaOf(page.url.pathname) === 'workbench');
 
-	// A token that reaches its expiry unrenewed (the renewal a minute earlier did not land) is renewed
-	// here once more; where it cannot be, `renew` marks the session ended and the notice below offers to
-	// sign in again. Nothing redirects on a timer: a page the person is typing into stays theirs.
+	// Tries once more when the token expires without having been renewed. If that fails, `renew` marks the session as
+	// ended and the notice below is shown. Do not redirect here: it would throw away what the person is typing.
 	$effect(() => {
 		const session = auth.session;
 		if (!session || session.expiresAt === 0) return;
@@ -71,15 +65,11 @@
 
 	const signInAgain = () => void login(page.url.pathname + page.url.search);
 
-	// Signing out: forget the reader's activity log, drop the in-memory session, end the issuer's.
 	const signOut = () => {
 		activity.forget();
 		void logout();
 	};
 
-	// The navbar's bell (the shell's ActivityCenter, mounted by AppShell): the outcome of every write
-	// this console sent for the reader, kept in their browser (`#lib/activity.svelte.ts`). The shell
-	// renders it and calls back when the panel opens and when the reader clears the log.
 	const activityFeed = $derived({
 		entries: activity.entries,
 		unread: activity.unread,
@@ -88,7 +78,6 @@
 		principal: activityPrincipal,
 	});
 
-	// Animate soft navs via the View Transitions API.
 	onNavigate((navigation) => {
 		if (!document.startViewTransition) return;
 		return new Promise((resolve) => {
@@ -98,9 +87,9 @@
 			});
 		});
 	});
-	// On a missing or hidden object's page, the breadcrumb links only the ancestors the catalog answered: one it
-	// did not (or has not yet) is plain text, so the trail never sends the reader to a second "no such object".
-	// The reads and their answers are separate deriveds: a derived does not track the state of a read it created.
+	// On the page of an object that cannot be shown, the breadcrumb links only the ancestors that the catalog answered.
+	// The reads and their answers are in separate deriveds, because a derived does not track the state of a read that it
+	// created itself.
 	const ancestorChecks = $derived(
 		missingObject.current === null
 			? null
@@ -162,9 +151,8 @@
 	onsignout={signOut}
 >
 	{#if auth.ended}
-		<!-- Floats above every layer, a modal's scrim included: a session can end while a dialog holds a draft, and
-		     the way to sign in again must stay within reach without closing it. An open modal also gets its own copy
-		     (`intoOpenModal`), since its focus scope keeps the keyboard away from the page. -->
+		<!-- Above every layer, because a dialog may be open. `intoOpenModal` puts a copy inside the dialog for the
+		     keyboard. -->
 		<div class="contents" {@attach intoOpenModal(signInAgain)}>
 			<SessionEndedNotice onsignin={signInAgain} floating />
 		</div>

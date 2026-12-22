@@ -8,16 +8,14 @@
 		fgaType: string;
 		label: string;
 		role: NodeRole;
-		/** The mechanism that put this node here ("inherited from", "EXCLUDED by", …). Rendered on the
-		 *  node itself, because a hop that does not say what it is turns the graph back into a picture. */
+		/** What put this node here ("inherited from", "EXCLUDED by"). */
 		via: string | null;
 	};
 	export type AccessNodeType = Node<AccessData, 'access'>;
 </script>
 
 <script lang="ts">
-	// One node of the explorer canvas. Styled entirely with the design system's token utilities — no legacy bridge
-	// vars, no literal hex — so it themes in both modes without a second source of truth.
+	// One node of the access graph.
 	import { Handle, Position } from '@xyflow/svelte';
 	import { Boxes, Database, Folder, Package, ShieldCheck, User, Warehouse } from '@lucide/svelte';
 	import { cn } from '@ui-kit/core/utils';
@@ -35,8 +33,6 @@
 	};
 	const Icon = $derived(ICONS[data.fgaType] ?? Database);
 
-	// Role → chrome. `dim` keeps context on screen at low contrast rather than removing it: an operator
-	// has to be able to see that the rest of the graph still exists, or "filtered down" reads as "gone".
 	const ROLE_CLASS: Record<NodeRole, string> = {
 		focus: 'border-primary bg-primary/10 text-foreground ring-2 ring-primary/30',
 		path: 'border-success bg-success/10 text-foreground',
@@ -45,17 +41,13 @@
 		dim: 'border-border/40 bg-card/40 text-muted-foreground opacity-50',
 	};
 
-	// "EXCLUDED by" is the one mechanism that means the OPPOSITE of the others — a subject the model
-	// subtracts. It gets the destructive treatment so a `but not` can never be skimmed as a grant.
+	// The model takes the access away here, so it must not look like a grant.
 	const excluded = $derived(data.via?.startsWith('EXCLUDED') === true);
 </script>
 
 <div
 	class={cn(
-		// max-w is 180, not 220: the placer's column is 240 px, so a 220 px node left a 20 px gutter — and
-		// Svelte Flow centres every edge label in exactly that gutter with no collision avoidance, so
-		// `can_read_data` printed straight across the neighbouring node. Narrowing the node buys the gutter
-		// without widening the graph, which is what keeps `fitView` from zooming out to compensate.
+		// The placer's column is 240 px wide, and an edge's label needs the room a 180 px node leaves.
 		'flex min-w-[130px] max-w-[180px] items-center gap-2 rounded-md border px-2.5 py-1.5 shadow-sm transition-opacity',
 		ROLE_CLASS[data.role],
 		excluded && 'border-destructive bg-destructive/10',
@@ -66,7 +58,6 @@
 	<Handle type="target" position={Position.Left} />
 	<Icon size={13} class="shrink-0" />
 	<div class="min-w-0">
-		<!-- #87: same raw OIDC subs as the data-plane graph. -->
 		<div class="truncate text-xs"><Subject value={data.label} /></div>
 		<div class="text-muted-foreground text-[0.6875rem] tracking-wider uppercase">
 			{data.fgaType}{#if data.via}<span class={excluded ? 'text-destructive' : ''}>

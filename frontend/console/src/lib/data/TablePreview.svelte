@@ -1,10 +1,6 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	// The table-detail PREVIEW tab (goal cond 5): the first N rows through the explicit POST catalog door
-	// route onto the catalog's /query (Arrow-IPC file), parsed browser-side with apache-arrow and
-	// rendered as a typed grid on the design system's DataTable. Blob cells render an honest
-	// "<blob 2 KiB>" badge (never megabytes of base64 soup); vector/list cells truncate with their
-	// length stated. Empty, denied, signed-out, offline and parse-drift states are all explicit.
+	// The Preview tab: a table's first rows. Key it by the table, or the limit typed carries over to the next one.
 	import {
 		createSvelteTable,
 		DataTable,
@@ -25,6 +21,7 @@
 	import { page } from '$app/state';
 	import { tableFromIPC } from 'apache-arrow';
 	import { commitTick, liveRead } from '#lib/live/tick.svelte.ts';
+	import { rowsThatFit } from '#lib/api/client.ts';
 	import { queryTableRows } from './catalog';
 
 	let { table }: { table: string } = $props();
@@ -37,25 +34,31 @@
 
 	let limit = $state<number | null>(DEFAULT_LIMIT);
 	let fields = $state<Column[]>([]);
-	let rows = $state<Row[] | null>(null); // null = not loaded yet (loading or failed)
+	let rows = $state<Row[] | null>(null); // null while loading, and after a failure
 	let lastStatus = $state(0);
+	/** The catalog's own reason for refusing the read. */
+	let refusal = $state('');
+	/** How many rows were read where fewer fit than were asked for. */
+	let fitted = $state<number | null>(null);
 	let parseError = $state<string | null>(null);
 	let loading = $state(true);
 
 	const unauthorized = $derived(rows === null && !loading && lastStatus === 401);
 	const denied = $derived(rows === null && !loading && lastStatus === 403);
-	const offline = $derived(
-		rows === null && !loading && parseError === null && ![200, 401, 403].includes(lastStatus),
-	);
+	const failed = $derived(rows === null && !loading && parseError === null);
+	const offline = $derived(failed && (lastStatus === 0 || lastStatus >= 500));
+	const refused = $derived(failed && !unauthorized && !denied && !offline);
 
 	async function load(): Promise<void> {
-		// Latest-wins: the route reuses this instance across table navigation — drop a stale response.
 		const requested = table;
 		const n = Math.min(Math.max(limit ?? DEFAULT_LIMIT, 1), MAX_LIMIT);
 		loading = true;
 		parseError = null;
-		const res = await queryTableRows(requested, n);
+		let res = await queryTableRows(requested, n);
+		const fit = res.ok ? null : rowsThatFit(res);
+		if (fit !== null && table === requested) res = await queryTableRows(requested, fit);
 		if (table !== requested) return;
+		fitted = res.ok ? fit : null;
 		if (res.ok) {
 			try {
 				const arrow = tableFromIPC(new Uint8Array(res.data));
@@ -66,27 +69,20 @@
 				);
 				lastStatus = 200;
 			} catch (err) {
-				// a body that is not the Arrow-IPC file the contract promises — surfaced, never guessed at
 				rows = null;
 				parseError = `preview response is not readable Arrow IPC: ${String(err)}`;
 			}
 		} else {
 			rows = null;
 			lastStatus = res.status;
+			refusal = res.detail;
 		}
 		loading = false;
 	}
 
-	// The first read, and a re-read on every advance of the ONE shared `commitFeed` (#73): a preview read
-	// once would keep showing rows a compaction, a pipeline's write or anyone else's commit has replaced,
-	// silently, because a stale table looks exactly like a fresh one. A cursor tick is not a table change,
-	// so it re-reads at the limit the person typed. The parent keys this component by table, so a
-	// navigation remounts it with the default limit and no rows; `load()` still drops a stale response.
 	liveRead(commitTick, () => load());
 
-	/** Human form of one Arrow cell value. BigInt (int64), Date (timestamps) and typed-array /
-	 * arrow-Vector cells (embeddings, lists) all reach here — a vector prints its first few
-	 * elements plus its true length instead of flooding the grid. */
+	/** A cell's value as text; a list or vector shows its first elements and its length. */
 	function display(value: unknown): string {
 		if (value == null) return '—';
 		if (typeof value === 'bigint') return value.toString();
@@ -107,7 +103,7 @@
 		}
 	}
 
-	/** Typed arrays (Float32Array vectors) and arrow Vectors (list cells) → a sliceable view. */
+	/** A typed array or an Arrow vector as something to slice; null for any other value. */
 	function toArrayLike(
 		value: unknown,
 	): { length: number; slice(a: number, b: number): unknown[] } | null {
@@ -148,9 +144,12 @@
 		})),
 	);
 
+	// One array for as long as no rows are held: the grid returns to its first page at each new one, and a new one at each
+	// read would never let it settle.
+	const held = $derived(rows ?? []);
 	const grid = createSvelteTable({
 		get data() {
-			return rows ?? [];
+			return held;
 		},
 		get columns() {
 			return columns;
@@ -172,7 +171,6 @@
 {/snippet}
 {#snippet valueCell(value: unknown)}
 	{#if value instanceof Uint8Array}
-		<!-- an honest size badge — the bytes are opaque; the Blob-preview section renders images -->
 		<Badge variant="secondary" class="font-mono normal-case tracking-normal"
 			>&lt;blob {formatBytes(value.byteLength)}&gt;</Badge
 		>
@@ -214,7 +212,9 @@
 	{:else if offline}
 		<Alert.Root variant="destructive">
 			<RefreshCw />
-			<Alert.Title>The catalog did not answer (HTTP {lastStatus}).</Alert.Title>
+			<Alert.Title
+				>The catalog did not answer{lastStatus === 0 ? '' : ` (HTTP ${lastStatus})`}.</Alert.Title
+			>
 			<Alert.Description>
 				<Button variant="outline" size="sm" disabled={loading} onclick={load}>Retry</Button>
 			</Alert.Description>
@@ -244,10 +244,22 @@
 				>{loading ? '…' : 'Load'}</Button
 			>
 		</div>
-		<DataTable
-			table={grid}
-			{loading}
-			emptyMessage="No rows — the table is empty at its current version."
-		/>
+		{#if refused}
+			<Alert.Root variant="warning" size="sm">
+				<Alert.Title>{refusal}</Alert.Title>
+			</Alert.Root>
+		{:else}
+			{#if fitted !== null && !loading}
+				<p class="text-muted-foreground mb-2 text-sm" data-testid="preview-fitted">
+					This table’s rows are large: only {fitted}
+					{fitted === 1 ? 'row fits' : 'rows fit'} in one answer.
+				</p>
+			{/if}
+			<DataTable
+				table={grid}
+				{loading}
+				emptyMessage="No rows — the table is empty at its current version."
+			/>
+		{/if}
 	{/if}
 </section>

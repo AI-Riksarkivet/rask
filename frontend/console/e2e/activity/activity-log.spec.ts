@@ -2,12 +2,10 @@ import { test, expect, type Page } from '@playwright/test';
 import { ME_ADMIN, signIn, TOKEN } from '../session';
 import { seed } from '../mock-client';
 
-// THE BELL lists the reader's own writes and their outcomes, kept in the browser for this tab. The
-// write is a project delete, refused once (the project is protected) and then forced, so one write the
-// catalog refuses and one it accepts land in the log, through the real sign-in round trip and the real
-// write path to the mock catalog.
+// The bell lists the reader's own writes in this tab and how each ended. The test deletes a protected project: first
+// refused, then forced.
 
-/** The catalog's refusal of an unforced delete of a protected project (`hierarchy.require_not_protected`). */
+/** The catalog's refusal to delete a protected project without `force`. */
 const PROTECTED_DETAIL =
 	"project 'acme' is protected against deletion. Pass force=true to override (protection only — the " +
 	'same authorization is still required), or clear the flag first.';
@@ -47,10 +45,9 @@ test('the bell logs each write with its outcome, keeps it across a reload, and f
 	await dialog.getByRole('button', { name: 'Force delete acme' }).click();
 	await expect(page).toHaveURL(/\/projects$/);
 
-	// Both writes count as new until the panel is opened.
 	await expect(bell(page)).toHaveAccessibleName('Activity, 2 new');
 
-	// A reload starts the sign-in round trip again; the same person's log comes back with it.
+	// A reload signs the reader in again. The log is kept per person, so it is still there.
 	await page.reload();
 	await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
 	await expect(bell(page)).toHaveAccessibleName('Activity, 2 new');
@@ -59,10 +56,9 @@ test('the bell logs each write with its outcome, keeps it across a reload, and f
 	const panel = page.getByRole('dialog', { name: 'Activity' });
 	const entries = panel.locator('[data-slot="activity-entry"]');
 	await expect(entries).toHaveCount(2);
-	// Newest first: the forced delete the catalog accepted, then the refusal with its status and detail.
+	// Newest first.
 	await expect(entries.nth(0)).toContainText('Force-delete project acme');
 	await expect(entries.nth(0)).toContainText('Succeeded');
-	// The bell prints a moment as the event feed does: the full local date and time, and its zone.
 	await expect(entries.nth(0).locator('time')).toHaveText(
 		/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC([+-]\d{2}:\d{2})?$/,
 	);
@@ -70,14 +66,14 @@ test('the bell logs each write with its outcome, keeps it across a reload, and f
 	await expect(entries.nth(1)).toContainText('Failed (HTTP 409)');
 	await expect(entries.nth(1)).toContainText(PROTECTED_DETAIL);
 	await page.keyboard.press('Escape');
-	// Opening the panel saw them.
+	// Opening the panel cleared the count.
 	await expect(bell(page)).toHaveAccessibleName('Activity');
 
 	await page.getByRole('button', { name: 'Account' }).click();
 	await page.getByRole('menuitem', { name: 'Sign out' }).click();
 	await expect(page.getByRole('heading', { name: 'Mock IdP signed out' })).toBeVisible();
 
-	// Signed in again in the same tab, the log is empty: nothing of the session outlived it.
+	// Signing out erased the log.
 	await page.goto('/projects');
 	await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
 	await bell(page).click();

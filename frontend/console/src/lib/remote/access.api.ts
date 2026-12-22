@@ -26,48 +26,25 @@ import {
 } from '../access';
 import { timeBoxLabel } from '../access/time-box.ts';
 
-// The FGA workbench's data plane, declared with `#lib/reads.svelte.ts`'s `query`/`command`. The functions
-// run in the browser, reach the catalog same-origin with the signed-in session's bearer, and PARSE at
-// the wire boundary in this module, so a contract drift is an `{ok:false}` the component renders
-// honestly, never a cast.
-//
-// Results are the shared `ApiResult<T>` union rather than thrown `error()`s: the explorer renders DIFFERENT states off the
-// status (401/403 → "estate-admin only", else the detail), and a discriminated union keeps that an
-// exhaustive branch instead of exception control flow.
-//
-// ONE write door, not two: `writeTuple` is what both the workbench's Grant dialog and the
-// project-creation flow's initial-admin grant go through, so a tuple minted by either is validated,
-// audited and control-event-emitting identically.
-//
-// The wire contracts live in `../access`, beside the other access types the components import.
+// The reads and writes of the Users & roles page. Only an estate admin may call them.
 
-/** Page ceiling of one read: 40 × 100 = 4000 tuples — past that the graph is unreadable and the honest
- *  answer is `truncated: true`, never silent clipping. */
+/** At 100 tuples a page, one read stops at 4000 tuples. */
 const MAX_GRAPH_PAGES = 40;
 
-/** What a CALLER supplies to write/delete/simulate.
- *
- *  `condition` is optional here but always stated on a read-back `Tuple`, and that asymmetry is
- *  deliberate: a tuple READ from the store must say whether it is conditional (`null` is a real
- *  answer — "permanent"), while a caller writing a permanent grant should not have to say
- *  `condition: null` to mean "no". */
 const TupleInputSchema = v.object({
 	user: v.string(),
 	relation: v.string(),
 	object: v.string(),
+	/** Left out for a permanent grant. */
 	condition: v.optional(v.nullable(TupleConditionSchema)),
-	/** The name `object` holds now, for the activity log alone: the catalog holds a table or namespace by its uuid
-	 *  object and refuses a field its tuple does not define, so this never reaches the wire. */
+	/** The current name of `object`, for the activity log. It is not sent: the catalog refuses an unknown field. */
 	name: v.optional(v.nullable(v.string())),
 });
 type TupleInput = v.InferOutput<typeof TupleInputSchema>;
 
-/** The tuple the catalog's door takes: everything but the display name. */
 const wire = ({ name: _name, ...tuple }: TupleInput) => tuple;
 
-/** Every tuple the filter matches, page by page to the store's last, or to `MAX_GRAPH_PAGES` (`truncated`). One page
- *  is never the whole answer: the door pages, so a reader that stopped at the first would show part of an object's
- *  grants as all of them. */
+/** Every tuple the filter matches; `truncated` when it stopped after `MAX_GRAPH_PAGES`. */
 export async function everyTuple(filter: {
 	object?: string;
 	user?: string;
@@ -90,12 +67,8 @@ export async function everyTuple(filter: {
 	return { ok: true, data: { tuples, truncated: true } };
 }
 
-/**
- * One node's first hop: every tuple stored ON it (`object`), and every tuple naming it as the subject, in
- * each form the model lets a tuple name it (`user`, `role:x#assignee`) on each object type that admits
- * that form (`user` with `object_type`, as OpenFGA's Read takes it). The Users & roles graph starts from
- * one node and expands each on demand through this, so it never reads the whole store.
- */
+/** The tuples on a node, and those that name it as their user. `forms` lists the ways a tuple may name it, each with
+ *  the object types that allow it, because OpenFGA reads by user only together with an object type. */
 export const fetchHop = query(
 	v.object({
 		node: v.string(),
@@ -132,17 +105,11 @@ export const fetchHop = query(
 	},
 );
 
-/** Every tuple stored on one object — the Inspector's per-node read. */
 export const fetchObjectTuples = query(v.string(), async (object) => everyTuple({ object }));
 
-/** Grant: write one raw tuple. Estate-admin gated by the catalog; on success the object's own tuples
- *  are read again in the SAME flight (single-flight mutation), so the inspector that issued the grant
- *  never renders tuples it just changed; the graph re-reads its hops on the control cursor the grant
- *  moves. The project-creation flow writes through this same command. */
 export const writeTuple = command(
 	(tuple) => {
-		// The model the grant dialog was built from is read already; its parameter types say which
-		// value is the window.
+		// The condition's parameter types, in the model, tell which value is the time limit.
 		const model = fetchAccessModel().current;
 		const box = model?.ok ? timeBoxLabel(tuple.condition, model.data.conditions) : null;
 		return `Grant ${tuple.relation} on ${namedObject(tuple.object, tuple.name)} to ${tuple.user}${box ? `, time-boxed ${box}` : ''}`;
@@ -161,7 +128,6 @@ export const writeTuple = command(
 	},
 );
 
-/** Revoke: delete one raw tuple (the tuple IS the identity — same body as the write). */
 export const deleteTuple = command(
 	(tuple) =>
 		`Revoke ${tuple.relation} on ${namedObject(tuple.object, tuple.name)} from ${tuple.user}`,
@@ -179,9 +145,8 @@ export const deleteTuple = command(
 	},
 );
 
-/** A live OpenFGA Check. `context` supplies the operands a CONDITION evaluates against
- *  (`current_time`); an EMPTY context is omitted entirely — OpenFGA reads `{}` as "no operands",
- *  which ERRORS any CEL expression on the path instead of evaluating it. */
+/** `context` holds the values that a condition needs, such as `current_time`. An empty one is not sent, because OpenFGA
+ *  then fails on any condition it meets. */
 export const checkAccess = query(
 	v.object({
 		user: v.string(),
@@ -201,19 +166,16 @@ export const checkAccess = query(
 		),
 );
 
-/** The authorization model (read-only — model changes are code migrations). */
 export const fetchAccessModel = query(async (): Promise<ApiResult<AccessModel>> =>
 	parsed(await catalogJSON('/management/v1/access/model'), AccessModelSchema),
 );
 
-/** The catalog registry (`<ns>$<table>` ids) — one-click graph seeds. */
-/** The signed-in identity — what the tuple store actually keys on. Fail-soft to `null` (no session,
- *  catalog down): the "me" chip simply does not render, exactly like the shell's own use of fetchMe. */
+/** `null` when nobody is signed in or the catalog did not answer. */
 export const accessMe = query(async (): Promise<Me | null> => {
 	return fetchMe({ catalogUrl: CATALOG_API, accessToken: currentBearer() });
 });
 
-/** "What can this subject reach?" — every `type` object the subject holds `relation` on. */
+/** The objects of a type on which the user holds the relation, inherited ones included. */
 export const listObjects = query(
 	v.object({ user: v.string(), relation: v.string(), type: v.string() }),
 	async (body): Promise<ApiResult<ListObjectsResult>> =>
@@ -226,7 +188,7 @@ export const listObjects = query(
 		),
 );
 
-/** "Who can do this?" — the effective subject set on one object. */
+/** Who holds the relation on an object, by inheritance too. */
 export const listUsers = query(
 	v.object({
 		object: v.string(),
@@ -249,7 +211,7 @@ export const listUsers = query(
 		),
 );
 
-/** "Why does this resolve?" — the derivation tree, followed server-side to `depth`. */
+/** The tree of relations and tuples that give the relation on an object. */
 export const expand = query(
 	v.object({ object: v.string(), relation: v.string(), depth: v.optional(v.number()) }),
 	async (body): Promise<ApiResult<ExpandResult>> =>
@@ -266,7 +228,7 @@ export const expand = query(
 		),
 );
 
-/** Assert before you grant: does the proposed tuple change the answer? Writes nothing. */
+/** Answers a check as if the proposed tuples were written. Writes nothing. */
 export const simulate = query(
 	v.object({
 		user: v.string(),

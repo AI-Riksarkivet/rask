@@ -2,12 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { ME_ADMIN, signIn, TOKEN } from '../session';
 import { calls, seed as seedFor } from '../mock-client';
 
-// THE PROJECTS VIEW TOGGLE — gallery or table.
-//
-// No door on this stack keeps per-person state, so the toggle switches the view for the page it is on
-// and remembers nothing: no request goes anywhere for it, nothing lands in the reader's activity log,
-// and a reload paints the default again. Pinned so a console that starts calling a door the catalog does not serve fails here,
-// rather than as a 404 on the estate that a mock would hide.
+// The Projects page as cards or as a table. The choice is not kept: it sends no request, and a reload shows the cards.
 
 let token: string;
 
@@ -22,10 +17,13 @@ const ME_WITH_PROJECTS = {
 	],
 };
 
-/** The estate listing the admin gallery reads. Two rows, so both views have something to render. */
 const ESTATE = [
-	{ project: 'acme', warehouses: [{ id: 'acme-wh' }] },
-	{ project: 'beta', warehouses: [] },
+	{
+		project: 'acme',
+		warehouses: [{ id: 'acme-wh', bucket: 'acme-bucket', status: 'active' }],
+		admins: [],
+	},
+	{ project: 'beta', warehouses: [], admins: [] },
 ];
 
 const gallery = (page: Page) => page.locator('[data-slot="projects-view-gallery"]');
@@ -50,26 +48,23 @@ test('the toggle switches views, sends nothing, and a reload paints the default'
 	});
 	await page.goto('/projects');
 
-	// Default is the gallery: cards, no table.
 	await expect(gallery(page)).toHaveAttribute('aria-checked', 'true');
 	await expect(page.getByRole('table')).toHaveCount(0);
 	await expect(page.getByRole('link', { name: 'acme' })).toBeVisible();
 
 	await table(page).click();
 
-	// Same projects, denser surface — a real table with a row per project, not a re-skinned grid.
 	await expect(table(page)).toHaveAttribute('aria-checked', 'true');
 	await expect(gallery(page)).toHaveAttribute('aria-checked', 'false');
 	await expect(page.getByRole('table')).toBeVisible();
 	await expect(page.getByRole('cell', { name: 'acme' })).toBeVisible();
 	await expect(page.getByRole('cell', { name: 'beta' })).toBeVisible();
-	// The row still reaches the project — the two views differ in density, not in destination.
 	await expect(page.getByRole('link', { name: 'acme', exact: true })).toHaveAttribute(
 		'href',
 		'/projects/acme',
 	);
 
-	// A view change is not a write: the bell has nothing to count.
+	// The bell counts writes, and this is none.
 	await expect(page.getByRole('button', { name: /^Activity/ })).toHaveAccessibleName('Activity');
 
 	await page.reload();
@@ -79,8 +74,6 @@ test('the toggle switches views, sends nothing, and a reload paints the default'
 });
 
 test('the toggle is absent when there is nothing to arrange', async ({ page }) => {
-	// A member with no projects gets the empty state and no view control — offering two ways to look
-	// at nothing is noise, and the empty state is the answer to the question they actually have.
 	await seed(page, {
 		'GET /management/v1/me': {
 			...ME_ADMIN,

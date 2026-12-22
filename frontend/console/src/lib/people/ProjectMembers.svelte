@@ -1,9 +1,6 @@
 <script lang="ts">
-	// A project's members (`GET /management/v1/projects/{id}/members`): each principal or role holding a
-	// tenancy rung directly on the project, by name with its key to copy, and the writes the members
-	// door takes: add (a rung to a principal), change rung (grant the other, then revoke this one), and
-	// remove. Each write control renders only where the reader's own verdict allows it, read once for the
-	// page from the batch self-view; a rung git declares offers none.
+	// A project's admins and members, each with the controls the reader may use: add, change the rung, remove. A rung
+	// that git declares has none.
 	import { Trash2 } from '@lucide/svelte';
 	import { Button } from '@ui-kit/core/button';
 	import { Select } from '@ui-kit/core/select';
@@ -41,14 +38,13 @@
 				)
 			: [],
 	);
-	// A role holding a rung is named by the project's roles read, beside its userset.
 	const rolesRead = $derived(fetchProjectRoles(project));
 	const roleNames = $derived.by(() => {
 		const roles = rolesRead.current;
 		return new Map(roles?.ok ? roles.data.map((r) => [r.id, r.name]) : []);
 	});
 
-	/** The verdicts every write here needs: one item, the project, asked once for the page. */
+	/** The permission that both giving and removing a rung need. */
 	const GRANT_RELATION: Record<Rung, string> = {
 		admin: 'can_grant_admin',
 		member: 'can_grant_member',
@@ -64,7 +60,6 @@
 	const may = (rung: Rung): boolean => gates[rung].state === 'allowed';
 	const grantable = $derived(RUNGS.filter(may));
 
-	/** Whether `user` holds `rung` directly. */
 	const holds = (user: string, rung: Rung): boolean =>
 		members.some((m) => m.user === user && m.relation === rung);
 	const other = (rung: Rung): Rung => (rung === 'admin' ? 'member' : 'admin');

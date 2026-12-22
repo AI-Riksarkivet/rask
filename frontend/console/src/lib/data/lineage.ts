@@ -1,14 +1,9 @@
 /**
- * A TABLE'S LINEAGE (ADR 0231): what it was written from and what was written from it, as the
- * catalog's `upstream` and `downstream` doors answer the signed-in reader, drawn as one graph with
- * data flowing left to right: the tables it was written from on the left, the table in the middle,
- * what was written from it on the right.
+ * A table's lineage as one graph: the tables it was written from on the left, those written from it on the right.
  *
- * Every table the graph names is one the door answered: a table the reader may not see is left out
- * by the catalog with every link that touches it, and the graph draws nothing in its place. A table
- * the door marks `via_hidden` (reached only through one the reader may not see) is drawn with a
- * broken edge towards the table of the page, standing for "at least one table you cannot see", and
- * it carries no depth, so its column is placed from the links the reader can see.
+ * The catalog leaves out a table the reader may not see, with every link that touches it. A table reached only
+ * through such a one is marked `via_hidden` and has no depth; it is drawn with a broken edge towards the page's
+ * table.
  */
 import * as v from 'valibot';
 import type { Edge, Node } from '@xyflow/svelte';
@@ -16,7 +11,7 @@ import type { components } from '#lib/api/generated/catalog.ts';
 import { mirrors } from '#lib/api/mirrors.ts';
 import { layout } from '#lib/flow/layout.ts';
 
-/** The furthest a lineage door walks, and the depth it walks when none is named. */
+/** The catalog's limit, and its default. */
 export const LINEAGE_MAX_DEPTH = 20;
 
 const LinkCommitSchema = mirrors<components['schemas']['LinkCommit']>()(
@@ -64,45 +59,44 @@ export type TableLineage = v.InferOutput<typeof TableLineageSchema>;
 export type LineageDirection = TableLineage['direction'];
 
 export type LineageNodeData = {
-	/** The table's name as the door answers it: its name now, or the one it was last recorded under. */
+	/** Its current name, or the last one recorded. */
 	name: string;
-	/** The table of the page. */
+	/** The page's own table. */
 	focus: boolean;
-	/** False for a table that no longer stands: its name may now be another table's. */
+	/** False for a table that is gone; its name may now be another table's. */
 	standing: boolean;
 	/** Reached only through a table the reader may not see. */
 	viaHidden: boolean;
-	/** Its page; absent for the table of the page and for one that no longer stands. */
+	/** Absent for the page's own table and for one that is gone. */
 	href?: string;
 };
 export type LineageNodeType = Node<LineageNodeData, 'lineage'>;
 
 export type LineageEdgeData = {
-	/** Drawn for a path through at least one table the reader may not see; it carries no commit. */
+	/** Passes through at least one table the reader may not see. */
 	broken: boolean;
-	/** A clone's link, which its registration confirmed and no commit declares. */
+	/** The link from a table to its clone, which no commit declares. */
 	clone: boolean;
 	/** The commit's job, else its operation. */
 	step: string | null;
-	/** The version of the written table the commit made. */
+	/** The version the commit made of the written table. */
 	version: number | null;
-	/** The branch the commit wrote, absent for main. */
+	/** `null` for main. */
 	branch: string | null;
 	run: string | null;
 	author: string | null;
 	at: string | null;
-	/** The commit on the written table's Versions tab; absent with no commit, or once that table no
-	 *  longer stands. */
+	/** The commit on the written table's Versions tab; `null` with no commit, or when that table is gone. */
 	runHref: string | null;
 };
 export type LineageEdgeType = Edge<LineageEdgeData, 'lineage'>;
 
 export type LineageGraph = { nodes: LineageNodeType[]; edges: LineageEdgeType[] };
 
-/** Room between two columns for an edge's label, and between two rows for a card. */
+/** Pixels between columns, with room for an edge's label, and between rows. */
 const PITCH = { column: 420, row: 96 };
 
-/** How many links a broken edge stands for, at the fewest: one hidden table between. */
+/** The fewest links a broken edge stands for: one hidden table between two. */
 const BROKEN_SPAN = 2;
 
 type Side = { answer: TableLineage; sign: -1 | 1 };
@@ -117,13 +111,7 @@ const NO_COMMIT = {
 	runHref: null,
 };
 
-/**
- * The graph of a table's two lineage answers, either of which may be missing (its read failed): one
- * node per table (by uuid, so a renamed table is one node), one edge per link from its input to its
- * output, and a broken edge between the table of the page and each `via_hidden` table no link the
- * reader may see leads towards it. `hrefFor` names a table's page from its name, and `runHrefFor` the
- * commit a link's label names, on the Versions tab of the table it wrote.
- */
+/** The graph of a table's two lineage answers; pass `null` for one that could not be read. */
 export function lineageGraph(
 	upstream: TableLineage | null,
 	downstream: TableLineage | null,
@@ -203,8 +191,7 @@ export function lineageGraph(
 		});
 	};
 
-	// A link leads towards the page's table from `uuid` when, upstream, something was written from it,
-	// and downstream, it was written from something.
+	/** The tables one link nearer to the page's table than `uuid`. */
 	const towardRoot = (uuid: string, sign: -1 | 1, links: TableLineage['links']): string[] =>
 		links
 			.filter((l) => (sign < 0 ? l.input === uuid : l.output === uuid))
@@ -217,8 +204,7 @@ export function lineageGraph(
 				breakTo(t.uuid, sign);
 		}
 	}
-	// A ring of `via_hidden` tables that only lead to one another would still float: each that the
-	// graph does not join to the page's table gets its own broken edge.
+	// A ring of `via_hidden` tables that lead only to one another is still not joined to the page's table.
 	const joined = connectedTo(root, [...edges.values()]);
 	for (const [uuid, t] of tables) {
 		if (joined.has(uuid)) continue;
@@ -226,8 +212,7 @@ export function lineageGraph(
 		for (const n of connectedTo(uuid, [...edges.values()])) joined.add(n);
 	}
 
-	// A `via_hidden` table's column: one past the nearest table towards the page's that the reader
-	// sees, or past the broken edge's span.
+	// A `via_hidden` table has no depth, so it goes one column past the nearest table it leads to.
 	const distance = new Map<string, number>();
 	for (const [uuid, t] of tables) if (t.depth !== null) distance.set(uuid, t.depth);
 	for (let pass = 0; pass < tables.size; pass += 1) {
@@ -264,8 +249,8 @@ export function lineageGraph(
 		PITCH,
 	);
 
-	// The tables reached through a hidden one go in a band below the rest: on a row of their own a broken
-	// edge would run behind the visible tables between and read as a link from them.
+	// They go below the rest: on a row with others, the broken edge would run behind the tables between and read
+	// as a link from them.
 	const ys = (keep: (t: LineageNodeData) => boolean): number[] =>
 		[...tables].filter(([, t]) => keep(t.data)).map(([uuid]) => placed.get(uuid)?.y ?? 0);
 	const seenBottom = Math.max(...ys((t) => !t.viaHidden));

@@ -1,14 +1,6 @@
 <script lang="ts">
-	/**
-	 * THE LAKEHOUSE WORKBENCH — a dock beside the catalog's areas rather than inside one, because it
-	 * composes them.
-	 *
-	 * The panels are the console's own components: Events reads the workbench's one commit feed,
-	 * Tables is the very registry a project's Tables tab renders. Nothing here is a mirror.
-	 *
-	 * The arrangement is restored once, autosaved after every change, and can be saved as a named
-	 * view; where both are kept is `#lib/dock/store.ts`'s decision alone (this browser).
-	 */
+	// The workbench: panels that the reader arranges. The arrangement is saved in this browser after every change and can
+	// also be kept as a named view.
 	import { onMount } from 'svelte';
 	import type { LayoutConfig } from 'horizon-layout';
 	import { Button } from '@ui-kit/core/button';
@@ -43,8 +35,8 @@
 				snapshot: () => (layout ? $state.snapshot(layout) : null),
 				onLayout: (read, wasRefused) => {
 					unreadable = read.status === 'unreadable' ? read.detail : null;
-					// Saving was off over an unreadable layout and what is stored is readable now (another
-					// tab reset it): show that instead of this page's default, rather than save over it.
+					// Another tab reset the unreadable layout: show what is stored now, so that this page's default is
+					// not saved over it.
 					if (wasRefused && read.status === 'ok') {
 						last = JSON.stringify(read.layout);
 						layout = read.layout;
@@ -52,7 +44,6 @@
 				},
 				started: (started) => {
 					const read = started.restored;
-					// An unreadable layout shows the default and is never saved over until the person resets it.
 					unreadable = read.status === 'unreadable' ? read.detail : null;
 					layout = read.status === 'ok' ? read.layout : defaultLayout();
 					session = started;
@@ -66,8 +57,6 @@
 		};
 	});
 
-	// Every change after the restore: the named view re-checks its modified marker, and the draft is
-	// saved. The restored value itself is not written back.
 	$effect(() => {
 		if (layout === null || autosave === null) return;
 		const snapshot = $state.snapshot(layout);
@@ -81,7 +70,7 @@
 		autosave.schedule(snapshot);
 	});
 
-	/** Apply a saved view; one this workbench cannot show leaves the arrangement as it is, and says why. */
+	/** A view that cannot be read leaves the arrangement as it is. */
 	function applyView(id: string): void {
 		const read = views?.select(id);
 		if (read === undefined) return;
@@ -94,7 +83,7 @@
 		views?.activate(id);
 	}
 
-	/** The person's explicit choice to replace a stored layout that could not be read. */
+	/** The only way to overwrite a stored layout that could not be read. */
 	function resetLayout(): void {
 		const fresh = defaultLayout();
 		autosave?.reset(fresh);
@@ -106,20 +95,16 @@
 </script>
 
 <svelte:head><title>Workbench · rask</title></svelte:head>
-<!-- Leaving or reloading the page writes a save the debounce still holds. -->
+<!-- Writes a save that is still waiting. -->
 <svelte:window onpagehide={() => autosave?.flush()} />
 
-<!-- The page's own heading: the dock's panels head themselves one level under it. Not drawn, since
-     the breadcrumb already names the page and the dock needs the height. -->
 <h1 class="sr-only">Workbench</h1>
-<!-- Below a tablet's width the views rail moves above the dock, so the panels keep the full width
-     rather than a sliver beside a fixed-width rail. -->
 <div class="flex min-h-0 w-full flex-[1_1_0] max-md:flex-col">
 	{#if views}
 		<ViewSidebar {views} onselect={applyView} />
 	{/if}
-	<!-- The dock fills a sized flex item; `min-h-0` lets it shrink below its content. The stacking
-	     context keeps anything the dock positions from painting over the shared navbar's dropdowns. -->
+	<!-- `min-h-0` lets the dock become smaller than its content. `isolate` keeps it from painting over the top bar's
+	     menus. -->
 	<div class="relative isolate z-0 flex min-h-0 min-w-0 flex-[1_1_0] flex-col">
 		{#if unreadable}
 			<Alert.Root variant="destructive" size="sm" class="text-[0.8125rem]">

@@ -1,7 +1,5 @@
 <script lang="ts">
-	// A project's Members: who holds a tenancy rung directly on it, `admin` or `member`, by name with
-	// each key to copy, and, for whoever the catalog lets grant a rung here, add, change rung and remove
-	// through the members door. A person holding a rung through a role is listed on Roles.
+	// The direct members of a project. Somebody who is a member through a role is listed under Roles.
 	import { UserRound } from '@lucide/svelte';
 	import { page } from '$app/state';
 	import { PROJECT_PAGE_NAMES } from '#lib/catalog-trail.ts';

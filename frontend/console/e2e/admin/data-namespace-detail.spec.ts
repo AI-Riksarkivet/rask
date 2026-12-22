@@ -2,12 +2,8 @@ import { expect, test, type Page } from '@playwright/test';
 import { mockMe, signIn, TOKEN } from './session';
 import { MOCK_CATALOG } from './ports';
 
-// Hermetic /namespaces/<id> coverage (sweep group 3): the namespace detail page surfaces the
-// catalog's namespace-scoped governance — the table roster (from the same /v1/table list the
-// registry groups), the #50 maintenance-policy card (describe/set/delete) and the kind-generalized
-// GrantsPanel (list/grant/revoke against the NAMESPACE surface). All of it rides data functions, so
-// the wire is seeded on the mock catalog and the writes are asserted through its per-bearer ledger,
-// including the one that matters most: the writes land on the NAMESPACE paths, never the table ones.
+// A namespace's page: its tables, its maintenance policy and its grants. The writes must reach the namespace's paths and
+// never a table's.
 
 type Body = Record<string, unknown>;
 
@@ -30,17 +26,14 @@ const ACL = {
 	],
 };
 
-/** The signed-in caller's OWN verdicts — what the page renders its actions from. Distinct from `ACL`
- *  above, which is who-holds-what and is owner-gated; this one describes only the caller. */
+/** What the signed-in person may do. The page shows its actions from this. */
 const MY_PERMISSIONS = {
 	object: 'namespace:gold',
 	subject: 'user:alice',
-	// `can_grant_reader` and `can_revoke_grant`: GrantForm renders Grant per rung on the caller's own
-	// verdict, and Revoke, which takes any rung, offers every rung.
+	// `can_grant_reader` allows a grant of that level alone; `can_revoke_grant` allows a revoke of every level.
 	permissions: {
 		can_get_metadata: true,
 		can_delete: true,
-		can_update_properties: true,
 		can_grant_reader: true,
 		can_revoke_grant: true,
 	},
@@ -67,22 +60,15 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 	await signIn(context, { token });
 	await mockMe(page);
 	await seed(page, {
-		'GET /v1/table': TABLES,
+		'GET /management/v1/tables': TABLES,
 		'POST /management/v1/namespace/gold/policy/describe': POLICY,
-		// The write echoes the drafted bounds, exactly as the catalog does.
 		'POST /management/v1/namespace/gold/policy/set': { ...POLICY, retention_days: 30 },
-		// The ENVELOPE form is mandatory here, not stylistic: this payload carries its own `status`
-		// field ("deleted"), which the bare form would read as the HTTP status and answer 500.
 		'POST /management/v1/namespace/gold/policy/delete': {
 			status: 200,
 			body: { status: 'deleted', kind: 'namespace', id: 'gold' },
 		},
 		'POST /management/v1/namespace/gold/access/list': ACL,
-		// The SELF-view. Seeded for every test in this file because the policy card renders FROM it:
-		// unseeded it 404s, `perms` stays unanswered, and Edit/Remove/Set policy are correctly absent —
-		// which would fail the three specs below as a missing button rather than as the authz story it
-		// actually is. `can_delete` is the rung the catalog gates policy writes on, so this is the
-		// admin these tests have always been signed in as, now stated on the wire instead of assumed.
+		// Without this answer the policy card shows no buttons. The catalog asks `can_delete` for a policy write.
 		'POST /management/v1/namespace/gold/access/my-permissions': MY_PERMISSIONS,
 		'POST /management/v1/namespace/gold/access/grant': {
 			object: 'namespace:gold',
@@ -99,16 +85,14 @@ test('renders the header, table roster, and policy chips from the mocked list + 
 }) => {
 	await page.goto('/projects/acme/namespaces/gold');
 	await expect(page.getByRole('heading', { name: 'gold', exact: true })).toBeVisible();
-	// The count comes from the registry list, grouped by the `<namespace>$` prefix.
 	await expect(page.getByTestId('namespace-count')).toHaveText('2 tables');
 	const main = page.locator('#main-content');
 	await expect(main.getByRole('link', { name: 'catalog', exact: true })).toHaveAttribute(
 		'href',
 		'/projects/acme/tables/gold%24catalog',
 	);
-	// bronze's table must NOT bleed into gold's roster.
+	// `events` is a table of `bronze`.
 	await expect(main.getByRole('link', { name: 'events', exact: true })).toHaveCount(0);
-	// The #50 policy card renders the described policy as chips.
 	await expect(page.getByText('retention 14d', { exact: true })).toBeVisible();
 	await expect(page.getByText('keep last 5', { exact: true })).toBeVisible();
 });
@@ -118,19 +102,15 @@ test('a grant posts the exact {user, relation} body to the NAMESPACE access rout
 }) => {
 	await page.goto('/projects/acme/namespaces/gold');
 	await page.getByRole('tab', { name: 'access' }).click();
-	// The actions each principal may take are folded under their own heading: open it to read them.
 	const effective = page.getByTestId('grants-effective');
 	await effective.getByRole('button').first().click();
 	await expect(effective.getByRole('table')).toContainText('can_delete');
-	// The object belongs to no project the reader can name, so the picker is a plain field for a key.
+	// The namespace is in no project the reader can see, so the picker has nobody to offer and is a text field.
 	await page.getByRole('textbox', { name: 'Grant to', exact: true }).fill('bob');
-	// The manage form's rung picker is the design system's Select (bits-ui) — open by aria-label, click option.
 	await page.getByLabel('Access level to grant').click();
 	await page.getByRole('option', { name: 'reader', exact: true }).click();
 	await page.getByRole('button', { name: 'Grant', exact: true }).click();
 	await expect(page.getByTestId('grant-result')).toContainText('granted to');
-	// Poll (don't race the ledger) — and pin the PATH so a regression that silently falls back to the
-	// table surface can't pass.
 	await expect
 		.poll(async () => await callTo(page, '/management/v1/namespace/gold/access/grant'))
 		.toMatchObject({ method: 'POST', body: { user: 'bob', relation: 'reader' } });
@@ -142,9 +122,7 @@ test('editing the policy posts the drafted bounds to the namespace policy route'
 }) => {
 	await page.goto('/projects/acme/namespaces/gold');
 	await page.getByRole('button', { name: 'Edit', exact: true }).click();
-	// The write refreshes the describe read in the same flight, so the card re-renders from the
-	// catalog's POST-write state, never from a local splice. Model that here: a real catalog would
-	// describe the policy it just stored.
+	// The page reads the policy again after the write.
 	await seed(page, {
 		'POST /management/v1/namespace/gold/policy/describe': { ...POLICY, retention_days: 30 },
 	});
@@ -156,21 +134,18 @@ test('editing the policy posts the drafted bounds to the namespace policy route'
 			method: 'POST',
 			body: { compact_enabled: true, retention_days: 30, retain_versions: 5 },
 		});
-	// The card re-renders from the server's post-write state — latest bounds, no stale chips. A longer
-	// budget than the 5s default: this render now waits on the write AND the describe it refreshes,
-	// two round trips on an origin the whole suite shares.
+	// Longer than the default 5 s, because this waits for the write and for the read after it.
 	await expect(page.getByText('retention 30d', { exact: true })).toBeVisible({
 		timeout: 15_000,
 	});
 });
 
-test('removing the policy deletes it and the card falls back to the global-defaults state', async ({
+test('a person removes a namespace’s policy, and reads whose policy applies then', async ({
 	page,
 }) => {
 	await page.goto('/projects/acme/namespaces/gold');
 	await expect(page.getByText('retention 14d', { exact: true })).toBeVisible();
-	// Same single-flight refresh: after the delete the catalog answers that no policy is set
-	// (`set: false`), which is the honest "global defaults apply" state — not an error.
+	// Without a policy the catalog answers `set: false`, which is no error.
 	await seed(page, {
 		'POST /management/v1/namespace/gold/policy/describe': {
 			kind: 'namespace',
@@ -182,15 +157,13 @@ test('removing the policy deletes it and the card falls back to the global-defau
 	await expect
 		.poll(async () => await callTo(page, '/management/v1/namespace/gold/policy/delete'))
 		.toMatchObject({ method: 'POST' });
-	// Same two-round-trip budget as the set case above.
-	await expect(page.getByText('No policy — the sweep applies the global defaults.')).toBeVisible({
+	await expect(page.getByText(/^No policy here\./)).toBeVisible({
 		timeout: 15_000,
 	});
 });
 
 test('a 403 access review renders the denial state, never the ACL', async ({ page }) => {
-	// Re-seeding the same key wins — deny the review like the catalog's FGA gate (owner-rung
-	// can_delete on the namespace) does for a non-owner.
+	// What the catalog answers someone without `can_delete` on the namespace.
 	await seed(page, {
 		'POST /management/v1/namespace/gold/access/list': {
 			status: 403,
@@ -199,7 +172,7 @@ test('a 403 access review renders the denial state, never the ACL', async ({ pag
 	});
 	await page.goto('/projects/acme/namespaces/gold');
 	await page.getByRole('tab', { name: 'access' }).click();
-	// The refusal is said in the closed section's summary line, so the closed section never hides it.
+	// The refusal shows while the section is closed.
 	await expect(
 		page.getByRole('button', {
 			name: 'Who can do each action, inherited access included: not visible to you',
@@ -220,45 +193,34 @@ test('a 403 policy write surfaces the owner-rung denial on the card', async ({ p
 	).toBeVisible();
 });
 
-// UPWARD VISIBILITY made this page reachable by someone who cannot act on it: a grant on ONE table
-// now lights `can_get_metadata` on every namespace above it, so a reader legitimately lands here.
-// Before the self-view the page rendered Edit / Remove / Set policy to that person unconditionally
-// and only reported the denial after the click — a button whose sole purpose was to fail.
+// A grant on one table also lets its holder see every namespace above that table, so such a reader can open this page.
 test('a caller who may only SEE the namespace gets no policy actions, and is told which rung is missing', async ({
 	page,
 }) => {
 	await seed(page, {
-		// The single-table grantee: visible, and nothing more. `can_delete` false is the whole test.
 		'POST /management/v1/namespace/gold/access/my-permissions': {
 			object: 'namespace:gold',
 			subject: 'user:ivan',
-			permissions: { can_get_metadata: true, can_delete: false, can_update_properties: false },
+			permissions: { can_get_metadata: true, can_delete: false },
 		},
 	});
 	await page.goto('/projects/acme/namespaces/gold');
 
-	// The page still RENDERS — visibility is the point of the child edge.
 	await expect(page.getByRole('heading', { name: 'gold', exact: true })).toBeVisible();
-	// …and it names the missing rung rather than going silent, which would read as a broken page.
 	await expect(
 		page.getByRole('paragraph').filter({ hasText: 'Changing this policy needs modifier access' }),
 	).toBeVisible({ timeout: 15_000 });
-	// The policy's actions are VISIBLE and REFUSED, not absent (#143): a namespace that holds a policy
-	// offers Edit and Remove, each wrapped in GatedAction, which marks the control `aria-disabled`, not
-	// `disabled`, so it keeps its tooltip and its place in the tab order.
+	// `aria-disabled` and not `disabled`, so that each button keeps its tooltip and can take the focus.
 	const gated = page.locator('[data-slot="gated-action"]:has([aria-disabled="true"])');
 	await expect(gated.filter({ hasText: 'Edit' })).toHaveCount(1);
 	await expect(gated.filter({ hasText: 'Remove' })).toHaveCount(1);
-	// The reason is each refused control's description, so a screen reader hears why on the button.
 	await expect(page.getByRole('button', { name: 'Edit', exact: true })).toHaveAccessibleDescription(
 		/^Changing this policy needs modifier access/,
 	);
-	// …and genuinely inert: the capture-phase guard swallows the click, so the edit form must not open.
-	// Forced past the pointer-events styling to prove the guard rather than the CSS.
+	// `force` passes the CSS that blocks the pointer, so this shows that the click itself is stopped too.
 	await page.getByRole('button', { name: 'Edit', exact: true }).click({ force: true });
 	await expect(page.getByRole('button', { name: 'Save policy', exact: true })).toHaveCount(0);
 
-	// Its access form renders no grant or revoke it may not use, and says so in one line (FE-025).
 	await page.getByRole('tab', { name: 'access' }).click();
 	await expect(page.getByTestId('grant-form-none')).toHaveText(
 		'You cannot change access on this namespace: granting and revoking here are for its grant managers.',
@@ -267,10 +229,7 @@ test('a caller who may only SEE the namespace gets no policy actions, and is tol
 	await expect(page.getByLabel('Access level to grant')).toHaveCount(0);
 });
 
-// The GRANT AXIS. Granting used to be a side-effect of `owner`, so the picker offered four data
-// rungs and nothing else — there was no way to say "administer access but read nothing". These two
-// are the axis, and they carry explanatory labels because picking the wrong one hands out the
-// authority to hand out authority.
+// Some levels let their holder grant access to others, so their labels must say so.
 test('the grant picker offers the grant-axis rungs, labelled for what they do', async ({
 	page,
 }) => {
@@ -278,29 +237,25 @@ test('the grant picker offers the grant-axis rungs, labelled for what they do', 
 	await page.getByRole('tab', { name: 'access' }).click();
 	await page.getByLabel('Access level to grant').click();
 
-	// The four data rungs keep their bare names — `reader` means what it says.
 	await expect(page.getByRole('option', { name: 'reader', exact: true })).toBeVisible();
 	await expect(page.getByRole('option', { name: 'owner', exact: true })).toBeVisible();
-	// The grant axis does not, so it is spelled out in the option itself.
 	await expect(
-		page.getByRole('option', { name: /manage_grants — may grant anything/ }),
+		page.getByRole('option', { name: /manage_grants: may grant and revoke any level/ }),
 	).toBeVisible();
 	await expect(
-		page.getByRole('option', { name: /pass_grants — may re-grant what they hold/ }),
+		page.getByRole('option', { name: /pass_grants: may grant the levels they hold/ }),
 	).toBeVisible();
-	// The two levels either side of the data rungs say what they allow, as the grant axis does.
 	await expect(
-		page.getByRole('option', { name: 'describer — may see it, reads no data', exact: true }),
+		page.getByRole('option', { name: 'describer: may see it, reads no data', exact: true }),
 	).toBeVisible();
 	await expect(
 		page.getByRole('option', {
-			name: 'modifier — may change and retire it, grants nothing',
+			name: 'modifier: may read, write, change and drop it and everything in it, grants nothing',
 			exact: true,
 		}),
 	).toBeVisible();
 
-	// A steward: `classifier` alone does not see the object, so the picker offers it with `describer`
-	// as ONE entry, and granting it sends both rungs, `describer` first.
+	// The holder of `classifier` alone cannot see the object, so one entry grants `describer` and then `classifier`.
 	await seed(page, {
 		'POST /management/v1/namespace/gold/access/my-permissions': {
 			...MY_PERMISSIONS,
@@ -313,12 +268,11 @@ test('the grant picker offers the grant-axis rungs, labelled for what they do', 
 	});
 	await page.reload();
 	await page.getByRole('tab', { name: 'access' }).click();
-	// The object belongs to no project the reader can name, so the picker is a plain field for a key.
 	await page.getByRole('textbox', { name: 'Grant to', exact: true }).fill('bob');
 	await page.getByLabel('Access level to grant').click();
 	await page
 		.getByRole('option', {
-			name: 'classifier + describer — may label it and see it, reads no data',
+			name: 'classifier + describer: may classify columns and see it, reads no data',
 			exact: true,
 		})
 		.click();
@@ -333,9 +287,7 @@ test('the grant picker offers the grant-axis rungs, labelled for what they do', 
 	]);
 });
 
-// MANAGED ACCESS (C4). The flag is the REASON an owner's grant controls are absent, so the page has
-// to say so — an unexplained absence is indistinguishable from a bug, and the person best placed to
-// misread it is the owner who expected to be able to grant.
+// Under centralized granting an owner cannot grant, so the page must say why the controls are missing.
 test('a namespace with centralized granting says so, to the owner it constrains', async ({
 	page,
 }) => {
@@ -369,7 +321,7 @@ test('a dropped namespace shows that it was dropped, with its deadline, and read
 }) => {
 	await seed(page, {
 		'POST /v1/namespace/gone/describe': { status: 404, body: { detail: 'namespace not found' } },
-		// Dropped twice: the newer drop is the one the page names.
+		// Dropped twice; the page must name the newer drop.
 		'GET /management/v1/namespace/gone/tasks': [
 			{
 				kind: 'namespace',
@@ -406,9 +358,7 @@ test('a dropped namespace shows that it was dropped, with its deadline, and read
 test('a namespace, table or warehouse the catalog refuses is one the reader cannot see, and its page describes none', async ({
 	page,
 }) => {
-	// A top-level namespace dropped with no grace period leaves no trash record, and its describe is
-	// refused (403) for a caller who can see no ancestor of it. A 403 is the catalog keeping existence
-	// to itself, so no page says "you lack access" as though the object were there.
+	// The catalog answers 403 for an object that does not exist too, so the page must not say that it exists.
 	await seed(page, {
 		'POST /v1/namespace/gone/describe': {
 			status: 403,
@@ -434,7 +384,6 @@ test('a namespace, table or warehouse the catalog refuses is one the reader cann
 		'No namespace gone that you can see',
 	);
 	await expect(page.getByText(/Denied/)).toHaveCount(0);
-	// Its header counts no tables: a count would describe the namespace it just said it cannot show.
 	await expect(page.getByText(/^\d+ tables?$/)).toHaveCount(0);
 	expect(sent.filter((p) => /namespace\/gone\/(policy|access|managed-access)/.test(p))).toEqual([]);
 
@@ -446,7 +395,7 @@ test('a namespace, table or warehouse the catalog refuses is one the reader cann
 	await expect(page.getByTestId('warehouse-not-visible')).toContainText(
 		'No warehouse gone-wh that you can see: it does not exist, or you hold no grant on it.',
 	);
-	// A 404 reads as the 403 does, so the page never tells a missing warehouse from a hidden one.
+	// The same words for a 404 as for a 403, so that they do not tell whether the warehouse exists.
 	await page.goto('/projects/acme/warehouses/never-wh');
 	await expect(page.getByTestId('warehouse-not-visible')).toContainText(
 		'No warehouse never-wh that you can see: it does not exist, or you hold no grant on it.',
@@ -456,7 +405,7 @@ test('a namespace, table or warehouse the catalog refuses is one the reader cann
 test('a page of an object the reader cannot see links only to its ancestors that exist', async ({
 	page,
 }) => {
-	// The project and the warehouse are there; the namespace between them and the missing one is not.
+	// The project and the warehouse exist; the two namespaces below them do not.
 	await seed(page, {
 		'GET /management/v1/projects/acme': {
 			project: 'acme',
@@ -496,15 +445,14 @@ test('a page of an object the reader cannot see links only to its ancestors that
 		'href',
 		'/projects/acme/warehouses/acme-wh',
 	);
-	// The namespace between them does not exist for this reader, so it is not offered.
 	await expect(next.getByRole('link')).toHaveCount(2);
-	// Nor does the breadcrumb send the reader there: it names the level, as text, and links the two that exist.
+	// The breadcrumb shows a level that does not exist as text and links the two that do.
 	const trail = page.getByRole('navigation', { name: 'Breadcrumb' });
 	await expect(trail.getByRole('link', { name: 'acme-wh', exact: true })).toBeVisible();
 	await expect(trail.getByText('raw', { exact: true })).toBeVisible();
 	await expect(trail.getByRole('link', { name: 'raw', exact: true })).toHaveCount(0);
 
-	// A warehouse whose project is not there either has nowhere to send the reader.
+	// Here the project does not exist either, so there is nothing to link to.
 	await page.goto('/projects/nope/warehouses/lost-wh');
 	await expect(page.getByTestId('warehouse-not-visible')).toBeVisible();
 	await expect(page.getByRole('navigation', { name: 'Where to go next' })).toHaveCount(0);

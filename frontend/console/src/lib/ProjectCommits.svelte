@@ -1,9 +1,7 @@
 <script lang="ts">
 	import Link from '#lib/Link.svelte';
-	// A project's latest commits: the newest the catalog's commit feed shows the reader (its widest
-	// page, each commit judged per table at the catalog), kept where a table it wrote lies in one of
-	// the project's warehouses (every table id opens with its warehouse, ADR 0206). The reader sees
-	// only what the feed shows them, so two readers see two different lists.
+	// A project's latest commits: those of the feed's newest page that wrote a table in one of its
+	// warehouses. The catalog shows each reader only the commits on tables they may see.
 	import { formatZoned } from '@ui-kit/core/utils';
 	import * as Alert from '@ui-kit/core/alert';
 	import * as Empty from '@ui-kit/core/empty';
@@ -21,9 +19,8 @@
 		limit = null,
 	}: {
 		project: string;
-		/** The project's warehouses, as its record names them. */
 		warehouses: readonly string[];
-		/** How many of the newest to list; null lists every one the feed's page shows. */
+		/** How many to list; null lists all. */
 		limit?: number | null;
 	} = $props();
 

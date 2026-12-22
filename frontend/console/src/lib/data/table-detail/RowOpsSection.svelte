@@ -1,12 +1,6 @@
 <script lang="ts">
-	// #85 row ops — update/delete rows by SQL predicate (writer-gated can_write_data). Update carries
-	// the wire's [[column, expression], …] SET list. A delete, and an update with no predicate (which
-	// rewrites every row), wait for the table's name, typed. The affected-row count comes from the update response; the delete wire has
-	// no count (only the new version), stated honestly.
-	//
-	// Split out of TableDetail.svelte (#98). Mounted under the parent's `{#key table}`, so the
-	// instance never survives a navigation — a predicate (or an armed delete confirm) typed on
-	// table A cannot fire against B.
+	// Updates or deletes the rows a SQL filter picks. Needs `can_write_data`. A delete, and an update with no filter,
+	// which changes every row, need the table's name typed.
 	import * as Alert from '@ui-kit/core/alert';
 	import { Button } from '@ui-kit/core/button';
 	import { ConfirmByName } from '@ui-kit/core/confirm-by-name';
@@ -21,10 +15,10 @@
 	let rowSets = $state<{ column: string; expression: string }[]>([{ column: '', expression: '' }]);
 	let rowBusy = $state(false);
 	let rowMsg = $state<{ ok: boolean; text: string } | null>(null);
-	/** Which write waits for the table's name, typed: a delete, or an update of every row. */
+	/** The write being confirmed. */
 	let confirming = $state<'delete' | 'update-all' | null>(null);
 	let confirmOpen = $state(false);
-	/** What a confirmation asks to be typed: the table's own name, its last segment. */
+	/** What must be typed to confirm. */
 	const tableName = $derived(table.slice(table.lastIndexOf(DELIMITER) + 1));
 	const confirmError = $derived(rowMsg && !rowMsg.ok ? rowMsg.text : null);
 
@@ -43,9 +37,7 @@
 			.map((s) => [s.column.trim(), s.expression.trim()] as [string, string])
 			.filter(([column, expression]) => column && expression),
 	);
-	// A HALF-filled pair (column without expression, or vice versa) must BLOCK the update — silently
-	// dropping it would apply a different write than the one on screen (audit 2026-07-23). Fully-empty
-	// extra pairs stay ignorable (the "+ add SET pair" affordance always leaves one around).
+	// A pair with only one half filled in blocks the update: left out, the write would not be the one on screen.
 	const rowSetPartial = $derived(
 		rowSets.some((s) => (s.column.trim() === '') !== (s.expression.trim() === '')),
 	);
@@ -77,10 +69,9 @@
 					text: `Updated ${res.data.updated_rows} row${res.data.updated_rows === 1 ? '' : 's'} → v${res.data.version}.`,
 				};
 				confirmOpen = false;
-				await onchanged(); // the update bumped the version — refresh stats + versions
+				await onchanged();
 			} else rowFail(res.status, res.detail);
 		} catch (err) {
-			// the parse boundary throws on a wire-contract drift — surface it, never render from a lie
 			rowMsg = { ok: false, text: `update response drifted from the contract: ${String(err)}` };
 		} finally {
 			rowBusy = false;
@@ -95,12 +86,12 @@
 		try {
 			const res = await deleteRows({ table, predicate });
 			if (res.ok) {
-				// the delete wire carries no row count — surface the new version honestly instead
+				// The answer to a delete has no row count.
 				rowMsg = {
 					ok: true,
 					text: `Deleted rows matching the predicate${res.data.version != null ? ` → v${res.data.version}` : ''}.`,
 				};
-				// Closed on success only: a refusal stays beside the typed name, where it can be read.
+				// Closed only here: a refusal is shown in the dialog.
 				confirmOpen = false;
 				await onchanged();
 			} else rowFail(res.status, res.detail);
@@ -112,7 +103,6 @@
 	}
 </script>
 
-<!-- Shown in the Settings panel, whose title names it, so it carries no heading of its own. -->
 <section class="mb-5">
 	<p class="text-muted-foreground mb-2 max-w-[78ch] text-sm">
 		A SQL filter over the table's columns picks the rows. Update sets each column below to its new

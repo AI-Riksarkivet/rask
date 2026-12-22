@@ -1,16 +1,8 @@
 <script lang="ts">
-	/**
-	 * The workbench's dock: `horizon-layout` over the console's panels, with the controls the library
-	 * leaves to its host — close a tab, open a closed panel, maximize and restore, pop out.
-	 *
-	 * The whole arrangement is the one bound `layout` value; every control here writes a new value
-	 * through `layout.ts`, and the library validates each against `views` before it draws it.
-	 *
-	 * THE PANEL RULE: the library renders only the active tab of a group and remounts a panel when it
-	 * is moved, maximized or popped out, so a panel holds nothing in component state that must survive
-	 * that. Its data lives in a module or a shared read instance (`bench.svelte.ts`, `fetchTables`);
-	 * scroll position is lost and that is accepted.
-	 */
+	// The workbench's panels, laid out by `horizon-layout`, with the controls to close, open, maximize and pop out one.
+	//
+	// The library mounts a panel anew when its tab is shown, moved, maximized or popped out, so a panel must keep what
+	// has to survive that outside the component, as `bench.svelte.ts` does.
 	import { HorizonLayout, type Id, type LayoutConfig, type View } from 'horizon-layout';
 	import { SvelteMap } from 'svelte/reactivity';
 	import { ExternalLink, Maximize2, Minimize2, Plus, X } from '@lucide/svelte';
@@ -54,23 +46,18 @@
 		layout = next;
 	}
 
-	// Top-level snippets, so the script can hand them to the library. One map for the dock's life:
-	// the library re-validates the layout whenever `views` changes.
 	const views = new SvelteMap<Id, View>([
 		['tables', { title: titleOf('tables'), snippet: tables, tabControls: [closeTab] }],
 		['events', { title: titleOf('events'), snippet: events, tabControls: [closeTab] }],
 	]);
 
-	/** A closed popout window returns its panel to the dock. The library has already dropped it from
-	 *  `popouts`; closing it first keeps this correct whichever value the binding holds now. */
+	/** Puts a panel back in the dock when its window is closed. It is closed first, because `layout` may still list it
+	 *  among the popouts. */
 	function returnFromPopout(id: Id): void {
 		if (isPanelId(id)) layout = openPanel(closePanel(layout, id), id);
 	}
 </script>
 
-<!-- A popped-out panel is mounted in another document: horizon-layout copies the page's stylesheets
-     into it and mirrors `<html>`'s class, `data-theme` and inline custom properties, so the panel
-     follows the person's theme, mode and accent there too. -->
 {#snippet tables()}
 	<div class="size-full overflow-auto"><TablesPanel /></div>
 {/snippet}
@@ -154,8 +141,7 @@
 {/if}
 
 <div class="relative flex min-h-0 min-w-0 flex-[1_1_0]">
-	<!-- Mounted whenever the dock is: the library owns the popout windows and closes every one of them
-	     when it unmounts, so an empty dock with panels in their own windows must keep it. -->
+	<!-- Kept mounted even when the dock is empty: the library closes every popped-out window when it unmounts. -->
 	<HorizonLayout
 		bind:config={layout}
 		{views}
@@ -163,7 +149,6 @@
 		onPopoutClose={returnFromPopout}
 	/>
 	{#if !layout.root && !maximized}
-		<!-- Over the empty layout, which stays mounted for its popout windows. -->
 		<Empty.Root class="absolute inset-0">
 			<Empty.Description>
 				{layout.popouts?.length ? 'Every open panel is in its own window.' : 'No panel is open.'}

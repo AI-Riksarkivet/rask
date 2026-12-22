@@ -1,7 +1,6 @@
 <script lang="ts">
-	// Filter the RENDERED graph — no refetch. Every count is computed from the unfiltered graph, so a
-	// facet that is currently off still shows what turning it on would bring back; counts that shrink
-	// to match the filter can never be used to undo it.
+	// The access graph's filter, by type and by permission. The counts must be those of the unfiltered graph,
+	// so a facet that is off shows what it would bring back.
 	import { Button } from '@ui-kit/core/button';
 	import { Checkbox } from '@ui-kit/core/checkbox';
 	import * as Empty from '@ui-kit/core/empty';
@@ -28,17 +27,12 @@
 	}: Props = $props();
 
 	const types = $derived([...typeCounts.entries()].toSorted((a, b) => a[0].localeCompare(b[0])));
-	// Relations are ranked by frequency: `parent` dwarfs everything in this model, and burying the rung
-	// an operator is actually looking for under an alphabetical list is a worse default than density.
 	const relations = $derived(
 		[...relationCounts.entries()].toSorted((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])),
 	);
 	const filtering = $derived(selectedTypes.size > 0 || selectedRelations.size > 0);
 
-	// A plain Set, deliberately — NOT SvelteSet. This never mutates: it returns a fresh Set that the
-	// parent REASSIGNS onto its `$state`, and reassignment is what makes that state fire. `$state` does
-	// not proxy Set methods anyway, so a mutated Set would be the silent-no-update bug; SvelteSet would
-	// buy reactivity this component does not use and hide that the value is replaced, not edited.
+	// Returns a new Set: `$state` does not see a change made inside one.
 	function toggle(set: Set<string>, key: string): Set<string> {
 		const next = new Set(set);
 		if (next.has(key)) next.delete(key);
@@ -54,10 +48,8 @@
 
 	<section class="flex flex-col gap-1">
 		<h3 class="text-muted-foreground text-[0.6875rem] tracking-wider uppercase">Type</h3>
-		<!-- A DIV, not a <label>. Bits UI renders its checkbox as a <button role="checkbox">, and <button>
-		     is a labelable element — so a wrapping <label> forwards the click back to the control and
-		     every direct click toggled TWICE, netting no change at all. `for`/`id` association keeps the
-		     text clickable without the second fire. Caught by the e2e facet spec. -->
+		<!-- Do not wrap the checkbox in the <label>: Bits UI renders it as a <button>, and the label would
+		     send each click to it a second time. -->
 		{#each types as [type, count] (type)}
 			<div class="flex items-center gap-2 py-0.5 text-[0.8125rem]">
 				<Checkbox

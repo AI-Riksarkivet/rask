@@ -53,12 +53,11 @@ describe('lineageGraph', () => {
 		expect(nodes.find((n) => n.id === ROOT)?.data).toMatchObject({ focus: true });
 		expect(nodes.find((n) => n.id === ROOT)?.data.href).toBeUndefined();
 		expect(nodes.find((n) => n.id === 'u-a')?.data.href).toBe('/catalog/tables/acme%24bronze%24a');
-		// Each label opens its commit on the table it wrote.
 		expect(
 			edges.map((e) => [e.source, e.target, e.data?.step, e.data?.run, e.data?.runHref]),
 		).toEqual([
 			['u-a', ROOT, 'clean', 'run-1', '/catalog/tables/acme%24silver%24t@4'],
-			// No job named: the step is the commit's operation.
+			// This commit names no job.
 			[ROOT, 'u-b', 'Append', 'run-1', '/catalog/tables/acme%24gold%24b@4'],
 		]);
 	});

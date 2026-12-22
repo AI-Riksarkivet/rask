@@ -1,8 +1,6 @@
 <script lang="ts">
-	// A right-side row drawer (goal cond 8), the design system's sheet: registry rows open it with the
-	// full record + metadata + jump links. The content snippet is authored by the owning registry, so
-	// its scoped styles apply; closing is Esc / overlay / the explicit button (bits-ui handles focus
-	// trap + restore). The sheet's own corner close is off, so the drawer has one control named Close.
+	// The side panel a list opens for one row. The sheet's own close button is off, because two controls would be
+	// named Close.
 	import { buttonVariants } from '@ui-kit/core/button';
 	import * as Sheet from '@ui-kit/core/sheet';
 	import type { Snippet } from 'svelte';

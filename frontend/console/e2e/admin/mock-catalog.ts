@@ -1,15 +1,9 @@
-// A tiny in-memory stand-in for the catalog the lakehouse pages call, served at `/api/catalog` behind
-// the e2e edge: `GET /management/v1/events` (the control-events feed's live poll), `GET /management/v1/me`
-// (the admin area's door) and `/v1/table`. Test-control endpoints (`__mock/*`) seed responses, seed
-// events, simulate a governance mutation and toggle 403. It serves only doors the catalog serves.
-//
-// EVERYTHING mutable is keyed by the BEARER, never by shared server state: the suite is fullyParallel,
-// so a spec that flipped a shared "current identity" — or read a shared request log — would race every
-// other spec. session.ts mints the token per browser CONTEXT (the access spec appends a per-test
-// suffix), so each test carries its own identity and nothing is shared.
+// The mock catalog of the `admin` tests. A test sets its answers and events through `/__mock/*`. The tests run in
+// parallel against this one server, so all state is kept per bearer. Add no path that the catalog does not have.
 
 import { contractDoor } from '../mock-contracts';
 import { labelDoor } from '../mock-labels';
+import { TABLES_PATH, tablesDoor } from '../mock-tables';
 import { ME_ADMIN, ME_MEMBER, TOKEN } from './session';
 import { MOCK_CATALOG_PORT } from './ports';
 
@@ -24,13 +18,6 @@ type ControlEvent = {
 	object_name?: string | null;
 };
 
-// Events and the 403 toggle are PER BEARER, like everything else mutable here. The bare `__mock/add`
-// calls control-events.spec.ts makes (no bearer in the body) land in the TOKEN.admin bucket — the one
-// its own signed-in server polls — so that file's serial discipline still holds within itself, while a
-// spec that mints per-test bearers (access.spec.ts) can move ITS cursor without ever appearing in
-// another file's feed. Before this split, the access live-update spec's `__mock/add` landed in the one
-// global array and could make the console spec's "No recent changes." assertion flaky — or worse, pass
-// it vacuously with a foreign event.
 const eventsByBearer = new Map<string, ControlEvent[]>();
 const modeByBearer = new Map<string, 'ok' | 'forbidden'>();
 const eventsOf = (bearer: string): ControlEvent[] => {
@@ -42,19 +29,14 @@ const eventsOf = (bearer: string): ControlEvent[] => {
 	return list;
 };
 
-/** The identity behind each e2e bearer. Unknown/absent token → 401, exactly like the real catalog.
- *  PREFIX-matched: the access spec signs in as `e2e-token:admin:<testId>` so its per-test state on
- *  this mock cannot race a parallel test's — same door, distinct ledger. */
+/** Who a bearer is. Only its start is compared, so that a test can add its own id to it. */
 const identityOf = (bearer: string): unknown => {
 	if (bearer.startsWith(TOKEN.admin)) return ME_ADMIN;
 	if (bearer.startsWith(TOKEN.member)) return ME_MEMBER;
 	return undefined;
 };
 
-/** GENERIC per-bearer surface for the transport-migrated specs: `__mock/seed` stores exact
- *  responses keyed by "METHOD /path" (with-query tried first, then without), `__mock/calls` returns
- *  every mutating request this bearer's server made. A spec seeds precisely the JSON its old
- *  page.route served — mechanical translation, no per-endpoint mock code, no shared mutable state. */
+/** The answers set through `/__mock/seed`, by "METHOD /path". A key with the query wins over one without it. */
 const seededByBearer = new Map<string, Map<string, unknown>>();
 type Body = Record<string, unknown>;
 
@@ -76,30 +58,18 @@ const callsOf = (bearer: string): Body[] => {
 	return list;
 };
 
-/** The principals' names each bearer's catalog keeps (`__mock/names`), answered at the names door. */
+/** The people's names set through `/__mock/names`. */
 type Name = { display_name: string | null; email: string | null };
 const namesByBearer = new Map<string, Map<string, Name>>();
-/** The actions each bearer's batch self-view answers `false` (`__mock/permissions`): by relation, or by
- *  `<kind> <id> <relation>`. Absent, an admin's bearer is allowed every action and a member's none. */
+/** The actions refused through `/__mock/permissions`: a relation, or `<kind> <id> <relation>`. An admin's bearer may do
+ *  everything else, a member's nothing. */
 const deniedByBearer = new Map<string, Set<string>>();
 
 const json = (data: unknown, status = 200): Response =>
 	new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
 
-/** DEV-ONLY identity for a request that carries NO Authorization header.
- *
- *  Empty by default, so the contract every spec relies on is untouched: an absent bearer resolves to
- *  `''`, which `identityOf` does not know, and the mock 401s "exactly like the real catalog". It is set
- *  ONLY by `make dev-page`, which runs the app with auth OFF — no OIDC, no Dex, so the app forwards no
- *  bearer and every seeded read would 401 into an empty state. Rather than teach the mock to accept an
- *  anonymous caller (that would trade a test's fidelity for a developer's convenience), the dev loop
- *  names an identity out of band and the mock adopts it only when told to.
- *
- *  Read once at module scope: this is process configuration, not per-request state. */
-const DEV_BEARER = process.env.MOCK_DEV_BEARER ?? '';
-
-/** The warehouses of the project `acme` an unseeded read answers: `db1`, which every default table id
- *  opens with, `bronze`, `acme`, and `(staging)`, a warehouse named like a route group. */
+/** The warehouses of the project `acme` when a test sets none. The default table's id starts with `db1`, and `(staging)`
+ *  has the form of a SvelteKit route group. */
 const DEFAULT_WAREHOUSES = ['db1', 'bronze', 'acme', '(staging)'].map((id) => ({
 	id,
 	project: 'acme',
@@ -114,19 +84,14 @@ Bun.serve({
 	async fetch(req: Request): Promise<Response> {
 		const url = new URL(req.url);
 
-		const bearer = (req.headers.get('authorization') ?? DEV_BEARER).replace(/^Bearer /, '');
+		const bearer = (req.headers.get('authorization') ?? '').replace(/^Bearer /, '');
 
-		// The estate-admin door's identity lookup. `TOKEN.down` models a catalog outage, which must
-		// fail CLOSED at the door rather than default open.
 		if (url.pathname === '/management/v1/me') {
-			if (bearer === TOKEN.down) return json({ detail: 'catalog unavailable' }, 502);
 			const me = identityOf(bearer);
 			return me ? json(me) : json({ detail: 'not authenticated' }, 401);
 		}
 
-		// The endpoint the query.live generator polls. since=N is a cursor == "events already seen"; we hand
-		// back everything after it + the new cursor (== count), as the catalog reads its control stream.
-		// The generator polls with the signed-in session's bearer, which selects the bucket.
+		// `since` counts the events already read, and so does the cursor in the answer.
 		if (url.pathname === '/management/v1/events') {
 			if ((modeByBearer.get(bearer) ?? 'ok') === 'forbidden') {
 				return json({ detail: 'not authorized' }, 403);
@@ -136,31 +101,31 @@ Bun.serve({
 			return json({ events: list.slice(since), cursor: list.length, reset: false });
 		}
 
-		// ── the generic seeded surface (takes precedence: a seeding spec owns its bearer's world) ──
+		if (url.pathname === TABLES_PATH && req.method === 'GET') {
+			const estate = seededOf(bearer).get(`GET ${TABLES_PATH}`) ?? { tables: ['db1$t'] };
+			return tablesDoor(url, estate, bearer);
+		}
+
+		// An answer that a test set wins over every default below.
 		if (!url.pathname.startsWith('/__mock/')) {
 			const seeded = seededOf(bearer);
 			const hit =
 				seeded.get(`${req.method} ${url.pathname}${url.search}`) ??
 				seeded.get(`${req.method} ${url.pathname}`);
 			if (hit !== undefined) {
-				// GETs are recorded too, with a null body. They used to be skipped, which quietly made
-				// every `expect(await callTo(…)).toBeUndefined()` on a read UNFALSIFIABLE — the ledger
-				// could not have shown the call even if it fired. Reads are half the contract here
-				// (the #75 recovery probe must NOT run for a live table), so they have to be visible.
+				// Reads are recorded too: some tests check that a read was not made.
 				const body =
 					req.method === 'GET' ? null : ((await req.json().catch(() => null)) as Body | null);
 				callsOf(bearer).push({ method: req.method, path: url.pathname + url.search, body });
 				const h = hit as { status?: unknown; body?: unknown };
-				// NUMERIC status only — upstream payloads may carry their own `status` field (Prometheus
-				// answers `status: "success"`) and must pass through as plain bodies.
+				// Only a number is an HTTP status: some of the catalog's bodies have a `status` text of their own.
 				return h && typeof h === 'object' && typeof h.status === 'number'
 					? json(h.body ?? {}, h.status)
 					: json(hit);
 			}
 		}
 
-		// The names door: each key in the order asked, named where this bearer's directory names it and
-		// `null` otherwise, as the catalog answers a key whose name is not the caller's to see.
+		// In the order asked. The catalog answers `null` for a name that the reader may not see.
 		if (url.pathname === '/management/v1/principals/names' && req.method === 'POST') {
 			const body = (await req.json().catch(() => null)) as { keys?: unknown } | null;
 			callsOf(bearer).push({ method: req.method, path: url.pathname, body });
@@ -176,8 +141,7 @@ Bun.serve({
 				complete: true,
 			});
 		}
-		// The batch self-view: every action asked, allowed for an admin's bearer and refused for a
-		// member's, less what the spec denied; more than 1000 pairs is refused as the catalog refuses it.
+		// The catalog too refuses more than 1000 pairs.
 		if (url.pathname === '/management/v1/access/my-permissions' && req.method === 'POST') {
 			const body = (await req.json().catch(() => null)) as {
 				items?: { kind: string; id: string; relations?: string[] }[];
@@ -199,9 +163,7 @@ Bun.serve({
 			});
 		}
 
-		// One object's self-view: the grant and revoke actions the access form renders from, every one
-		// allowed for an admin's bearer and refused for a member's, less what the spec denied. A spec that
-		// means other verdicts seeds the door.
+		// What the reader may do on one object. It lists only the grant and revoke actions.
 		const own =
 			/^\/management\/v1\/(table|namespace|warehouse|projects)\/([^/]+)\/access\/my-permissions$/.exec(
 				url.pathname,
@@ -223,6 +185,9 @@ Bun.serve({
 					'creator',
 					'maintainer',
 					'classifier',
+					'tagger',
+					'security_admin',
+					'role_creator',
 					'decider',
 					'manage_grants',
 					'pass_grants',
@@ -237,22 +202,17 @@ Bun.serve({
 			});
 		}
 
-		// The label doors, in memory per bearer (`../mock-labels.ts`); a seed for the same path wins.
 		const labelled = await labelDoor(req, url, bearer);
 		if (labelled) return labelled;
 		const contract = contractDoor(req, url);
 		if (contract) return contract;
 
-		// The commit feed: a stream holding nothing, so the live commit cursor settles at its head and
-		// stays there. A spec that shows commits answers the door itself (`page.route`).
+		// No commits. A test that shows some answers this path with `page.route`.
 		if (url.pathname === '/management/v1/commit-events' && req.method === 'GET') {
 			return json({ events: [], cursor: 0, reset: false });
 		}
 
-		// ── the registry defaults (a spec that cares seeds its own; this keeps an unseeded read sane) ──
-		// The trash door answers a name with no trash record the caller may see as the catalog does: a
-		// 404 problem body, which discloses nothing about whether the name ever existed. A spec that
-		// means a recoverable drop seeds the record.
+		// The catalog's 404 for a name that was not dropped, or that the reader may not see.
 		const tasks = /^\/management\/v1\/table\/([^/]+)\/tasks$/.exec(url.pathname);
 		if (tasks && req.method === 'GET') {
 			const id = decodeURIComponent(tasks[1] ?? '');
@@ -281,8 +241,7 @@ Bun.serve({
 				404,
 			);
 		}
-		// A version's run: the catalog recorded no commit of a version no spec seeded, as for one written
-		// before it kept provenance, and says so with the spec's own problem.
+		// The catalog's answer for a version whose commit it did not record.
 		const provenance = /^\/management\/v1\/table\/([^/]+)\/provenance$/.exec(url.pathname);
 		if (provenance && req.method === 'GET') {
 			const id = decodeURIComponent(provenance[1] ?? '');
@@ -297,20 +256,25 @@ Bun.serve({
 				404,
 			);
 		}
-		// A warehouse's trash holds nothing until a spec seeds a drop, as a warehouse nobody dropped from.
 		if (/^\/management\/v1\/warehouses\/[^/]+\/trash$/.test(url.pathname) && req.method === 'GET') {
 			return json({ objects: [] });
 		}
-		// A namespace page asks whether its namespace is there before reading its governance; one a spec
-		// names is, unless the spec seeds otherwise.
+		// Every namespace exists unless a test says otherwise.
 		if (/^\/v1\/namespace\/[^/]+\/describe$/.test(url.pathname) && req.method === 'POST') {
 			return json({ properties: {} });
 		}
-		if (url.pathname === '/v1/table') return json({ tables: ['db1$t'] });
-		// The project the signed-in admin holds (`./session.ts`'s `ME_ADMIN`), whose Overview carries the
-		// warehouses, namespaces and tables lists as tabs, and the warehouse `db1` every default table id
-		// opens with. A list scoped to the project tells a row's project by the warehouses' records, so
-		// without them no row would be the project's. A spec that means other warehouses seeds them.
+		// A project's record names the warehouses that the listing of projects gives it, whether or not a test set that one.
+		const record = /^\/management\/v1\/projects\/([^/]+)$/.exec(url.pathname);
+		if (record && req.method === 'GET') {
+			const listing = seededOf(bearer).get('GET /management/v1/projects') as
+				| { projects?: { project: string }[] }
+				| undefined;
+			const listed = listing?.projects?.find(
+				(p) => p.project === decodeURIComponent(record[1] ?? ''),
+			);
+			if (listed) return json(listed);
+		}
+		// The project of `ME_ADMIN`. A project's lists read its warehouses, so without them they would be empty.
 		if (url.pathname === '/management/v1/projects/acme' && req.method === 'GET') {
 			return json({
 				project: 'acme',
@@ -321,21 +285,25 @@ Bun.serve({
 		if (url.pathname === '/management/v1/warehouses' && req.method === 'GET') {
 			return json({ warehouses: DEFAULT_WAREHOUSES });
 		}
-		// The projects the signed-in admin can see: the one project the default warehouses belong to.
 		if (url.pathname === '/management/v1/projects' && req.method === 'GET') {
 			return json({
-				projects: [{ project: 'acme', warehouses: DEFAULT_WAREHOUSES.map(({ id }) => ({ id })) }],
+				projects: [
+					{
+						project: 'acme',
+						warehouses: DEFAULT_WAREHOUSES.map(({ id, bucket, status }) => ({
+							id,
+							bucket,
+							status,
+						})),
+						admins: [],
+					},
+				],
 			});
 		}
-		// The spec's ListNamespaces: the root's children are the warehouses, a warehouse's its
-		// namespaces. The warehouses and namespaces pages list them alongside the table list, and an
-		// unserved listing would leave them in their could-not-be-listed state, which is a different
-		// assertion than the specs mean to make. EMPTY by default, deliberately: adding no row to
-		// fixtures that never mentioned one. A spec that means warehouses or namespaces seeds them.
+		// Without an answer the pages would say that the listing failed.
 		if (/^\/v1\/namespace\/[^/]+\/list$/.test(url.pathname) && req.method === 'GET') {
 			return json({ namespaces: [] });
 		}
-		// ── test control plane ──
 		if (url.pathname === '/__mock/seed' && req.method === 'POST') {
 			const body = (await req.json()) as { bearer: string; routes: Record<string, unknown> };
 			const seeded = seededOf(body.bearer);
@@ -379,7 +347,7 @@ Bun.serve({
 			return json({ ok: true, mode: next });
 		}
 		if (url.pathname === '/__mock/reset' && req.method === 'POST') {
-			// Resets ONE bucket (the caller's own scope) — a global wipe would race every other worker.
+			// Clears one bearer's state only, because other tests are running.
 			const body = (await req.json().catch(() => ({}))) as { bearer?: string };
 			const bucket = body.bearer ?? TOKEN.admin;
 			eventsOf(bucket).length = 0;

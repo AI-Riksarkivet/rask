@@ -1,12 +1,8 @@
 <script lang="ts">
 	/**
-	 * The Labels block of a table's or a namespace's Overview (ADR 0211): the labels the object
-	 * carries, as chips, and the controls to attach one its project defines for this kind of object or
-	 * to remove one. What may be attached is the object's own describe's `available`, read on the
-	 * object, so an owner who is no member of the project is offered it too. The catalog decides who
-	 * may label (`can_label`, the object owner's), so the controls are offered and a refusal is said in
-	 * plain words. An object in no project's warehouse can carry no label: the catalog answers its
-	 * describe 400, and the block draws nothing.
+	 * A table's or namespace's labels, with the controls to attach and remove one. Both need `can_label`, which a
+	 * modifier holds. What can be attached is read from the object, because someone who may label it need not be a
+	 * member of its project.
 	 */
 	import { X } from '@lucide/svelte';
 	import * as Alert from '@ui-kit/core/alert';
@@ -23,8 +19,7 @@
 
 	let { kind, id }: { kind: LabelScope; id: string } = $props();
 
-	/** The object's project, when the warehouse registry shows it to the caller: a write refreshes
-	 *  that project's labelled objects, which the lists read. */
+	/** The object's project, whose lists a write reads again; undefined where the caller cannot see the warehouse. */
 	const warehousesRead = fetchWarehouses();
 	const project = $derived.by((): string | undefined => {
 		const res = warehousesRead.current;
@@ -34,9 +29,7 @@
 
 	const labelsRead = $derived(fetchObjectLabels({ kind, id }));
 	const carried = $derived(labelsRead.current);
-	/** The catalog answers 400 for an object in no project's warehouse (the estate's own, whose name
-	 *  is its setting): such an object can carry no label, and the block draws nothing for it. The
-	 *  block waits for that answer, so it never flashes for an object it will not describe. */
+	/** The catalog answers 400 for an object in no project, which can carry no label. */
 	const shown = $derived(carried !== undefined && (carried.ok || carried.status !== 400));
 
 	const offered = $derived<LabelDefinition[]>(
@@ -64,7 +57,7 @@
 		else if (status === 403)
 			message = {
 				ok: false,
-				text: `Denied: ${verb === 'remove' ? 'removing' : 'attaching'} a label on this ${kind} needs its owner’s access (can_label).`,
+				text: `Denied: ${verb === 'remove' ? 'removing' : 'attaching'} a label on this ${kind} needs modifier access (can_label).`,
 			};
 		else if (status === 0)
 			message = {

@@ -1,8 +1,5 @@
 <script lang="ts">
-	// One table on a table's lineage graph: its path, a link to its page while it stands, and the two
-	// marks the catalog's answer carries, a table that no longer stands and one reached only through a
-	// table the reader may not see. Data flows left to right, so it takes edges on its left and sends
-	// them from its right.
+	// One table on a lineage graph, with a link to its page while the table exists.
 	import { Handle, Position, type NodeProps } from '@xyflow/svelte';
 	import { Database } from '@lucide/svelte';
 	import { cn } from '@ui-kit/core/utils';
@@ -14,8 +11,6 @@
 
 	const Tag = $derived(data.href ? 'a' : 'div');
 	const path = $derived(catalogPath(data.name));
-	// A card is narrow and sibling tables share their warehouse and namespace, so the table's own
-	// name leads and the path it lives under follows; the whole path is the card's accessible name.
 	const leaf = $derived(data.name.slice(data.name.lastIndexOf(DELIMITER) + 1));
 	const parent = $derived(
 		data.name.includes(DELIMITER)

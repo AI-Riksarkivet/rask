@@ -1,12 +1,8 @@
 <script lang="ts">
 	import Link from '#lib/Link.svelte';
-	// An object's Access, read as it renders. First the grants HELD at each level: the direct tuples on
-	// the object and on each container (its namespaces, its warehouse, its project), read from each
-	// level's `access/graph`, which answers the object's own tuples and no inherited holder. Then who can
-	// do each action here, inheritance included, from the object's own `access/list` (OpenFGA's ListUsers
-	// over every `can_*`): the effective view, which names the same people at every level it is read on,
-	// so it is read on the object alone, and drawn closed under a one-line summary. Then why a picked person or role may act, and grant and revoke.
-	// A level whose read the catalog refuses, or that fails, is one line naming that level and why.
+	// An object's Access page: the grants held on it and on each container, who can do each action, why, and
+	// grant or revoke. The grants held come from each level's `access/graph`. `access/list` will not do there:
+	// it includes inherited access, so every level would name the same people.
 	import { page } from '$app/state';
 	import { objectHref, projectHref, scopeOf } from '#lib/scope.ts';
 	import { Subject } from '../identity/index.ts';
@@ -23,7 +19,8 @@
 	} from '#lib/data/remote/access-objects.api.ts';
 	import { fetchWarehouse } from '#lib/data/remote/warehouses.api.ts';
 	import type { GrantKind } from '#lib/data/namespace.ts';
-	import { levelName, levelsOf, refusalReason, type Level } from '../levels.ts';
+	import { endsInWords, levelName, levelsOf, refusalReason, type Level } from '../levels.ts';
+	import GrantsWithin from './grants-within.svelte';
 	import { fetchProjectRoles, roleIdOf } from '#lib/remote/people.api.ts';
 	import WhyAccess from './why-access.svelte';
 	import * as Collapsible from '@ui-kit/core/collapsible';
@@ -35,15 +32,13 @@
 	import { Spinner } from '@ui-kit/core/spinner';
 	import * as Table from '@ui-kit/core/table';
 
-	/** A section after the first: a hairline above it. */
 	const SECTION = 'border-border/55 flex flex-col gap-1.5 border-t pt-2';
-	/** A section's heading, a label: small, uppercase, muted. */
 	const HEADING = 'text-muted-foreground m-0 text-[0.6875rem] tracking-[0.05em] uppercase';
 
 	let { kind, id }: { kind: GrantKind; id: string } = $props();
 
 	const chain = $derived(levelsOf(kind, id));
-	// The warehouse the object lies in, whose record names its project.
+	// Only the warehouse's record names the project.
 	const warehouse = $derived(chain.find((l) => l.kind === 'warehouse')?.id ?? null);
 	const warehouseRead = $derived(warehouse === null ? null : fetchWarehouse(warehouse));
 	const warehouseAnswer = $derived(warehouseRead?.current);
@@ -54,9 +49,8 @@
 		kind === 'project' || project === null ? chain : [...chain, { kind: 'project', id: project }],
 	);
 
-	// Each level's direct tuples; the why-graph reads the same instances, so nothing is read twice.
 	const graphs = $derived(levels.map((level) => ({ level, read: fetchAccessGraph(level) })));
-	// Who can do each action here, inheritance included: the object's own listing only.
+	// Read while its section is closed too: Why takes its actions from it.
 	const effectiveRead = $derived(fetchAccess({ kind, id }));
 	const effective = $derived(effectiveRead.current);
 	const rolesRead = $derived(project === null ? null : fetchProjectRoles(project));
@@ -64,8 +58,6 @@
 		const answer = rolesRead?.current;
 		return new Map(answer?.ok ? answer.data.map((r) => [r.id, r.name]) : []);
 	});
-	// The caller's own verdicts decide which of Grant and Revoke render; a read still out or refused
-	// renders neither, and a refused one says why.
 	const permsRead = $derived(fetchMyPermissions({ kind, id }));
 	const permissions = $derived(permsRead.current?.ok ? permsRead.current.data.permissions : null);
 	const permissionsUnread = $derived(
@@ -74,16 +66,14 @@
 			: null,
 	);
 
-	/** The container edges a graph answers beside its grants: the object's own `parent` or `project`. */
+	/** The edges a graph answers for the object's own container. */
 	const CONTAINER: readonly string[] = ['parent', 'project'];
-	/** Whether an edge's source can hold a grant: a person (`user:…`) or a userset (`role:<id>#assignee`,
-	 *  `project:<p>#member`). The graph also answers the model's structural tuples into the object (its
-	 *  `child` tables and namespaces, a project's `admin_revision`), whose source is an object, not a grantee. */
+	/** Whether an edge's source holds a grant: a person or machine, or a userset (`role:<id>#assignee`). The
+	 *  graph also answers structural tuples (`child`, `admin_revision`), whose source is an object. */
 	function isGrantee(source: string): boolean {
 		return source.startsWith('user:') || source.includes('#');
 	}
-	// What git declares at each level that has `access/declared`: such a grant is shown as git's, and the
-	// form offers no revoke of it. A level whose declaration is not the reader's to read marks nothing.
+	// The grants git declares. A level whose declaration the reader may not read marks nothing.
 	const declaredReads = $derived(
 		levels.flatMap((level) =>
 			hasDeclaredGrants(level.kind)
@@ -101,7 +91,7 @@
 			}),
 		),
 	);
-	/** The rungs git declares on this object itself, by subject key and rung, for the form. */
+	/** Those on this object itself, each `<principal key> <rung>`. */
 	const declaredHere = $derived(
 		new Set(
 			[...declared]
@@ -110,7 +100,14 @@
 		),
 	);
 
-	type Row = { level: Level; own: boolean; subject: string; rung: string };
+	type Row = {
+		level: Level;
+		own: boolean;
+		subject: string;
+		rung: string;
+		/** When the grant ends, in words. */
+		ends: string | null;
+	};
 	const rows = $derived(
 		graphs.flatMap(({ level, read }, i): Row[] => {
 			const answer = read.current;
@@ -124,10 +121,16 @@
 						!CONTAINER.includes(e.relation) &&
 						isGrantee(e.source),
 				)
-				.map((e) => ({ level, own: i === 0, subject: principalKey(e.source), rung: e.relation }));
+				.map((e) => ({
+					level,
+					own: i === 0,
+					subject: principalKey(e.source),
+					rung: e.relation,
+					ends: endsInWords(e.expires_at, Date.now()),
+				}));
 		}),
 	);
-	/** One line per level that did not answer its grants, naming the level and why. */
+	/** One line for each level whose grants could not be read. */
 	const notes = $derived.by(() => {
 		const lines: { key: string; text: string }[] = [];
 		graphs.forEach(({ level, read }, i) => {
@@ -156,17 +159,15 @@
 	const held = $derived(
 		effective?.ok ? effective.data.grants.filter((g) => g.users.length > 0) : [],
 	);
-	/** The closed section's one line: what it is and, once answered, how many actions it lists. */
 	const effectiveSummary = $derived.by(() => {
 		const what = 'Who can do each action, inherited access included';
 		if (effective === undefined) return `${what} (reading…)`;
 		if (!effective.ok) return `${what}: ${refusalReason(effective.status, effective.detail)}`;
 		return `${what} (${held.length} ${held.length === 1 ? 'action' : 'actions'})`;
 	});
-	// Every can_* action the model defines on this object, held or not: what may be checked.
+	// Every action the model defines on this object, held or not.
 	const relations = $derived(effective?.ok ? effective.data.grants.map((g) => g.relation) : []);
 
-	/** A role subject by its name, as the project's roles read answers it. */
 	const subjectName = (subject: string): string | null => {
 		const role = roleIdOf(subject);
 		return role === null ? null : `role ${roleNames.get(role) ?? role}`;
@@ -185,8 +186,6 @@
 {/snippet}
 
 {#snippet who(user: string)}
-	<!-- The full subject with a copy control: no directory resolves an id to a name, and the raw value
-	     is what a grant or a support ticket needs. A role is named too, beside its id. -->
 	{#if user === '*'}
 		<Badge variant="warning">everyone (*)</Badge>
 	{:else}
@@ -196,7 +195,6 @@
 	{/if}
 {/snippet}
 
-<!-- A section's heading is a label: small, uppercase, muted. -->
 {#snippet heading(text: string)}
 	<h3 class={HEADING}>{text}</h3>
 {/snippet}
@@ -218,15 +216,15 @@
 				</Table.Header>
 				<Table.Body>
 					{#each rows as row (`${row.level.kind}:${row.level.id}:${row.subject}:${row.rung}`)}
-						<!-- Every cell of a row starts on its first line's baseline, so a grant reads across as one
-						     line however far its who wraps. Each cell stays a table cell, never a flex box: a flex
-						     box is no cell, and its row's other cells then line up against an anonymous one. -->
+						<!-- The flex box goes inside the cell: a cell made a flex box itself is no table cell, and the
+						     row's baselines no longer line up. -->
 						<Table.Row class="hover:bg-transparent">
 							<Table.Cell class="pl-0 align-baseline whitespace-normal">
 								<div class="flex flex-wrap items-baseline gap-1">{@render who(row.subject)}</div>
 							</Table.Cell>
-							<Table.Cell class="text-muted-foreground align-baseline font-mono">
+							<Table.Cell class="text-muted-foreground align-baseline font-mono whitespace-normal">
 								{row.rung}
+								{#if row.ends}<span class="block font-sans">{row.ends}</span>{/if}
 								{#if declared.has(declaredKey(row.level, row.subject, row.rung))}
 									<DeclaredInGit reason={DECLARED_GRANT_REASON} />
 								{/if}
@@ -257,9 +255,15 @@
 		{/if}
 	</section>
 
-	<!-- Closed by default: it repeats the principals the grants above already name across every action,
-	     and would push Why and Grant or revoke far down. Its read is made as the panel renders all the
-	     same, since Why offers these actions and is gated on the same listing. -->
+	{#if kind === 'warehouse' || kind === 'namespace'}
+		<section class={SECTION} data-testid="grants-within">
+			{@render heading(`Grants inside this ${kind}`)}
+			{#key `${kind}:${id}`}
+				<GrantsWithin {kind} {id} mayRevoke={permissions?.can_revoke_grant === true} {who} />
+			{/key}
+		</section>
+	{/if}
+
 	<section class={SECTION} data-testid="grants-effective">
 		<Collapsible.Root>
 			<h3 class={HEADING}>
@@ -278,8 +282,7 @@
 				<p class="text-muted-foreground">
 					On this {kind}, including access inherited from what contains it and through roles.
 				</p>
-				<!-- A listing still out or refused is said in the summary line, so the closed section never
-				     hides it. -->
+				<!-- The summary line says it when the listing is still out or was refused. -->
 				{#if effective?.ok}
 					{#if held.length > 0}
 						<Table.Root class="w-auto text-[0.8125rem]">
@@ -312,7 +315,7 @@
 					{#if effective.data.truncated}
 						<Alert.Root variant="info" size="sm">
 							<Alert.Title>
-								The catalog cut these lists at its ceiling, so more can act than are shown.
+								These lists may be incomplete, so there may be more who can act than are shown.
 							</Alert.Title>
 						</Alert.Root>
 					{/if}

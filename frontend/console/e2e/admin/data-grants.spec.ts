@@ -1,19 +1,18 @@
 import { expect, test, type Page } from '@playwright/test';
 import { mockMe, signIn, TOKEN } from './session';
 import { MOCK_CATALOG } from './ports';
+import { tableStats } from '../table-stats';
 
-// Hermetic grant/revoke coverage (#72): the Access tab's grant form mutates the ACL on a TABLE. The review, the grant and the revoke are seeded on, and asserted through, the mock catalog's
-// per-bearer ledger: the grant carries {user, relation}, the review re-fetches, revoke hits its own
-// endpoint.
+// Granting and revoking access on a table's Access tab.
 
 type Body = Record<string, unknown>;
 
-const TABLE = 'db1%24t'; // the id as it reaches the catalog: encodeURIComponent('db1$t')
+const TABLE = 'db1%24t'; // `db1$t` in a URL
 
 const DESCRIBE = {
 	version: 1,
 	location: 's3://lance-catalog/db1$t',
-	schema: { fields: [{ name: 'id', type: 'int64', nullable: false }] },
+	schema: { fields: [{ name: 'id', type: { type: 'int64' }, nullable: false }] },
 };
 
 const ACL = {
@@ -24,11 +23,10 @@ const ACL = {
 	],
 };
 
-/** The table-detail aggregate's upstream parts — the page is gated on `describe`, the rest are
- *  per-part optional (a 404 policy is the honest "none"). */
+/** Without `describe` the page shows nothing. Its other reads may answer 404. */
 const DETAIL_ROUTES = {
 	[`POST /v1/table/${TABLE}/describe`]: DESCRIBE,
-	[`POST /v1/table/${TABLE}/stats`]: { num_rows: 1, total_bytes: 10, num_indices: 0 },
+	[`POST /v1/table/${TABLE}/stats`]: tableStats(1, 10),
 	[`POST /v1/table/${TABLE}/tags/list`]: { tags: {} },
 	[`POST /v1/table/${TABLE}/branches/list`]: { branches: {} },
 	[`POST /v1/table/${TABLE}/index/list`]: { indexes: [] },
@@ -82,13 +80,11 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 test('grant writes a base access level and shows the result', async ({ page }) => {
 	await page.goto('/projects/acme/tables/db1%24t');
 	await page.getByRole('tab', { name: 'access' }).click();
-	// Who can do each action is drawn closed under its summary; opened, its table names each action.
 	const effective = page.getByTestId('grants-effective');
 	await effective.getByRole('button', { name: /^Who can do each action/ }).click();
 	await expect(effective.getByRole('table')).toContainText('can_read_data');
-	// The object belongs to no project the reader can name, so the picker is a plain field for a key.
+	// The table's project is unknown here, so there is no list of people and "Grant to" is a plain text field.
 	await page.getByRole('textbox', { name: 'Grant to', exact: true }).fill('bob');
-	// The manage form's rung picker is the design system's Select (bits-ui) — open by its aria-label, click option.
 	await page.getByLabel('Access level to grant').click();
 	await page.getByRole('option', { name: 'reader', exact: true }).click();
 	await page.getByRole('button', { name: 'Grant', exact: true }).click();
@@ -97,15 +93,27 @@ test('grant writes a base access level and shows the result', async ({ page }) =
 		method: 'POST',
 		body: { user: 'bob', relation: 'reader' },
 	});
-	// The review re-fetches after the write (the command refreshes it single-flight) — the ACL is
-	// still on screen, read back from the server rather than left as the pre-write render.
+	// The table is still there after the grant has made the page read it again.
 	await expect(effective.getByRole('table')).toContainText('can_write_data');
+});
+
+test('a person lets another tag a table’s versions without reading its data', async ({ page }) => {
+	await page.goto('/projects/acme/tables/db1%24t?tab=access');
+	await page.getByRole('textbox', { name: 'Grant to', exact: true }).fill('bob');
+	await page.getByLabel('Access level to grant').click();
+	await page.getByRole('option', { name: /may create and move version tags/ }).click();
+	await page.getByRole('button', { name: 'Grant', exact: true }).click();
+	await expect(page.getByTestId('grant-result')).toContainText('tagger + describer granted to');
+	// `tagger` alone would not let its holder see the table.
+	const granted = (await calls(page))
+		.filter((c) => c.path === `/management/v1/table/${TABLE}/access/grant`)
+		.map((c) => (c.body as Body).relation);
+	expect(granted).toEqual(['describer', 'tagger']);
 });
 
 test('revoke hits the revoke endpoint', async ({ page }) => {
 	await page.goto('/projects/acme/tables/db1%24t');
 	await page.getByRole('tab', { name: 'access' }).click();
-	// The object belongs to no project the reader can name, so the picker is a plain field for a key.
 	await page.getByRole('textbox', { name: 'Grant to', exact: true }).fill('bob');
 	await page.getByLabel('Access level to grant').click();
 	await page.getByRole('option', { name: 'writer', exact: true }).click();
@@ -115,7 +123,6 @@ test('revoke hits the revoke endpoint', async ({ page }) => {
 		method: 'POST',
 		body: { user: 'bob', relation: 'writer' },
 	});
-	// …and never the grant: the two rungs travel to their OWN endpoints.
 	expect(await callTo(page, `/management/v1/table/${TABLE}/access/grant`)).toBeUndefined();
 });
 
@@ -142,7 +149,7 @@ test('a principal is shown by the name the catalog keeps, and its copy control p
 	const holders = page.getByRole('row', { name: /can_read_data/ });
 	await expect(holders).toContainText('Bob Berg');
 	await expect(holders).not.toContainText(BOB_KEY);
-	// A subject that is no principal key is shown as it is, and asked of nobody.
+	// `alice` is no valid key, so it is shown as it is and the catalog is not asked for a name.
 	await expect(holders).toContainText('alice');
 	await holders.getByRole('button', { name: `Copy ${BOB_KEY}` }).click();
 	await expect(holders.getByRole('button', { name: `Copied ${BOB_KEY}` })).toBeVisible();

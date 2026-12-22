@@ -1,13 +1,4 @@
-// The NAMESPACE-scoped catalog CONTRACTS (sweep group 3: the catalog's namespace_router has served
-// access list/check/grant/revoke/graph + policy set/describe/delete since #50/#51/#72). The access
-// contracts are kind-generalized (a table, a namespace, a warehouse or a project) so one code path targets any of
-// them — every kind speaks exactly the same wire shapes. Types come from the generated
-// catalog spec (never hand-mirrored); every response is valibot-parsed at the wire boundary because
-// the catalog serializes with response_model_exclude_none (absent-not-null fields), so a drift is
-// surfaced instead of lying downstream.
-//
-// The transport lives in `remote/access-objects.api.ts` (the access surfaces) and
-// `remote/namespace.api.ts` (lifecycle + policy); this module keeps the contracts they parse against.
+// The response schemas of the access doors, which every kind of object shares, and the maintenance policy's body.
 import * as v from 'valibot';
 import type { components } from '#lib/api/generated/catalog.ts';
 import { mirrors } from '#lib/api/mirrors.ts';
@@ -18,17 +9,11 @@ export type AccessGrant = components['schemas']['AccessGrantResponse'];
 export type AccessGraph = components['schemas']['AccessGraphResponse'];
 export type MyPermissions = components['schemas']['MyPermissionsResponse'];
 export type ManagedAccess = components['schemas']['ManagedAccessResponse'];
-export type PolicyRequest = components['schemas']['PolicyRequest'];
-
-/** The kinds with access doors: each has `access/list`, `access/check`, `access/graph`, `access/grant`,
- * `access/revoke` and `access/my-permissions` (`docs/catalog-openapi.json`). */
+/** The kinds of object with access doors. */
 export type GrantKind = 'table' | 'namespace' | 'warehouse' | 'project';
 
-/** kind -> URL segment. NOT the identity function, and that is the whole reason this exists: the
- * catalog mounts the warehouse access router at `/management/v1/warehouse` (SINGULAR) and the project one at
- * `/management/v1/projects` (PLURAL, matching the projects module's own prefix). Deriving the path from the
- * kind directly yields `/management/v1/project/...`, which 404s — a failure that would read as "you have no
- * permissions here" rather than as a wrong URL, i.e. it would render every action disabled. */
+/** The kind in an access door's path. Only `projects` is plural, and the wrong form answers 404, which the page
+ * would show as having no permission. */
 export const ACCESS_SEGMENT: Record<GrantKind, string> = {
 	table: 'table',
 	namespace: 'namespace',
@@ -36,15 +21,11 @@ export const ACCESS_SEGMENT: Record<GrantKind, string> = {
 	project: 'projects',
 };
 
-// The access wire contracts (#51/#68/#72/#81). Mirrors of the generated response models, as schemas
-// held to them by `mirrors` — the data functions parse against these, so the browser can never render
-// an unparsed shape.
-/** #51 the review: every relation the model defines on the type, with who holds it. */
+/** Every relation the model defines on the type, with who holds it, inherited holders included. */
 export const AccessListSchema = mirrors<components['schemas']['AccessListResponse']>()(
 	v.object({
 		object: v.string(),
-		// `truncated` per relation PLUS a roll-up: a review cut at the `listUsersMaxResults` ceiling must
-		// render as partial, never as complete. Optional on the wire, so defaulted.
+		// True when any relation's list was cut at OpenFGA's limit; the page must say the list is partial.
 		truncated: v.optional(v.boolean(), false),
 		grants: v.array(
 			v.object({
@@ -55,7 +36,7 @@ export const AccessListSchema = mirrors<components['schemas']['AccessListRespons
 		),
 	}),
 );
-/** #68 the check verdict — `user` echoes the RESOLVED subject (bare id → `user:<id>`). */
+/** One check's verdict. `user` is the subject as the store holds it (`user:<id>`). */
 export const AccessCheckSchema = mirrors<components['schemas']['AccessCheckResponse']>()(
 	v.object({
 		allowed: v.boolean(),
@@ -64,12 +45,7 @@ export const AccessCheckSchema = mirrors<components['schemas']['AccessCheckRespo
 		user: v.string(),
 	}),
 );
-/** The SELF-view: every `can_*` the model defines on the object, answered for the CALLER alone.
- *  Distinct from the review above and deliberately so — that one enumerates principals and clears the
- *  owner bar, this one describes only the person asking and is gated at the reader rung, so the page
- *  can decide what to RENDER before the user clicks something they were never allowed to do.
- *  `permissions` is an open record because its keys are the model's `can_*` set: pinning them here
- *  would be a fourth copy of the model that drifts the day a relation is added. */
+/** The caller's own verdict for every `can_*` the model defines on the object. */
 export const MyPermissionsSchema = mirrors<components['schemas']['MyPermissionsResponse']>()(
 	v.object({
 		object: v.string(),
@@ -77,16 +53,14 @@ export const MyPermissionsSchema = mirrors<components['schemas']['MyPermissionsR
 		permissions: v.record(v.string(), v.boolean()),
 	}),
 );
-/** Whether granting on this container is CENTRALIZED — read at the reader rung on purpose, because
- *  this flag is the reason a page's grant controls are absent and the person who needs that
- *  explanation is exactly the one who may not change it. */
+/** Whether `managed_access` takes the right to grant away from the owners in this container. */
 export const ManagedAccessSchema = mirrors<components['schemas']['ManagedAccessResponse']>()(
 	v.object({
 		object: v.string(),
 		managed_access: v.boolean(),
 	}),
 );
-/** #72 the grant/revoke acknowledgement — `granted` states which way it went. */
+/** A grant's or a revoke's answer; `granted` says which. */
 export const AccessGrantSchema = mirrors<components['schemas']['AccessGrantResponse']>()(
 	v.object({
 		changed: v.boolean(),
@@ -96,49 +70,40 @@ export const AccessGrantSchema = mirrors<components['schemas']['AccessGrantRespo
 		user: v.string(),
 	}),
 );
-/** #81 one hop of the authorization graph: the focus object, its grantees, its container edge. */
+/** One hop of the authorization graph: the tuples stored on the object, inherited access left out. */
 export const AccessGraphSchema = mirrors<components['schemas']['AccessGraphResponse']>()(
 	v.object({
 		object: v.string(),
 		nodes: v.array(v.object({ id: v.string(), label: v.string(), type: v.string() })),
-		edges: v.array(v.object({ relation: v.string(), source: v.string(), target: v.string() })),
+		edges: v.array(
+			v.object({
+				relation: v.string(),
+				source: v.string(),
+				target: v.string(),
+				/** When a time-limited grant ends, or ended. */
+				expires_at: v.optional(v.nullable(v.string())),
+			}),
+		),
 	}),
 );
-
-/** The maintenance toggles a policy form edits, before it becomes a `PolicyRequest`. */
-export interface PolicyDraft {
-	retention_days: number | null;
-	retain_versions: number | null;
-	interval: number | null;
-	target: number | null;
-	enabled: boolean;
-}
-
-/**
- * One policy form's state → the request body, for BOTH the table and the namespace form.
- *
- * Shared rather than written twice. It was written twice, identically, and when the catalog widened
- * `PolicyRequest` with per-step flags (`cleanup_enabled`, `optimize_indices_enabled` — a policy can
- * now skip a STEP) both copies broke in exactly the same way. One builder means the next contract
- * change is one edit and one test.
- *
- * The three step flags all follow the form's single `enabled` toggle, which is what preserves the
- * behaviour the UI already promises: one switch means "maintenance on this object", not "compaction
- * only". Hardcoding the two new flags to `true` would have satisfied the type and been WRONG in the
- * dangerous direction — cleanup deletes old versions, so it would run on objects whose owner had
- * explicitly turned maintenance off.
- */
-export function policyRequestFrom(draft: PolicyDraft): PolicyRequest {
-	const body: PolicyRequest = {
-		compact_enabled: draft.enabled,
-		cleanup_enabled: draft.enabled,
-		optimize_indices_enabled: draft.enabled,
-	};
-	// Absent, not null: an omitted knob means "inherit", and sending null would overwrite an
-	// inherited value with an explicit nothing.
-	if (draft.retention_days != null) body.retention_days = draft.retention_days;
-	if (draft.retain_versions != null) body.retain_versions = draft.retain_versions;
-	if (draft.interval != null) body.compact_interval_hours = draft.interval;
-	if (draft.target != null) body.target_rows_per_fragment = draft.target;
-	return body;
-}
+/** The grants made on a warehouse or a namespace and on everything in it. */
+export const ScopedGrantPageSchema = mirrors<components['schemas']['ScopedGrantPage']>()(
+	v.object({
+		grants: v.array(
+			v.object({
+				kind: v.picklist(['project', 'role', 'warehouse', 'namespace', 'table']),
+				object: v.string(),
+				/** The name the object was dropped under, when it is in the trash. */
+				name: v.string(),
+				user: v.string(),
+				relation: v.string(),
+				expires_at: v.optional(v.nullable(v.string())),
+				/** Set on a dropped object; `expires_at` is when it can no longer be restored. */
+				trashed: v.optional(v.nullable(v.object({ uuid: v.string(), expires_at: v.string() }))),
+			}),
+		),
+		page_token: v.optional(v.nullable(v.string())),
+	}),
+);
+export type ScopedGrantPage = v.InferOutput<typeof ScopedGrantPageSchema>;
+export type ScopedGrant = ScopedGrantPage['grants'][number];

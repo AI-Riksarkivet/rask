@@ -4,23 +4,19 @@ import { CommitPageSchema, readCommit, type Commit } from '#lib/api/commit-feed.
 import { catalogJSON, parsed } from '#lib/doors.ts';
 import { query } from '#lib/reads.svelte.ts';
 
-/** How many times a page refused because the replica's feed seats were taken (429) is asked in all,
- *  and the longest wait between two asks, whatever `Retry-After` says. */
+/** Asks in all for a page the catalog answers 429. */
 export const SEATED_ATTEMPTS = 3;
 const LONGEST_WAIT_SECONDS = 5;
 
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /**
- * The newest commits the catalog's commit feed shows the caller, newest first: the feed's page with no
- * `since`, which reads the newest `window` messages of the commit topic's stream and serves those the
- * caller may see (each judged per table at the catalog, docs/COMMIT-EVENTS.md § What you can see), the
- * newest of them naming at most 50 distinct tables (§ The call, `limit`). So a reader holding little
- * sees fewer than `window`, and two readers see two different lists.
+ * The newest commits the caller may see, newest first. `window` is how many messages of the stream are read, so
+ * the answer is shorter for a caller who may not see them all, and it names at most 50 tables
+ * (`docs/COMMIT-EVENTS.md`).
  *
- * A catalog replica serves a few pages at once and refuses the next 429 with `Retry-After`: such a
- * page is asked again after the wait it names (at most {@link LONGEST_WAIT_SECONDS} s), up to
- * {@link SEATED_ATTEMPTS} asks, and only then answered as the failure it is, never as an empty list.
+ * A catalog replica serves a few pages at once and answers the next 429, which is asked again after the wait
+ * that `Retry-After` names.
  */
 export async function readRecentCommits(
 	window: number,
@@ -37,5 +33,5 @@ export async function readRecentCommits(
 	}
 }
 
-/** {@link readRecentCommits} as a shared read: a project's recent commits, on its Overview and its Activity. */
+/** {@link readRecentCommits} as a shared read. */
 export const fetchRecentCommits = query(v.number(), (window: number) => readRecentCommits(window));

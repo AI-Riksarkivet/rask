@@ -1,11 +1,8 @@
-/**
- * The ports of the lakehouse pages' auth-ON preview and its mocks (see `../ports.ts` for the rule that
- * every port is declared once).
- */
+/** The ports of the tests in `e2e/admin/`. They must differ from those in `../ports.ts`, which says why. */
 
-/** The auth-ON preview for the lakehouse's own pages (`/catalog/*`, `/admin/*`). */
+/** The console with sign-in on. */
 export const AUTH_ON_PORT = 5295;
-/** The mock catalog behind this preview's `/api/catalog`, seeded per bearer. */
+/** The mock catalog behind it. */
 export const MOCK_CATALOG_PORT = 5292;
 
 export const AUTH_ON = `http://localhost:${AUTH_ON_PORT}`;

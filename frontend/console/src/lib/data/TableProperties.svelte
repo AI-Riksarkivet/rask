@@ -1,12 +1,6 @@
 <script lang="ts">
-	// #74 tail / #78 — table + per-column property editor. BOTH levels speak the same dialect: the write
-	// MERGES by key and a `null` value DELETES one (schema_metadata/update at the table level,
-	// update_field_metadata per column). So a removed row must be SENT as null — omitting it would leave
-	// the key on the table while reporting "Saved." Both are writer-gated at the catalog, which they
-	// reach with the signed-in user's bearer.
-	//
-	// `description` is RESERVED: it is the table's own prose, rendered on the detail header, so it gets a
-	// dedicated multi-line field here and is filtered out of the raw key/value grid. One editor, one write.
+	// The editor of a table's properties, its description among them, and of each column's. The catalog merges what it is
+	// sent and leaves an absent key as it was, so a removed key must be sent as null.
 	import * as Alert from '@ui-kit/core/alert';
 	import { Badge } from '@ui-kit/core/badge';
 	import { Button } from '@ui-kit/core/button';
@@ -32,15 +26,10 @@
 	} = $props();
 
 	const DESCRIPTION = 'description';
-	/** A sub-heading: a label, at the design system's label size. */
 	const SUBHEAD = 'text-muted-foreground mt-4 mb-1 text-xs tracking-wider uppercase first:mt-0';
-	/** A key or value field: dense, and sharing its row with its sibling. */
 	const FIELD = 'h-7 min-w-25 flex-[1_1_140px] font-mono text-[0.8125rem]';
 
-	// Seeded ONCE, from the metadata the component mounts with. A post-save reload changes `tableMeta` but
-	// not the table, and must not reseed: that would wipe the "Saved." confirmation and any in-progress
-	// edits. The parent mounts this under `{#key table}`, so a navigation remounts it and the fresh
-	// instance seeds from the new table's metadata.
+	// Read once: `tableMeta` changes after each save, and taking it again would wipe what is being typed.
 	const seed = untrack(() => ({ ...tableMeta }));
 	let rows = $state<{ key: string; value: string }[]>(
 		Object.entries(seed)
@@ -48,14 +37,12 @@
 			.map(([key, value]) => ({ key, value })),
 	);
 	let description = $state(seed[DESCRIPTION] ?? '');
-	/** The keys the editor was seeded with — a seeded key that is gone at save time is a DELETE, and the
-	 *  only way to say so on the wire is an explicit null. Without this snapshot removal is unexpressible. */
+	/** What the editor started with; a key that is gone from the rows is sent as null. */
 	const seeded = { keys: Object.keys(seed), description: seed[DESCRIPTION] ?? '' };
 	let busy = $state(false);
 	let error = $state<string | null>(null);
 	let savedMsg = $state<string | null>(null);
 
-	// Per-column properties.
 	let selectedCol = $state('');
 	let colKey = $state('');
 	let colValue = $state('');
@@ -87,10 +74,7 @@
 	}
 
 	function saveTableProps(): void {
-		// The write MERGES, so this is the set of CHANGES: every live row upserts, every seeded key that is
-		// no longer here is sent as null to delete it. Blank keys dropped; the last occurrence of a
-		// duplicated key wins. The description rides the SAME post — a second call would be a second Lance
-		// version for one edit — and is applied last, so the dedicated field wins over a hand-typed row.
+		// One request for the properties and the description, because each request makes a version of the table.
 		const map: Record<string, string | null> = {};
 		for (const r of rows) {
 			const k = r.key.trim();
@@ -127,7 +111,6 @@
 	}
 </script>
 
-<!-- Shown in the Settings panel, whose title names it; its three parts keep their sub-headings. -->
 <section>
 	<h3 class={SUBHEAD}>Description</h3>
 	<Field.Root

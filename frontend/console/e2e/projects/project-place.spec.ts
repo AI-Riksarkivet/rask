@@ -1,11 +1,10 @@
 import { expect, test, type Page } from '@playwright/test';
 import { ME_ADMIN, ME_MEMBER, signIn, TOKEN } from '../session';
 import { seed as seedFor } from '../mock-client';
+import { tableStats } from '../table-stats';
 
-// The console lives inside a project (ADR 0236): `/` opens the reader's project, the sidebar is the open
-// project's (a switcher, its warehouses as a tree read one level per expand, its Access and Activity),
-// a page of an object under the wrong project moves to the right one, and a box on the Overview finds
-// the project's namespaces and tables by name from the listings already answered.
+// Finding one's way in a project: Home, the project switcher, the tree of warehouses in the sidebar, the search on the
+// Overview, and the move to the right address when an object is opened under another project.
 
 const WAREHOUSE = {
 	id: 'acme-wh',
@@ -65,8 +64,6 @@ test('a reader with no project is told so and shown the principal key to hand an
 	await expect(card.getByRole('heading', { name: 'No project yet', level: 1 })).toBeVisible();
 	await expect(card.getByText(ME_MEMBER.sub, { exact: true })).toBeVisible();
 	await expect(card.getByRole('button', { name: /copy/i })).toBeVisible();
-	// The Estate's rows are there for them too, disabled with the reason; the picker is the switcher's
-	// "All projects", with no row of its own.
 	const estate = page.getByRole('navigation', { name: 'Pages' });
 	await expect(estate.getByText('Only estate admins can open this.').first()).toBeVisible();
 	await expect(estate.getByRole('link', { name: 'Events' })).toHaveCount(0);
@@ -115,7 +112,7 @@ test('a listing that fails is said, with a retry, and never read as no project',
 		'GET /management/v1/projects': down,
 		'GET /management/v1/warehouses': down,
 	});
-	// The warehouses listing is held until the pending state has been seen.
+	// The list of warehouses is held back until the page has shown that it is loading.
 	let release: () => void = () => {};
 	const held = new Promise<void>((resolve) => (release = resolve));
 	await page.route('**/api/catalog/management/v1/warehouses', async (route) => {
@@ -132,7 +129,6 @@ test('a listing that fails is said, with a retry, and never read as no project',
 	await expect(failed).toContainText('The warehouses listing did not answer');
 	await expect(failed.getByRole('button', { name: 'Retry' })).toBeVisible();
 	await expect(page.getByText('No project yet')).toHaveCount(0);
-	// The switcher says the same, and never that there is no project to reach.
 	await page.getByTestId('project-switcher').click();
 	await expect(page.getByTestId('switcher-failed').first()).toContainText('HTTP 503');
 	await expect(page.getByText('No project you can reach')).toHaveCount(0);
@@ -148,7 +144,7 @@ test('provisioning a warehouse shows it in the sidebar’s tree and the Overview
 		'GET /management/v1/warehouses': { warehouses: [WAREHOUSE] },
 		'POST /management/v1/warehouses': added,
 	});
-	// The catalog's world after the create, seeded while the create is in flight.
+	// Seeds what the catalog answers after the create, before the create itself is answered.
 	await page.route('**/api/catalog/management/v1/warehouses', async (route) => {
 		if (route.request().method() === 'POST') {
 			await seed(page, {
@@ -183,8 +179,8 @@ test('the sidebar is the open project’s: its switcher, and its warehouses read
 		'GET /management/v1/me': { ...ME_ADMIN, projects: [{ project: 'acme', role: 'admin' }] },
 		'GET /management/v1/projects': {
 			projects: [
-				{ project: 'acme', warehouses: [] },
-				{ project: 'beta', warehouses: [] },
+				{ project: 'acme', warehouses: [], admins: [] },
+				{ project: 'beta', warehouses: [], admins: [] },
 			],
 		},
 		'GET /management/v1/warehouses': { warehouses: [WAREHOUSE] },
@@ -198,7 +194,7 @@ test('the sidebar is the open project’s: its switcher, and its warehouses read
 		const path = new URL(req.url()).pathname;
 		if (path.endsWith('/list')) listed.push(decodeURIComponent(path));
 	});
-	// The Access page, which reads nothing below the project itself (the Overview draws the hierarchy).
+	// The Access page reads no namespaces or tables itself, so every such read is the tree's.
 	await page.goto('/projects/acme/access');
 	const switcher = page.getByTestId('project-switcher');
 	await expect(switcher).toContainText('acme');
@@ -207,14 +203,13 @@ test('the sidebar is the open project’s: its switcher, and its warehouses read
 	await expect(tree.getByRole('tree', { name: 'Warehouses of acme' })).toBeVisible();
 	const warehouse = tree.getByRole('treeitem', { name: 'acme-wh', exact: true });
 	await expect(warehouse).toBeVisible();
-	// Every child of the sidebar's lists is a list item.
+	// A `ul` may hold only list items.
 	await expect(page.locator('nav[aria-label=Pages] ul > div')).toHaveCount(0);
 	await expect(warehouse).toHaveAttribute('href', '/projects/acme/warehouses/acme-wh');
 	await expect(warehouse).toHaveAttribute('aria-expanded', 'false');
-	// Nothing below a warehouse is read until it is opened, however long the page is left.
+	// Nothing below a warehouse is read until it is opened.
 	await page.waitForLoadState('networkidle');
 	expect(listed.filter((p) => p.includes('/v1/namespace/acme-wh'))).toEqual([]);
-	// Opened from the keyboard, without leaving the page.
 	await warehouse.press('ArrowRight');
 	await expect(warehouse).toHaveAttribute('aria-expanded', 'true');
 	const namespace = tree.getByRole('treeitem', { name: 'bronze', exact: true });
@@ -222,18 +217,16 @@ test('the sidebar is the open project’s: its switcher, and its warehouses read
 	await expect(page).toHaveURL(/\/projects\/acme\/access$/);
 	expect(listed.some((p) => p.endsWith('/v1/namespace/acme-wh/list'))).toBe(true);
 	expect(listed.filter((p) => p.includes('acme-wh$bronze'))).toEqual([]);
-	// Opened by its chevron, which follows no link either.
+	// The arrow opens the row without following its link.
 	await namespace.locator('[data-slot="file-tree-toggle"]').click();
 	await expect(namespace).toHaveAttribute('aria-expanded', 'true');
 	await expect(page).toHaveURL(/\/projects\/acme\/access$/);
 	const orders = tree.getByRole('treeitem', { name: 'orders', exact: true });
 	await expect(orders).toHaveAttribute('href', '/projects/acme/tables/acme-wh%24bronze%24orders');
-	// A table is picked by going to its page, which is then the selected row.
 	await orders.click();
 	await expect(page).toHaveURL(/\/projects\/acme\/tables\/acme-wh%24bronze%24orders$/);
 	await expect(orders).toHaveAttribute('aria-current', 'page');
 
-	// The switcher moves to another project by its URL alone.
 	await switcher.click();
 	await page.getByRole('menuitem', { name: 'beta' }).click();
 	await expect(page).toHaveURL(/\/projects\/beta$/);
@@ -281,8 +274,8 @@ test('a page of an object under another project moves to the project that holds 
 test('a warehouse without a record the reader can read stays put, said as one they cannot see', async ({
 	page,
 }) => {
-	// The registry lists it and the record answers 404 (it went between the two reads): it is not the
-	// estate's own, which is the warehouse the root listing answers and the registry does not.
+	// The warehouse was deleted between the two reads. The estate's own warehouse also has no record, but the list of
+	// warehouses does not name that one.
 	await seed(page, {
 		'GET /management/v1/me': { ...ME_MEMBER, projects: [{ project: 'acme', role: 'member' }] },
 		'GET /management/v1/projects/acme': PROJECT,
@@ -302,7 +295,7 @@ test('a warehouse without a record the reader can read stays put, said as one th
 test('a reader granted a table in the estate’s own warehouse opens its page there', async ({
 	page,
 }) => {
-	// No estate admin: the catalog grants this reader the one table, and its page is theirs to open.
+	// The reader is no estate admin and has a grant on this table alone.
 	const TABLE = 'lance_catalog%24ns%24t';
 	await seed(page, {
 		'GET /management/v1/me': { ...ME_MEMBER, projects: [] },
@@ -312,10 +305,10 @@ test('a reader granted a table in the estate’s own warehouse opens its page th
 		[`POST /v1/table/${TABLE}/describe`]: {
 			version: 1,
 			location: 's3://lance-catalog/ns/t',
-			schema: { fields: [{ name: 'id', type: 'int64', nullable: false }] },
+			schema: { fields: [{ name: 'id', type: { type: 'int64' }, nullable: false }] },
 			metadata: {},
 		},
-		[`POST /v1/table/${TABLE}/stats`]: { num_rows: 1, total_bytes: 64, num_indices: 0 },
+		[`POST /v1/table/${TABLE}/stats`]: tableStats(1, 64),
 	});
 	await page.goto(`/estate/tables/${TABLE}`);
 	await expect(page).toHaveURL(new RegExp(`/estate/tables/${TABLE}$`));
@@ -326,10 +319,16 @@ test('the Overview finds the project’s namespaces and tables by name', async (
 	await seed(page, {
 		'GET /management/v1/me': { ...ME_ADMIN, projects: [{ project: 'acme', role: 'admin' }] },
 		'GET /management/v1/projects/acme': PROJECT,
-		'GET /v1/table': {
+		'GET /management/v1/tables': {
 			tables: ['acme-wh$bronze$orders', 'acme-wh$bronze$users', 'other$x$orders'],
 		},
 		'GET /v1/namespace/acme-wh/list': { namespaces: ['bronze', 'gold'] },
+	});
+	const searched: (string | null)[] = [];
+	page.on('request', (req) => {
+		const url = new URL(req.url());
+		if (url.pathname.endsWith('/management/v1/tables'))
+			searched.push(url.searchParams.get('warehouse'));
 	});
 	await page.goto('/projects/acme');
 	await page.getByRole('searchbox').fill('ORD');
@@ -338,8 +337,9 @@ test('the Overview finds the project’s namespaces and tables by name', async (
 		'href',
 		'/projects/acme/tables/acme-wh%24bronze%24orders',
 	);
-	// Only this project's: a table in another project's warehouse is not found here.
+	// Another project's tables are not asked for.
 	await expect(results.getByRole('link')).toHaveCount(1);
+	expect(searched).toEqual(['acme-wh']);
 	await page.getByRole('searchbox').fill('gol');
 	await expect(results.getByRole('link', { name: 'acme-wh › gold' })).toHaveAttribute(
 		'href',

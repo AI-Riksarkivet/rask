@@ -1,23 +1,16 @@
 <script lang="ts">
-	import { heldChildren, refusedAsProtected } from '#lib/api/client.ts';
+	import { holdOf, refusedAsProtected, type Hold } from '#lib/api/client.ts';
+	import { catalogPath } from '#lib/catalog-trail.ts';
 	import * as Alert from '@ui-kit/core/alert';
 	import * as Field from '@ui-kit/core/field';
-	// The warehouse DESTROY door's confirmation (`DELETE /management/v1/warehouses/{id}`), and the shape of it is
-	// the point: the catalog's three opt-ins never share a default, so neither does this dialog.
+	// Confirms a warehouse's delete. Mount it afresh for each opening, or a choice made for one warehouse carries over
+	// to the next.
 	//
-	//   1. It opens with NOTHING selected and tries the plain delete — the recoverable one. A warehouse
-	//      that still holds namespaces refuses 409 with a detail that names them, and that refusal is
-	//      rendered verbatim, because it is written to be actionable and already names the fix.
-	//   2. `cascade` is offered ONLY after such a refusal, and it lists exactly the namespaces the
-	//      refusal named. Offering it up front would be asking for consent to drop things nobody has
-	//      been shown.
-	//   3. `purge_bucket` is the only irreversible step in the whole surface, so it costs the user the
-	//      bucket's NAME, typed. A checkbox is too cheap for bytes that do not come back.
-	//   4. `force` appears ONLY when the refusal says the warehouse is protected, and says plainly what
-	//      it does and does not turn off: the protection flag, never the authorization.
-	//
-	// Nothing is remembered between opens: the page mounts the dialog afresh for each. Consent given for
-	// one warehouse (or one attempt) is not consent for the next.
+	// The first try asks for nothing extra. A refusal then offers what would lift it: `cascade`, which drops the
+	// warehouse's namespaces with every table and namespace inside them and ends the recovery of what was dropped
+	// before, or `force`, which overrides deletion protection, of the warehouse and of what a cascade drops, but no
+	// permission. A cascade does not lift the refusal over files that wait for the purge. `purge_bucket` cannot be
+	// undone, so the bucket's name must be typed.
 	import { Dialog } from '@ui-kit/core/dialog';
 	import { Button } from '@ui-kit/core/button';
 	import { Checkbox } from '@ui-kit/core/checkbox';
@@ -33,34 +26,27 @@
 		ondeleted,
 	}: {
 		open?: boolean;
-		/** The row being deleted. `null` renders nothing — the dialog is opened WITH a target. */
+		/** `null` draws an empty dialog. */
 		warehouse: Warehouse | null;
-		/** Fired after a confirmed 200, so the list can re-read without waiting for the control tick. */
 		ondeleted?: () => void;
 	} = $props();
 
 	let busy = $state(false);
-	/** The last RFC 9457 `detail`, rendered verbatim. Never rewritten, never summarised. */
 	let problem = $state<string | null>(null);
 	let problemStatus = $state(0);
-	/** The `holds` of a 409 that reported bound namespaces — what a cascade would actually drop. */
-	let bound = $state<string[]>([]);
-	/** Set by a 409 that reported the `protected` flag — the only thing `force` can turn. */
+	/** What the last refusal over the warehouse's contents named. */
+	let hold = $state.raw<Hold | null>(null);
 	let blockedByProtection = $state(false);
 	let cascade = $state(false);
 	let force = $state(false);
 	let purge = $state(false);
 	let bucketTyped = $state('');
 
-	/** The purge is armed only while the typed name still MATCHES. Editing the field after checking the
-	 *  box disarms it — the consent is to destroy *this* bucket, not to have once typed its name. */
+	/** Editing the typed name after checking the box takes the purge back. */
 	const purgeArmed = $derived(purge && !!warehouse && bucketTyped === warehouse.bucket);
 	const canConfirmPurge = $derived(!!warehouse && bucketTyped === warehouse.bucket);
 
-	// The page mounts this dialog once per opening, so nothing here outlives the opening it was made in.
-	// An answer can still land after its opening closed (Escape, the overlay or the close button while the
-	// delete is out): `closed` marks that, and such an answer sets no refusal, since the dialog it would
-	// argue in is gone. A delete that did go through is still reported, because the warehouse is gone.
+	// The dialog can close while the delete is out. A refusal that comes later is dropped; a success is still reported.
 	let closed = false;
 	onDestroy(() => (closed = true));
 
@@ -72,11 +58,6 @@
 	function onOpenChange(next: boolean): void {
 		if (!next) closed = true;
 	}
-
-	// The catalog's emptiness refusal names what blocks the delete in its `holds` member. The warehouse
-	// page lists the same namespaces, but the refusal is what the cascade would take AT THE MOMENT it was
-	// refused, so the opt-in names exactly these. A refusal that names none still renders verbatim, and
-	// the cascade opt-in is not offered, because we could not say what it would drop.
 
 	async function submit(): Promise<void> {
 		const target = warehouse;
@@ -92,17 +73,18 @@
 				force,
 			});
 			if (res.ok) {
-				// Built from the RESPONSE, never from the request: the catalog reports each store
-				// separately precisely so a partial outcome is diagnosable instead of assumed.
+				// Said from the answer: what was done can be less than what was asked.
 				const r = res.data;
-				const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 				const parts = [
 					r.namespaces_dropped.length
-						? `dropped ${plural(r.namespaces_dropped.length, 'namespace')} (${r.namespaces_dropped.join(', ')})`
+						? `dropped ${count(r.namespaces_dropped.length, 'namespace')} (${r.namespaces_dropped.join(', ')})`
 						: 'no namespaces dropped',
-					`revoked ${plural(r.tuples_revoked, 'grant')}`,
+					r.tables_removed.length
+						? `removed ${count(r.tables_removed.length, 'table')}`
+						: 'no tables removed',
+					`revoked ${count(r.tuples_revoked, 'grant')}`,
 					r.bucket_purged
-						? `purged bucket ${r.bucket} — ${plural(r.objects_purged, 'object')} destroyed`
+						? `purged bucket ${r.bucket} and the ${count(r.objects_purged, 'object version')} in it`
 						: `bucket ${r.bucket} kept`,
 				];
 				toast.success(`Deleted warehouse ${r.id}: ${parts.join('; ')}.`);
@@ -114,15 +96,30 @@
 			problem = res.detail;
 			problemStatus = res.status;
 			if (res.status === 409) {
-				// The namespaces the refusal names as still held (`holds`), and the protection refusal, which
-				// is the same 409 with a problem type of its own.
-				const named = heldChildren(res);
-				if (named.length > 0) bound = named;
+				const named = holdOf(res);
+				if (named) {
+					hold = named;
+					problem = heldInWords(named);
+					// The consent was given to the loss named before this refusal.
+					cascade = false;
+				}
 				if (refusedAsProtected(res)) blockedByProtection = true;
 			}
 		} finally {
 			busy = false;
 		}
+	}
+
+	const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+
+	function heldInWords({ kind, names }: Hold): string {
+		if (kind === 'children')
+			return `Not deleted: this warehouse still holds ${count(names.length, 'namespace')}.`;
+		if (kind === 'trash') {
+			// The catalog names two dropped objects of one name once, so no number is said.
+			return 'Not deleted: this warehouse’s trash holds dropped objects that can still be restored.';
+		}
+		return `Not deleted: the files of ${count(names.length, 'destroyed table')} are still in the bucket, waiting for maintenance to delete them.`;
 	}
 
 	const OPTION = 'border-border flex flex-col gap-1.5 rounded-sm border px-2.5 py-2';
@@ -134,13 +131,14 @@
 		{#if warehouse}
 			<Dialog.Title>Delete warehouse {warehouse.id}</Dialog.Title>
 			<Dialog.Description>
-				Removes the warehouse’s entry in the catalog and the access grants on it. The bucket
-				<code>{warehouse.bucket}</code> and everything in it survives unless you ask for the purge below.
+				Removes the warehouse’s entry in the catalog and the access grants on it. Without the purge
+				below, the bucket <code>{warehouse.bucket}</code> and its files stay, and the name {warehouse.id}
+				and the bucket stay reserved: creating the same warehouse again brings it back, without anything
+				you removed with it.
 			</Dialog.Description>
 
 			<div class="text-muted-foreground flex flex-col gap-3 text-sm">
 				{#if problem}
-					<!-- VERBATIM. The catalog writes these to name the fix; paraphrasing loses the fix. -->
 					<Alert.Root live="assertive" variant="destructive" size="sm" class="text-sm">
 						<Alert.Title data-testid="delete-problem">{problem}</Alert.Title>
 					</Alert.Root>
@@ -152,25 +150,41 @@
 					{/if}
 				{/if}
 
-				{#if bound.length > 0}
-					<section class={OPTION}>
-						<label class={CHECK}>
-							<Checkbox
-								bind:checked={cascade}
-								aria-label="Drop the warehouse’s namespaces (cascade)"
-							/>
-							<span
-								>Also drop the {bound.length} namespace{bound.length === 1 ? '' : 's'} in this warehouse</span
-							>
-						</label>
-						<ul class="text-foreground m-0 pl-[18px] font-mono" data-testid="cascade-namespaces">
-							{#each bound as ns (ns)}
-								<li>{ns}</li>
+				{#if hold}
+					<section class={OPTION} data-testid="delete-hold">
+						{#if hold.kind === 'children'}
+							<label class={CHECK}>
+								<Checkbox bind:checked={cascade} />
+								<span>Also remove these namespaces and everything in them</span>
+							</label>
+						{:else if hold.kind === 'trash'}
+							<label class={CHECK}>
+								<Checkbox bind:checked={cascade} />
+								<span>Give up restoring these</span>
+							</label>
+						{:else}
+							<p class="text-foreground m-0">
+								Destroyed tables whose files are still in the bucket
+							</p>
+						{/if}
+						<ul class="text-foreground m-0 pl-[18px]" data-testid="hold-names">
+							{#each hold.names as name, i (i)}
+								<li>{catalogPath(name)}</li>
 							{/each}
 						</ul>
 						<p class="m-0">
-							Exactly these are dropped, one at a time. A namespace that still holds tables is
-							refused on its own: empty it first.
+							{#if hold.kind === 'children'}
+								Every namespace and table inside them leaves the catalog too, with the access grants
+								on them. None of it goes to the trash, and neither it nor anything dropped from this
+								warehouse earlier can be restored. Without the purge the files stay in the bucket,
+								and a table can be registered again.
+							{:else if hold.kind === 'trash'}
+								Once the warehouse is deleted, they can no longer be restored. Without the purge
+								their files stay in the bucket, and a table can be registered again. To keep one,
+								close this and restore it from the trash on the warehouse’s page.
+							{:else}
+								Try again once maintenance has deleted them, or destroy the whole bucket below.
+							{/if}
 						</p>
 					</section>
 				{/if}
@@ -192,7 +206,7 @@
 					<p class="text-foreground m-0">Permanently destroy the bucket</p>
 					<Field.Root
 						label="Type the bucket name to confirm the purge"
-						description={`Deletes every object in ${warehouse.bucket} and the bucket itself. This cannot be undone and no other step here touches bytes.`}
+						description={`Deletes every object in ${warehouse.bucket} and the bucket itself, and the data its tables keep elsewhere. This cannot be undone, and nothing else here deletes data.`}
 					>
 						{#snippet children(control)}
 							<Input

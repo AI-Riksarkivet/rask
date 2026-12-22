@@ -20,23 +20,16 @@ import { projectHref, warehouseHref } from '#lib/scope.ts';
 import { PROJECT_PAGE_NAMES } from '#lib/catalog-trail.ts';
 
 /**
- * The console's one navigation (ADR 0236): the open project's pages, the estate's pages for an estate
- * admin, and the workbench at the foot. Which project is open is the URL alone; the switcher above the
- * rows (`#lib/sidebar/ProjectSwitcher.svelte`) moves between them and opens the picker (`/projects`),
- * so the picker has no row of its own.
+ * The console's one navigation. Which project is open is read off the URL alone (ADR 0236).
  *
- * Who may do what is the catalog's: each route's own guard and each door refuse what the caller may
- * not do. What this decides is only what the rail SHOWS, and it shows a row the caller may not open
- * as disabled with who may open it, never hidden: a missing row reads as a product without the
- * feature, while a disabled one says whom to ask.
+ * It decides only what the sidebar shows; the route guards and the catalog refuse what the caller may not
+ * do. A row the caller may not open is shown disabled, saying who may, so they know whom to ask.
  */
 
-/** The heading `/` gives a reader every answered listing places in no project. `/` names no crumb: it
- *  is no page of its own, only the way into the reader's project, and what it says depends on the
- *  listings (pending, failed, or no project). */
+/** The heading `/` gives a reader who belongs to no project. */
 export const NO_PROJECT_PAGE = 'No project yet';
 
-/** The picker's name for its crumb. The switcher's "All projects" opens it, so it is no sidebar row. */
+/** Named for its crumb; the switcher opens it, so it is no sidebar row. */
 const PROJECTS: PageNavLeaf = {
 	title: 'Projects',
 	href: '/projects',
@@ -44,7 +37,6 @@ const PROJECTS: PageNavLeaf = {
 	icon: FolderKanban,
 };
 
-/** The estate's pages, behind the estate-admin door. */
 const ESTATE: PageNavLeaf[] = [
 	{
 		title: 'Users & roles',
@@ -62,8 +54,7 @@ const WORKBENCH: PageNavLeaf = {
 	icon: LayoutDashboard,
 };
 
-/** A row the caller may not open: shown, disabled with `reason`, and without its sub-routes, so
- *  showing it hands out none of them. */
+/** The row disabled with `reason`, and without its sub-routes, so it links to none of them. */
 function refused(leaf: PageNavLeaf, reason: string): PageNavLeaf {
 	return {
 		title: leaf.title,
@@ -74,13 +65,12 @@ function refused(leaf: PageNavLeaf, reason: string): PageNavLeaf {
 	};
 }
 
-/** The first path segment — `admin`, `projects`, `workbench`, … — which decides the canvas layout. */
+/** The first path segment (`admin`, `projects`, `workbench`), which decides the canvas layout. */
 export function areaOf(pathname: string): string {
 	return pathname.split('/').filter(Boolean)[0] ?? '';
 }
 
-/** Whether a path is a page of the estate's own warehouse `id`: the warehouse, or a namespace or table
- *  in it (every id opens with its warehouse's). */
+/** Whether a path is the page of the estate's warehouse `id`, or of a namespace or table in it. */
 function inEstateWarehouse(id: string): (p: string) => boolean {
 	const own = norm(warehouseHref(null, id));
 	return (p) => {
@@ -91,8 +81,6 @@ function inEstateWarehouse(id: string): (p: string) => boolean {
 	};
 }
 
-/** The open project's rows: its Overview, its warehouses as a tree the app draws (`warehouses`), its
- *  Members, its Roles, its Access and its Activity. */
 function projectRows(project: string, warehouses: Snippet): PageNavLeaf[] {
 	const base = projectHref(project);
 	return [
@@ -132,10 +120,9 @@ function projectRows(project: string, warehouses: Snippet): PageNavLeaf[] {
 }
 
 /**
- * The sidebar for `me`, the resolved `/management/v1/me` (null: signed out or unresolved), with
- * `project` open (null: no project in the URL). `estateWarehouses` are the warehouses no project owns
- * (the estate's own), each a row of the Estate group; `warehouses` draws the project's warehouse tree.
- * An estate admin gets the Estate rows live; anyone else gets them disabled with the reason.
+ * The sidebar for `me` (null: signed out or unresolved) with `project` open (null: none in the URL).
+ * `estateWarehouses` are the ids of the warehouses no project owns; `warehouses` draws the project's
+ * warehouse tree.
  */
 export function consoleSidebar(
 	me: Me | null,
@@ -143,9 +130,6 @@ export function consoleSidebar(
 	parts: { warehouses: Snippet; estateWarehouses: readonly string[] },
 ): PageNav {
 	const admin = isEstateAdmin(me);
-	// Plain words, printed under the rows it disables: who may open them. The route's own 403 page
-	// names the relation for whoever grants it. An unresolved identity is told to sign in instead:
-	// saying who may open a page to someone the console cannot identify is no advice.
 	const denial = me
 		? 'Only estate admins can open this.'
 		: 'Sign in to see whether you can open this.';
@@ -170,18 +154,12 @@ export function consoleSidebar(
 	};
 }
 
-/**
- * Every path outside a project that is a page of its own, with the name the sidebar gives it, for the
- * breadcrumb: one name per page across the sidebar, the crumb, the h1 and the title. A group (`/admin`)
- * is no page, so its crumb is plain text. The same for every reader: naming a page discloses nothing
- * the sidebar does not. A project's pages are named by `#lib/catalog-trail.ts`.
- */
+/** The name of each page outside a project, for its crumb. `#lib/catalog-trail.ts` names a project's. */
 export const PAGE_NAMES: ReadonlyMap<string, string> = new Map(
 	[PROJECTS, ...ESTATE, WORKBENCH].map((leaf): [string, string] => [leaf.href, leaf.title]),
 );
 
-/** The paths that name a group of pages, with the sidebar group's name, for the breadcrumb's plain
- *  crumb: `/admin`, `/estate` and `/settings` are of the Estate group, as the sidebar groups them. */
+/** The paths that are no page, with the sidebar group whose name their plain crumb shows. */
 export const GROUP_NAMES: ReadonlyMap<string, string> = new Map([
 	['/admin', 'Estate'],
 	['/estate', 'Estate'],

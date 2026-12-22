@@ -1,9 +1,5 @@
 <script lang="ts">
-	// Where to go from an object the reader cannot see: its ancestors that DO exist for them, each a
-	// link, and none that does not. An ancestor is linked only once the catalog answered it: the project
-	// in the URL by its record, the warehouse by its record (the estate's own, which has none, by its
-	// describe), each namespace above by its describe. One refused or missing is left out, so the page
-	// never sends the reader on to a second "no such object". While an answer is out, nothing is said.
+	// Links from an object the reader cannot see to those of its ancestors that the reader can.
 	import Link from '#lib/Link.svelte';
 	import type { ObjectKind, Scope } from '#lib/scope.ts';
 	import { ancestorReads } from './ancestors';

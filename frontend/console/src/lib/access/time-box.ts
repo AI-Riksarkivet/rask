@@ -1,10 +1,9 @@
 import { formatZoned } from '@ui-kit/core/utils';
 import type { components } from '#lib/api/generated/catalog.ts';
 
-// What a time-boxed grant's condition says about its window. The compiled model types each of a
-// condition's parameters (`GET /management/v1/access/model`), and the window is read by those types: the
-// `duration` parameter is how long it lasts, the `timestamp` one other than the checker's
-// `current_time` is when it opened. No condition or parameter name is kept here.
+// Reads a time-boxed grant's window from its condition, by the types the model gives the condition's
+// parameters: the `duration` is how long it lasts, and the `timestamp` other than `current_time` is when it
+// opened.
 
 /** `{condition: {parameter: type}}`, as the model serves it. */
 export type ModelConditions = Record<string, Record<string, string>>;
@@ -21,13 +20,11 @@ export function durationMs(text: string): number | null {
 	);
 }
 
-/** The parameter of `type` in `params`, leaving out the checker's clock. */
 const parameterOf = (params: Record<string, string>, type: string): string | undefined =>
 	Object.entries(params).find(([name, t]) => t === type && name !== 'current_time')?.[0];
 
-/** "for 1h, until 2026-11-11 21:30:26 UTC+01:00": a condition's window in words, or `null` when the
- *  grant is permanent or its condition takes no duration. `until` is left out when the window's start
- *  is not a readable moment. */
+/** A condition's window in words ("for 1h, until 2026-11-11 21:30:26 UTC+01:00"), or `null` when the grant is
+ *  permanent or its condition takes no duration. */
 export function timeBoxLabel(
 	condition: components['schemas']['TupleCondition'] | null | undefined,
 	conditions: ModelConditions,

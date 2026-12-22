@@ -1,9 +1,4 @@
-/**
- * The names of the principals a page shows, for the page's life: every key a rendered principal asks
- * for is batched by `createNameBatcher` (`#lib/access/principal-names.ts`) into calls of the catalog's
- * names door, each key asked once, and the answer is held here so every holder of the key renders it.
- * The door answers only what the caller may see; a key it does not name shows as itself.
- */
+/** The names of the principals on a page. Each key is asked once, and one without a name is shown as the key. */
 import * as v from 'valibot';
 import { SvelteMap } from 'svelte/reactivity';
 import type { ApiResult } from '#lib/api/client.ts';
@@ -21,10 +16,8 @@ import {
 
 type Wire = components['schemas'];
 
-// `POST /management/v1/principals/names` answers each key in the order asked, `null` where the name is not
-// the caller's to see or not known. `complete: false` says the catalog judged only part of the caller's
-// projects, so a null there may hide a name the caller could see; such a key is shown as its key, which
-// is always true, rather than asked again.
+// The catalog answers in the order asked, with `null` for a name that is unknown or not the reader's to see. With
+// `complete: false` a `null` may also hide a name that the reader could see.
 const NamesSchema = mirrors<Wire['PrincipalNames']>()(
 	v.object({
 		names: v.array(
@@ -50,9 +43,8 @@ async function namesDoor(keys: readonly string[]): Promise<ApiResult<PrincipalNa
 }
 
 const batcher = createNameBatcher(namesDoor);
-/** Each key's answer once it landed: its name, or `null` for none. Absent while it is asked. */
+/** `null` for a key without a name; absent until the answer is there. */
 const answered = new SvelteMap<string, PrincipalName | null>();
-/** The keys asked in this page's life, so each is asked once. Plain: asking renders nothing. */
 const asked = new Set<string>();
 
 function ask(key: string): void {
@@ -61,15 +53,10 @@ function ask(key: string): void {
 	void batcher.request(key).then((name) => answered.set(key, name));
 }
 
-/** How a principal is shown: the text a person reads, and what the title says beside it. */
 export type PrincipalLabel = { text: string; title: string | null };
 
-/**
- * The label of a principal key: a machine's ServiceAccount or client name, read off the key; a
- * person's display name once the names door answered one; the key itself otherwise (any value that is
- * no key, a userset or an object id, is shown as it is). Reactive: a holder re-renders when the name
- * lands. Asking starts no write a render could see: the answer is set when the call returns.
- */
+/** A principal's name, or the key itself until a name is known and when there is none. Reactive. It may be called while
+ *  rendering, because nothing reactive is written before the answer. */
 export function principalLabel(key: string): PrincipalLabel {
 	const machine = machineOf(key);
 	if (machine !== null) return { text: machineName(machine), title: machineDescription(machine) };
@@ -80,8 +67,7 @@ export function principalLabel(key: string): PrincipalLabel {
 	return { text: name.display_name, title: name.email ? `${name.email} · ${key}` : key };
 }
 
-/** A principal's name as words for the activity log: its name when one is known, else its key. Not
- *  reactive: the log keeps the words it was given, and the entry carries the key beside them. */
+/** A principal's name if it is already known, else the key. It asks for nothing. */
 export function principalWords(key: string): string {
 	const machine = machineOf(key);
 	if (machine !== null) return machineName(machine);

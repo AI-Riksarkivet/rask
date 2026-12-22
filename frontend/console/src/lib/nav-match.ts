@@ -1,20 +1,14 @@
-/**
- * The active-route matchers the sidebar's rows are built with (`nav.ts`): each turns an href into the
- * predicate a row lights by, against the full pathname.
- */
-
-/** Drop a single trailing slash (except on root "/"), so every matcher is trailing-slash-robust. */
+/** `p` without its trailing slash; the root stays "/". */
 export const norm = (p: string) => (p.length > 1 && p.endsWith('/') ? p.slice(0, -1) : p);
 
-/** Prefix-segment match: active when the path equals the href or is nested under it. */
+/** Active when the path is `href` or nested under it. */
 export const seg = (href: string) => (p: string) =>
 	norm(p) === href || norm(p).startsWith(href + '/');
 
-/** Exact match: active ONLY on this exact path, for a row whose href prefixes every other route
- *  (Home = `/`), where `seg` would light it everywhere. */
+/** Active on `href` alone, for a row whose href prefixes other rows'. */
 export const exact = (href: string) => (p: string) => norm(p) === href;
 
-/** Domain match: active when the path is under any of the given prefixes. */
+/** Active when the path is any of the prefixes or nested under one. */
 export const under =
 	(...prefixes: string[]) =>
 	(p: string) =>

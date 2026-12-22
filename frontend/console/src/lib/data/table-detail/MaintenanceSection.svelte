@@ -1,11 +1,7 @@
 <script lang="ts">
-	// The maintenance plane: the #50 policy (owner-gated set/delete), and the #75 on-demand GC
-	// (preview → two-click destructive reclaim) in `./GarbageCollection.svelte`. The catalog compacts nothing — compaction and index
-	// rebuilds are bring-your-own compute, which the policy's compaction fields steer through the
-	// maintenance sweep's due list.
-	//
-	// Split out of TableDetail.svelte (#98). Mounted under the parent's `{#key table}`, so the
-	// instance never survives a navigation — an open editor or an armed GC confirm dies with it.
+	// A table's maintenance policy, with the controls to set, edit and remove it, and the removal of old versions.
+	// `compact_enabled` and the rows per fragment only decide when the due list names the table: rask compacts nothing
+	// itself. `compact_interval_hours` is the least time between two passes.
 	import { Trash2 } from '@lucide/svelte';
 	import * as Alert from '@ui-kit/core/alert';
 	import { Badge } from '@ui-kit/core/badge';
@@ -13,48 +9,43 @@
 	import * as Field from '@ui-kit/core/field';
 	import { Checkbox } from '@ui-kit/core/checkbox';
 	import { Input } from '@ui-kit/core/input';
-	import type { Policy } from '#lib/policies.ts';
-	import { policyRequestFrom } from '../namespace';
+	import {
+		governedBy,
+		policyDraftOf,
+		policyRequestFrom,
+		type EffectivePolicy,
+		type Policy,
+		type PolicyDraft,
+	} from '#lib/policies.ts';
 	import { deleteTablePolicy, setTablePolicy } from '../remote/catalog.api';
 	import GarbageCollection from './GarbageCollection.svelte';
 
 	let {
 		table,
 		policy,
+		effectivePolicy,
 		policyUnavailable,
 		onchanged,
 	}: {
 		table: string;
+		/** The table's own policy. */
 		policy: Policy | null;
+		effectivePolicy: EffectivePolicy | null;
 		policyUnavailable: boolean;
 		onchanged: () => Promise<void>;
 	} = $props();
 
-	/** A number field in the policy form. */
 	const NUMBER = 'font-mono';
 
 	let busy = $state(false);
 	let policyError = $state<string | null>(null);
 	let editingPolicy = $state(false);
-	// number | null, matching what bind:value on a type="number" input actually delivers (Svelte 5
-	// coerces to a number, or null for an empty field) — typing them as string crashed savePolicy's
-	// guards the moment the user touched a field (audit 2026-07-16).
-	let draft = $state<{
-		retention_days: number | null;
-		retain_versions: number | null;
-		interval: number | null;
-		target: number | null; // #76 target_rows_per_fragment
-		enabled: boolean;
-	}>({ retention_days: null, retain_versions: null, interval: null, target: null, enabled: true });
+	let opened = $state.raw<PolicyDraft>(policyDraftOf(null));
+	let draft = $state<PolicyDraft>(policyDraftOf(null));
 
 	function startPolicyEdit(): void {
-		draft = {
-			retention_days: policy?.retention_days ?? null,
-			retain_versions: policy?.retain_versions ?? null,
-			interval: policy?.compact_interval_hours ?? null,
-			target: policy?.target_rows_per_fragment ?? null,
-			enabled: policy?.compact_enabled ?? true,
-		};
+		opened = policyDraftOf(policy);
+		draft = policyDraftOf(policy);
 		policyError = null;
 		editingPolicy = true;
 	}
@@ -71,7 +62,7 @@
 		busy = true;
 		policyError = null;
 		try {
-			const body = policyRequestFrom(draft);
+			const body = policyRequestFrom(draft, opened);
 			const res = await setTablePolicy({ table, policy: body });
 			if (res.ok) {
 				editingPolicy = false;
@@ -108,7 +99,10 @@
 			}}
 		>
 			<Field.Group>
-				<Field.Root label="Keep old versions for (days)" description="Empty: the estate’s default.">
+				<Field.Root
+					label="Keep old versions for (days)"
+					description="Unless set: the estate’s default, or no age limit where only a number of versions is set."
+				>
 					{#snippet children(control)}
 						<Input
 							{...control}
@@ -119,7 +113,10 @@
 						/>
 					{/snippet}
 				</Field.Root>
-				<Field.Root label="Keep at least this many versions" description="Empty: no lower bound.">
+				<Field.Root
+					label="Keep at least this many versions"
+					description="Unless set: only the days count. Set without days: only this many of the newest are kept, however recent the others are."
+				>
 					{#snippet children(control)}
 						<Input
 							{...control}
@@ -130,12 +127,12 @@
 						/>
 					{/snippet}
 				</Field.Root>
-				<Field.Root label="Compact at most every (hours)" description="Empty: on every sweep.">
+				<Field.Root label="Maintain at most every (hours)" description="Unless set: on every pass.">
 					{#snippet children(control)}
 						<Input {...control} class={NUMBER} type="number" min="1" bind:value={draft.interval} />
 					{/snippet}
 				</Field.Root>
-				<Field.Root label="Rows per fragment" description="Empty: Lance’s default.">
+				<Field.Root label="Rows per fragment" description="Unless set: Lance’s default.">
 					{#snippet children(control)}
 						<Input {...control} class={NUMBER} type="number" min="1024" bind:value={draft.target} />
 					{/snippet}
@@ -144,6 +141,9 @@
 			<label class="flex items-center gap-2 text-[0.8125rem]"
 				><Checkbox bind:checked={draft.enabled} /> Maintenance on</label
 			>
+			<p class="text-muted-foreground text-[0.8125rem]">
+				Empty a field to take its value out of the policy.
+			</p>
 			<div class="flex gap-2">
 				<Button size="sm" type="submit" disabled={busy}>Save policy</Button>
 				<Button variant="ghost" size="sm" type="button" onclick={() => (editingPolicy = false)}
@@ -182,7 +182,7 @@
 		</p>
 	{:else}
 		<p class="text-muted-foreground flex flex-wrap items-center gap-2 text-[0.8125rem]">
-			No policy of its own: the sweep applies its namespace’s policy, or else the estate’s defaults.
+			No policy of its own. {effectivePolicy ? governedBy(effectivePolicy) : ''}
 			<Button variant="outline" size="sm" onclick={startPolicyEdit}>Set a policy</Button>
 		</p>
 	{/if}
@@ -192,6 +192,5 @@
 		>
 	{/if}
 
-	<!-- #75 on-demand GC: dry-run reclaimable versions, then reclaim (destructive). -->
 	<GarbageCollection {table} {onchanged} />
 </section>

@@ -14,19 +14,12 @@ import {
 	MOCK_CATALOG_PORT as ADMIN_CATALOG_PORT,
 } from './e2e/admin/ports';
 
-// Hermetic e2e for the console, against the BUILT app (`vite build` first; `test:e2e` does it) served
-// by its own `serve.ts` behind `e2e/edge.ts`, which routes `/api/*` as the Gateway does. The console has
-// no backend, so every call it makes is the browser's own: a spec stubs one with `page.route`, or the
-// edge routes it to a seed-driven mock upstream.
+// The specs run against the built app (`test:e2e` builds it), served by `serve.ts` behind `e2e/edge.ts`,
+// which routes `/api/*` to seed-driven mocks.
 //
-// THREE origins of the one build, one per family of specs, because each family seeds its own mocks:
-//   · auth-OFF (`e2e/*.spec.ts`, `e2e/catalog/`, `e2e/workbench/`) — `e2e/console-config.off.json`
-//     says sign-in is off.
-//   · auth-ON for the estate pages and the reader's activity (`e2e/projects/`, `e2e/settings/`,
-//     `e2e/activity/`).
-//   · auth-ON for the catalog and operations pages, `e2e/admin/` (the project `admin`).
-// An auth-ON origin serves `e2e/console-config.json`, which names the mock issuer (`e2e/mock-oidc.ts`,
-// same-origin under `/oidc`), so signing in runs the console's real PKCE round trip.
+// The one build is served at three origins, because each family of specs seeds its own mocks: one with
+// sign-in off, and two (`estate` and `admin`) that sign in with the real PKCE round trip against
+// `e2e/mock-oidc.ts`.
 const CONFIG = './e2e/console-config.json';
 const edge = 'bun e2e/edge.ts';
 

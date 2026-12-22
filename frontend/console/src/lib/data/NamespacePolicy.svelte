@@ -1,12 +1,8 @@
 <script lang="ts">
-	// A namespace's maintenance policy (#50): the described policy as chips, and set/edit/remove for
-	// whoever holds the rung the catalog gates them on. The page holds the read (it is issued once the
-	// namespace is known to be there) and keys this section by the namespace, so an editor opened on A
-	// never survives into B, where Save would write A's draft.
+	// A namespace's maintenance policy, with the controls to set, edit and remove it. Key it by the namespace, or an
+	// editor left open would save one namespace's draft to the next.
 	//
-	// The states: 'none' (the catalog answers `set: false`: global defaults apply), 'set', 'denied'
-	// (401/403) and 'unavailable' (a 404, a 5xx, offline or contract drift), which is never an
-	// affirmative empty state that would invite an overwriting write.
+	// A policy that could not be read ("unavailable") is not shown as "none", which would invite someone to overwrite it.
 	import { Trash2 } from '@lucide/svelte';
 	import { Button } from '@ui-kit/core/button';
 	import { GatedAction } from '@ui-kit/core/gated-action';
@@ -14,8 +10,7 @@
 	import { Badge } from '@ui-kit/core/badge';
 	import * as Empty from '@ui-kit/core/empty';
 	import { Spinner } from '@ui-kit/core/spinner';
-	import type { PolicyDraft } from '#lib/policies.ts';
-	import { policyRequestFrom } from './namespace';
+	import { policyDraftOf, policyRequestFrom, type PolicyDraft } from '#lib/policies.ts';
 	import {
 		deleteNamespacePolicy,
 		fetchNamespacePolicy,
@@ -30,7 +25,7 @@
 	}: {
 		ns: string;
 		read: ReturnType<typeof fetchNamespacePolicy>;
-		/** The caller's own verdicts on the namespace; `null` is unanswered, which is not denied. */
+		/** The caller's permissions on the namespace; `null` until they are answered. */
 		perms: Record<string, boolean> | null;
 	} = $props();
 
@@ -49,26 +44,17 @@
 			: 'Denied: viewing this policy needs reader access on the namespace.',
 	);
 
-	// Policy set/delete is gated by the catalog on `can_delete` (the owner suffix map in its
-	// `authz/rungs.py`), so that is the rung the controls agree with.
+	// The permission the catalog asks to set or delete a policy.
 	const mayEdit = $derived(perms?.can_delete === true);
 	const permsSettled = $derived(perms !== null);
-	/** Until the self-view answers the controls render live: "not answered yet" is not "denied". */
 	const allowed = $derived(!permsSettled || mayEdit);
-	// ONE string, shared by the three gated controls and the sentence below them.
 	const REASON_EDIT = $derived(`Changing this policy needs modifier access (can_delete) on ${ns}.`);
 
 	let editing = $state(false);
 	let busy = $state(false);
 	let writeError = $state<string | null>(null);
-	let draft = $state<PolicyDraft>({
-		retention_days: null,
-		retain_versions: null,
-		interval: null,
-		target: null,
-		enabled: true,
-	});
-	/** A read that threw is a contract drift: said, never rendered from. */
+	let opened = $state.raw<PolicyDraft>(policyDraftOf(null));
+	let draft = $state<PolicyDraft>(policyDraftOf(null));
 	const shownError = $derived(
 		writeError ??
 			(read.error === undefined
@@ -77,13 +63,8 @@
 	);
 
 	function startEdit(): void {
-		draft = {
-			retention_days: policy?.retention_days ?? null,
-			retain_versions: policy?.retain_versions ?? null,
-			interval: policy?.compact_interval_hours ?? null,
-			target: policy?.target_rows_per_fragment ?? null,
-			enabled: policy?.compact_enabled ?? true,
-		};
+		opened = policyDraftOf(policy);
+		draft = policyDraftOf(policy);
 		writeError = null;
 		editing = true;
 	}
@@ -95,8 +76,7 @@
 		else writeError = detailText;
 	}
 
-	/** The write refreshes the describe in its own flight; the card waits for that answer, so it
-	 *  re-renders from the catalog's post-write state. */
+	/** Waits for the read that the write started, so that the new policy is shown. */
 	async function settled(): Promise<void> {
 		await fetchNamespacePolicy({ namespace: ns });
 	}
@@ -106,7 +86,10 @@
 		busy = true;
 		writeError = null;
 		try {
-			const res = await setNamespacePolicy({ namespace: ns, policy: policyRequestFrom(draft) });
+			const res = await setNamespacePolicy({
+				namespace: ns,
+				policy: policyRequestFrom(draft, opened),
+			});
 			if (res.ok) {
 				editing = false;
 				await settled();
@@ -137,8 +120,8 @@
 <section class="mb-6 flex flex-col gap-1.5 text-[0.8125rem]">
 	<h2 class="m-0 text-sm">Maintenance policy</h2>
 	<p class="text-muted-foreground max-w-[78ch]">
-		A namespace policy governs every dataset under <span class="font-mono">{ns}</span> unless a table
-		policy overrides it; tag-pinned versions (e.g. blessed) are never cleaned up.
+		This policy governs every table under <span class="font-mono">{ns}</span> that has none of its own
+		and none on a namespace nearer to it. A version that a tag names is never cleaned up.
 	</p>
 	{#if editing}
 		<PolicyFields bind:draft {busy} onsave={save} oncancel={() => (editing = false)} />
@@ -169,10 +152,8 @@
 			{#if !policy.compact_enabled}<Badge variant="warning" class="font-mono normal-case"
 					>maintenance off</Badge
 				>{/if}
-			<!-- #143 (owner ruling, 2026-08-16): a gated action stays VISIBLE and disabled with its reason,
-			     and the sentence below still names the access it needs without a hover. `disabled` is
-			     conditional on the verdict because GatedAction deliberately avoids the native attribute: it
-			     would kill the tooltip and drop the control from the tab order. -->
+			<!-- `GatedAction` disables without the native attribute, which would take the control out of the tab order and
+			     lose its tooltip. So `disabled` is set only on a control that is allowed. -->
 			<GatedAction {allowed} action="Edit policy" reason={REASON_EDIT}>
 				<Button variant="ghost" size="sm" onclick={startEdit}>Edit</Button>
 			</GatedAction>
@@ -184,7 +165,10 @@
 		</div>
 	{:else}
 		<Empty.Root size="sm" align="start" layout="horizontal" class="py-1">
-			<Empty.Description>No policy — the sweep applies the global defaults.</Empty.Description>
+			<Empty.Description
+				>No policy here. The nearest namespace above it that has one applies, then the project’s,
+				then the estate’s defaults.</Empty.Description
+			>
 			<Empty.Content>
 				<GatedAction {allowed} action="Set policy" reason={REASON_EDIT}>
 					<Button variant="ghost" size="sm" onclick={startEdit}>Set policy</Button>
@@ -192,8 +176,6 @@
 			</Empty.Content>
 		</Empty.Root>
 	{/if}
-	<!-- Say WHY the controls are refused once the self-view has answered: silence would read as a broken
-	     page to someone who expected to edit, and the access level names what to ask for. -->
 	{#if permsSettled && !mayEdit}
 		<p class="text-muted-foreground">{REASON_EDIT}</p>
 	{/if}

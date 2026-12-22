@@ -1,9 +1,5 @@
 <script lang="ts">
-	// #64 data-plane row insert — append JSON rows, browser-encoded to Arrow via apache-arrow.
-	// Writer-gated (can_write_data); the catalog's honest error surfaces on a schema mismatch.
-	//
-	// Split out of TableDetail.svelte (#98). Mounted under the parent's `{#key table}`, so the
-	// instance never survives a navigation — a draft typed on table A cannot land on B.
+	// Appends rows typed as JSON to a table. Needs `can_write_data`.
 	import * as Alert from '@ui-kit/core/alert';
 	import { Button } from '@ui-kit/core/button';
 	import * as Field from '@ui-kit/core/field';
@@ -18,7 +14,7 @@
 	let insertJson = $state('');
 	let insertBusy = $state(false);
 	let insertMsg = $state<{ ok: boolean; text: string } | null>(null);
-	// One key per batch, kept while an unanswered insert of it is retried, so the catalog appends it once (LH-577).
+	// A retry of an insert that got no answer sends the same key, so the catalog appends the rows once.
 	const writeKey = new WriteKey();
 
 	async function runInsert(): Promise<void> {
@@ -33,8 +29,7 @@
 		}
 		const rows = parsed.rows;
 		try {
-			// Browser-side Arrow-IPC encode → the catalog's Arrow-body insert, which casts the batch to the
-			// table's schema; a batch it cannot cast is the catalog's honest error, surfaced below.
+			// The catalog casts the rows to the table's schema, and refuses those it cannot cast.
 			const arrow = rowsToArrow(rows);
 			const res = await insertRows({ table, arrow, key: writeKey.take(insertJson) });
 			writeKey.settle(res);
@@ -44,7 +39,7 @@
 					text: `Inserted ${rows.length} row${rows.length === 1 ? '' : 's'}.`,
 				};
 				insertJson = '';
-				await onchanged(); // the insert bumped the version — refresh stats + versions
+				await onchanged();
 			} else if (res.status === 401) {
 				insertMsg = { ok: false, text: 'Sign in to insert rows.' };
 			} else if (res.status === 403) {
@@ -71,7 +66,6 @@
 	}
 </script>
 
-<!-- Shown in the Settings panel, whose title names it, so it carries no heading of its own. -->
 <section class="mb-5">
 	<Field.Root
 		label="Rows to insert"

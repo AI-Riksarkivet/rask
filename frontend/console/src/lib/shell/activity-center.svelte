@@ -1,12 +1,11 @@
 <script lang="ts" module>
 	import type { ActivityEntryLike } from './nav-config.ts';
 
-	/** One day's entries, newest first, under the day's heading. */
 	type DayGroup = { key: string; heading: string; entries: ActivityEntryLike[] };
 
 	const dayKey = (at: number): string => new Date(at).toDateString();
 
-	/** Entries (already newest first) folded into days, each headed "Today", "Yesterday" or its date. */
+	/** `entries` must be newest first. */
 	function groupByDay(entries: readonly ActivityEntryLike[], now: number): DayGroup[] {
 		const today = dayKey(now);
 		const yesterday = dayKey(now - 24 * 60 * 60 * 1000);
@@ -33,7 +32,6 @@
 		return groups;
 	}
 
-	/** "Failed (HTTP 409)", "Failed (unreachable)" or "Failed". */
 	function failureLabel(status: number | null): string {
 		if (status === null) return 'Failed';
 		if (status === 0) return 'Failed (unreachable)';
@@ -49,10 +47,7 @@
 	import * as Empty from '@ui-kit/core/empty';
 	import { cn, formatZoned } from '@ui-kit/core/utils';
 
-	// The bell: the reader's OWN activity, the outcome of every write the console sent for them, kept
-	// in their browser by the console. It does not fetch and does not store: the console hands the
-	// entries in and hears back when the panel opens (every entry is then seen) and when the reader
-	// clears the log.
+	// The bell and its panel: the writes the reader made in this console and how each ended.
 	let {
 		entries,
 		unread,
@@ -64,23 +59,19 @@
 	}: {
 		/** Newest first. */
 		entries: readonly ActivityEntryLike[];
-		/** Entries recorded since the panel was last opened: the badge. */
+		/** How many entries were added since the panel was last opened. */
 		unread: number;
 		onopen?: () => void;
 		onclear?: () => void;
-		/** How a principal an entry names is drawn (the app's: its name with its key to copy); without it
-		 *  the key is printed. */
+		/** Draws a principal key. Without it the key is printed. */
 		principal?: Snippet<[string]>;
-		/** Injectable clock for the day headings, read each time the panel opens. */
 		clock?: () => number;
 		class?: string;
 	} = $props();
 
-	// "Today" is the day the panel was opened on, read at the opening, so a tab left open past
-	// midnight files yesterday's writes under Yesterday.
+	// Set when the panel opens, so that "Today" is right in a tab left open past midnight.
 	let openedAt = $state(0);
 	const groups = $derived(groupByDay(entries, openedAt));
-	// A count, not an inventory: past two digits the exact number stops being information.
 	const badge = $derived(unread > 99 ? '99+' : String(unread));
 </script>
 
@@ -112,9 +103,7 @@
 			</Button>
 		{/snippet}
 	</Popover.Trigger>
-	<!-- bits-ui renders the content as a bare div with no role and no name, while the trigger
-	     advertises `aria-haspopup="dialog"`; it traps focus and closes on Escape, so `dialog` is the
-	     honest role for it. -->
+	<!-- Bits UI sets `aria-haspopup="dialog"` on the trigger but no role on the content. -->
 	<Popover.Content
 		class="w-96 max-w-[calc(100vw-2rem)] p-0"
 		align="end"

@@ -1,16 +1,6 @@
 <script lang="ts">
-	// #74 schema evolution, behind the table's Settings menu: add a column (a name and a SQL expression), rename,
-	// change the type of, or drop a column. Every change writes a new version and needs write access; the catalog's
-	// refusal is shown as it says it. A drop asks for the column's name, typed.
-	//
-	// BACKFILL IS STATED, NOT OFFERED. `alter_table_backfill_columns` is one of the six ops the pinned native `dir`
-	// backend stubs — a 501 for every caller on every table, never a wrong argument or a missing grant. The control
-	// stays on screen carrying its reason (#143: show disabled, never hide), and the work itself is done by the
-	// "Update or delete rows" setting, which SETs an existing column to a SQL expression under an optional
-	// predicate. See `./unavailable`.
-	//
-	// A rename or a type change is edited in its own row: Escape, or the named cancel button, leaves it with
-	// nothing written and puts focus back on the control that opened it.
+	// Adds, renames, drops or changes the type of a table's columns. Each change writes a new version and needs write
+	// access. The backfill control is always disabled; `./unavailable` says why.
 	import * as Alert from '@ui-kit/core/alert';
 	import { Button } from '@ui-kit/core/button';
 	import { ConfirmByName } from '@ui-kit/core/confirm-by-name';
@@ -36,7 +26,6 @@
 	let error = $state<string | null>(null);
 	let addName = $state('');
 	let addExpr = $state('');
-	/** The column whose row is being edited, and how. */
 	let editing = $state<{ column: string; kind: 'rename' | 'retype' } | null>(null);
 	let renameTo = $state('');
 	let retypeTo = $state('');
@@ -52,7 +41,7 @@
 		return detail;
 	}
 
-	/** Focus the control that opened a row's editor, once the row shows it again. */
+	/** Gives the focus back to the button that opened a row's editor, which is only there after the next render. */
 	async function focusOpener(column: string, kind: 'rename' | 'retype'): Promise<void> {
 		await tick();
 		const opener = [
@@ -74,8 +63,7 @@
 		if (was) void focusOpener(was.column, was.kind);
 	}
 
-	/** One Escape for a row's editor: it cancels from the field, the select or either button, and returns focus
-	 *  to the control that opened the editor. */
+	/** Escape cancels the row's edit and does not reach the panel, which it would close. */
 	function escapeCancels(form: HTMLElement): () => void {
 		const onkey = (event: KeyboardEvent): void => {
 			if (event.key !== 'Escape') return;
@@ -182,6 +170,7 @@
 										}}
 									>
 										{#if editing.kind === 'rename'}
+											<!-- The field opens on the reader's own click. -->
 											<!-- svelte-ignore a11y_autofocus -->
 											<Input
 												class="h-7 w-40 font-mono text-[0.8125rem]"
@@ -237,8 +226,7 @@
 											disabled={busy}
 											onclick={() => open(f.name, 'retype')}><Replace aria-hidden="true" /></Button
 										>
-										<!-- Never `allowed`, and never natively `disabled`: GatedAction needs the control to keep
-										     receiving hover and focus, or the reason it carries can never be read. -->
+										<!-- Without the native `disabled`, which would keep the tooltip with the reason from showing. -->
 										<GatedAction
 											allowed={false}
 											action="Backfill column"
@@ -275,7 +263,6 @@
 		>
 	{/if}
 
-	<!-- #74 add a SQL-expression column (e.g. price * 2, cast(null as int)). -->
 	<form
 		class="flex flex-col gap-3"
 		onsubmit={(event) => {

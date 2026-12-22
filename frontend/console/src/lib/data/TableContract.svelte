@@ -1,10 +1,6 @@
 <script lang="ts">
-	/**
-	 * The Contract block of a table's Overview (ADR 0212): the ODCS data contract the table holds, read
-	 * from the catalog's `contract/describe`, shown and never written here. Its owner sets one at the
-	 * catalog's `contract/set` route, and the catalog holds every commit to the table to it. A refused
-	 * or failed read is said in one line, so the rest of the page stands.
-	 */
+	/** The data contract (ODCS) a table's commits are held to. The console only shows it; its owner sets it through the
+	 *  catalog's `contract/set`. */
 	import * as Alert from '@ui-kit/core/alert';
 	import { Badge } from '@ui-kit/core/badge';
 	import * as Empty from '@ui-kit/core/empty';

@@ -3,7 +3,7 @@ import { mockMe, signIn, TOKEN } from './session';
 import { cellUnder } from '../table-cell';
 import { MOCK_CATALOG } from './ports';
 
-// The table/namespace row drawers, over registry and detail reads seeded on the mock catalog per bearer.
+// The drawers that the rows of the lists of tables and namespaces open.
 
 const ME_ALICE = {
 	sub: 'user:alice',
@@ -14,9 +14,11 @@ const ME_ALICE = {
 	projects: [{ project: 'acme', role: 'admin' }],
 };
 
-// The detail aggregate fans out to the catalog's OWN endpoints (describe gates the page; every other
-// part is optional and an unseeded read 404s into an honest `null` part) — so only describe is seeded.
-const DESCRIBE = { version: 1, schema: { fields: [{ name: 'id', type: 'int64' }] } };
+// The only read that a table's page cannot do without. The others may answer 404.
+const DESCRIBE = {
+	version: 1,
+	schema: { fields: [{ name: 'id', type: { type: 'int64' }, nullable: false }] },
+};
 const describeKey = (table: string) =>
 	`POST /v1/table/${encodeURIComponent(table)}/describe?load_detailed_metadata=true&with_table_uri=true`;
 
@@ -30,7 +32,7 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 		data: {
 			bearer: token,
 			routes: {
-				'GET /v1/table': { tables: ['db1$t', 'bronze$events', 'acme-wh$gold$catalog'] },
+				'GET /management/v1/tables': { tables: ['db1$t', 'bronze$events', 'acme-wh$gold$catalog'] },
 				[describeKey('bronze$events')]: DESCRIBE,
 				[describeKey('db1$t')]: DESCRIBE,
 				[describeKey('acme-wh$gold$catalog')]: DESCRIBE,
@@ -43,7 +45,7 @@ test('a table row opens the record drawer with its labels, namespace and the two
 	page,
 }) => {
 	await page.goto('/projects/acme?tab=tables');
-	// click the row's LABELS cell (the id/namespace cells are links with their own navigation)
+	// The cell with the labels holds no link.
 	await (
 		await cellUnder(page, page.getByRole('link', { name: 'events', exact: true }), 'labels')
 	).click();
@@ -51,25 +53,13 @@ test('a table row opens the record drawer with its labels, namespace and the two
 	await expect(drawer).toContainText('bronze › events');
 	await expect(drawer).toContainText('This table’s entry in the catalog.');
 	await expect(drawer).toContainText('labels');
-	// jump links: the detail page, and the detail page's Access tab (?tab= deep link)
 	await expect(drawer.getByRole('link', { name: 'Open detail' })).toHaveAttribute(
 		'href',
 		'/projects/acme/tables/bronze%24events',
 	);
-	await expect(drawer.getByRole('link', { name: 'Access', exact: true })).toHaveAttribute(
-		'href',
-		'/projects/acme/tables/bronze%24events?tab=access',
-	);
-});
-
-test('the access jump link lands on the detail page with the Access tab selected', async ({
-	page,
-}) => {
-	await page.goto('/projects/acme?tab=tables');
-	await (
-		await cellUnder(page, page.getByRole('link', { name: 'events', exact: true }), 'labels')
-	).click();
-	await page.getByRole('dialog').getByRole('link', { name: 'Access', exact: true }).click();
+	const access = drawer.getByRole('link', { name: 'Access', exact: true });
+	await expect(access).toHaveAttribute('href', '/projects/acme/tables/bronze%24events?tab=access');
+	await access.click();
 	await expect(page).toHaveURL(/\/projects\/acme\/tables\/bronze%24events\?tab=access$/);
 	await expect(page.getByRole('tab', { name: 'access' })).toHaveAttribute('aria-selected', 'true');
 });
@@ -78,11 +68,11 @@ test('an in-cell table link navigates in the app, with no page load and no drawe
 	page,
 }) => {
 	await page.goto('/projects/acme?tab=tables');
-	// The list renders once the first visit's sign-in round trip is over, so loads count from here.
+	// Signing in loads pages too, so the count starts when the list is shown.
 	const link = page.getByRole('link', { name: 't', exact: true });
 	await expect(link).toBeVisible();
-	// A page load drops the in-memory sign-in, so the router must be the one to follow the link. The mock
-	// issuer signs a reloaded page straight back in, which is why the URL alone cannot tell the two apart.
+	// The link must not load a new page, which would lose the sign-in held in memory. The address does not show it, because
+	// the mock issuer signs the reader in again at once.
 	const loads: string[] = [];
 	page.on('request', (request) => {
 		if (request.resourceType() === 'document') loads.push(request.url());
@@ -95,7 +85,7 @@ test('an in-cell table link navigates in the app, with no page load and no drawe
 
 test('a namespace row opens the record drawer with the member count', async ({ page }) => {
 	await page.goto('/projects/acme?tab=namespaces');
-	// the db1 namespace groups one table — click its COUNT cell (the name cell is a link)
+	// The number of tables; the cell with the name is a link.
 	await page.locator('tbody tr', { hasText: 'db1' }).getByText('1', { exact: true }).click();
 	const drawer = page.getByRole('dialog');
 	await expect(drawer).toContainText('db1');
@@ -116,6 +106,6 @@ test('the table detail opens on its overview, and the Access tab hosts the FGA v
 	);
 	await page.getByRole('tab', { name: 'access' }).click();
 	await expect(page.getByTestId('access-grants')).toBeVisible();
-	// Overview content is not rendered on the access tab.
+	// The schema is on the Overview tab.
 	await expect(page.getByRole('heading', { name: 'Schema' })).toHaveCount(0);
 });

@@ -1,18 +1,9 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
 import { mockMe, signIn, TOKEN } from './session';
 import { MOCK_CATALOG } from './ports';
+import { tableStats } from '../table-stats';
 
-// #113 the commit log, hermetic. Every fixture below is a REAL payload, not an imagined one:
-//  · the history rows are what `GET /management/v1/table/{id}/history` returned when driven through the real dir
-//    backend and real pylance writes (create → insert → delete → update → create_scalar_index) — note
-//    `operation` is Lance's vocabulary, the detail keys are ABSENT rather than null per operation, the
-//    predicate is verbatim, and `fields_modified` is 0 on an Update that did modify a column.
-// What this suite guards is the honesty of the rendering: never claim a 0, never reinterpret an
-// offset-less timestamp, and never list a version the log does not report. Who committed each version and
-// the job that wrote it ride the log's own row (ADR 0231), so no row asks the provenance door.
-//
-// The detail aggregate and the restore are seeded on — and asserted through — the mock catalog; the
-// commit log's per-test knobs (status, payload, the `?limit=` it asked for) stay on page.route.
+// A table's commit log on the Versions tab. The history is answered with `page.route`, everything else by the mock catalog.
 
 const json = (route: Route, body: unknown, status = 200) =>
 	route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
@@ -24,9 +15,8 @@ const TABLE = 'db1%24t';
 const ALICE = 'dex~alice';
 const MAINTENANCE = 'kubernetes~system:serviceaccount:rask:rask-maintenance';
 
-/** The real `/history` payload (scratchpad/histpayload.py, dir backend + pylance), with the commit the
- *  catalog recorded behind v4 and v5. Its times are aware UTC, as the catalog serves them; v1's is one with
- *  no offset, which the view must not reinterpret. */
+/** An answer in the form pylance's operations give it: a field that an operation does not have is absent, and
+ *  `fields_modified` is 0 even for an update that changed a column. The time of version 1 has no offset. */
 const HISTORY = {
 	table: 'db1$t',
 	versions: [
@@ -78,18 +68,17 @@ const HISTORY = {
 	],
 };
 
-/** The parts the detail aggregate fans out to in the browser. */
 const DETAIL_ROUTES: Record<string, unknown> = {
 	[`POST /v1/table/${TABLE}/describe`]: {
 		version: 5,
 		location: 's3://lance-catalog/db1$t',
-		schema: { fields: [{ name: 'id', type: 'int64', nullable: false }] },
+		schema: { fields: [{ name: 'id', type: { type: 'int64' }, nullable: false }] },
 		metadata: {},
 	},
-	[`POST /v1/table/${TABLE}/stats`]: { num_rows: 3, total_bytes: 2048, num_indices: 1 },
-	[`POST /v1/table/${TABLE}/tags/list`]: { tags: { blessed: { version: 3 } } },
+	[`POST /v1/table/${TABLE}/stats`]: tableStats(3, 2048, 1),
+	[`POST /v1/table/${TABLE}/tags/list`]: { tags: { blessed: { version: 3, manifestSize: 512 } } },
 	[`POST /v1/table/${TABLE}/branches/list`]: {
-		branches: { main: { createAt: 1_700_000_000, manifestSize: 512 } },
+		branches: { main: { createAt: 1_700_000_000, manifestSize: 512, parentVersion: 0 } },
 	},
 	[`POST /v1/table/${TABLE}/index/list`]: { indexes: [] },
 	[`POST /management/v1/table/${TABLE}/policy/describe`]: {
@@ -97,15 +86,14 @@ const DETAIL_ROUTES: Record<string, unknown> = {
 		id: decodeURIComponent(TABLE),
 		set: false,
 	},
-	[`POST /v1/table/${TABLE}/restore`]: { version: 6 },
+	[`POST /v1/table/${TABLE}/restore`]: {},
 };
 
-// Per-test knobs.
 let token: string;
 let historyStatus: number;
 let historyBody: unknown;
 let historyCalls: string[];
-/** The status the restore's one-version tip read answers, and the page an older-commits read answers. */
+/** The status for the read of the newest version that a restore makes first. */
 let tipStatus: number;
 let olderBody: unknown;
 
@@ -124,7 +112,6 @@ const restoreCall = async (page: Page): Promise<Body | undefined> =>
 	(await calls(page)).find((c) => c.path === `/v1/table/${TABLE}/restore`);
 
 async function stub(page: Page): Promise<void> {
-	// The commit log's own read — a GET through the keep-bytes proxy, so it stays interceptable here.
 	await page.route('**/api/catalog/management/v1/table/*/history*', (route) => {
 		historyCalls.push(new URL(route.request().url()).search);
 		const search = new URL(route.request().url()).searchParams;
@@ -163,7 +150,9 @@ const rowFor = (page: Page, version: number) =>
 		.filter({ hasText: `v${version}` })
 		.first();
 
-test('the log reads newest-first in the FORMAT’s own vocabulary (#113)', async ({ page }) => {
+test('the commit log lists the newest version first, each under Lance’s name for its operation', async ({
+	page,
+}) => {
 	await openLog(page);
 	const rows = page.getByTestId('commit-log').locator('tbody tr');
 	await expect(rows.first()).toContainText('v5');
@@ -172,38 +161,50 @@ test('the log reads newest-first in the FORMAT’s own vocabulary (#113)', async
 	await expect(rowFor(page, 1)).toContainText('Overwrite');
 });
 
-test('a Delete carries its predicate verbatim (#113)', async ({ page }) => {
+test('a delete shows which rows it removed, by its filter', async ({ page }) => {
 	await openLog(page);
-	// The predicate as the caller wrote it. "A Delete happened" is not an answer.
 	await expect(rowFor(page, 3)).toContainText('where id = 2');
 });
 
-test('an Update that reports fields_modified: 0 never claims 0 fields (#113)', async ({ page }) => {
+test('a restore says which version it brought back', async ({ page }) => {
+	const restore = {
+		version: 6,
+		timestamp: '2023-11-14T22:21:40+00:00',
+		operation: 'Restore',
+		restored_from: 2,
+		schema_set: false,
+	};
+	historyBody = { ...HISTORY, versions: [restore, ...HISTORY.versions] };
+	await openLog(page);
+	await expect(rowFor(page, 6)).toContainText('restored v2');
+});
+
+test('an update never claims that it rewrote 0 fields', async ({ page }) => {
 	await openLog(page);
 	const row = rowFor(page, 4);
 	await expect(row).toContainText('rewrite_rows');
 	await expect(row).toContainText('+1 fragment');
-	// pylance reports 0 for an update that DID modify a column, so rendering "0 fields rewritten" would be
-	// a false statement about the data. Same for the `removed_fragment_ids: 0` on this row.
+	// pylance reports 0 for an update that changed a column, so "0 fields" would be false.
 	await expect(row).not.toContainText('0 field');
 	await expect(row).not.toContainText('-0 fragment');
 });
 
-test('the when column reads an aware time with its offset, as every page does, and never reinterprets one without (#113)', async ({
+test('the when column reads an aware time with its offset, as every page does, and never reinterprets one without', async ({
 	page,
 }) => {
 	await openLog(page);
 	await expect(rowFor(page, 5)).toContainText(
 		/2023-11-1[45] \d{2}:\d{2}:\d{2} UTC([+-]\d{2}:\d{2})?/,
 	);
-	// v1's time carries no offset: parsing it with new Date() would read it in the browser's zone, so it
-	// is shown as the wire sent it, and said to be so on the commit panel.
+	// `new Date()` would read a time without an offset in the browser's zone, so it is shown as it was received.
 	await expect(rowFor(page, 1)).toContainText('2026-07-26T16:18:04.026416');
 	await page.getByRole('button', { name: 'Details of v1', exact: true }).click();
 	await expect(page.getByTestId('commit-panel')).toContainText('with no offset');
 });
 
-test('the operation filter and the schema-only toggle narrow the log (#113)', async ({ page }) => {
+test('a person can narrow the log to one operation, or to the versions that set the columns', async ({
+	page,
+}) => {
 	await openLog(page);
 	await expect(page.getByTestId('commit-log').locator('tbody tr')).toHaveCount(5);
 	const filters = page.getByRole('group', { name: 'Filter by operation' });
@@ -216,26 +217,26 @@ test('the operation filter and the schema-only toggle narrow the log (#113)', as
 	await expect(page.getByTestId('commit-log').locator('tbody tr').first()).toContainText(
 		'where id = 2',
 	);
-	// Pressed again, the filter lets every commit through.
+	// The second click turns the filter off.
 	await filters.getByRole('button', { name: /Delete/ }).click();
 	await expect(page.getByTestId('commit-log').locator('tbody tr')).toHaveCount(5);
 	await page.getByLabel('Schema changes only').check();
-	// Only v1 set the schema (the create) — Lance reports schema_set on that commit alone here.
+	// Only version 1 set the schema.
 	await expect(page.getByTestId('commit-log').locator('tbody tr')).toHaveCount(1);
 	await expect(page.getByTestId('commit-log').locator('tbody tr').first()).toContainText('v1');
 });
 
-test('the raw transaction fields are shown uninterpreted (#113)', async ({ page }) => {
+test('a commit’s details show every field Lance recorded', async ({ page }) => {
 	await openLog(page);
 	await page.getByRole('button', { name: 'Details of v4', exact: true }).click();
 	const panel = page.getByTestId('commit-panel');
-	// Every key the wire carried, including the ones the summary deliberately refuses to render.
+	// The panel lists every field of the answer, including those that the row leaves out.
 	await expect(panel).toContainText('fields_modified');
 	await expect(panel).toContainText('update_mode');
 	await expect(panel).toContainText('rewrite_rows');
 });
 
-test('a log the catalog does not find lists no version, and says so (#113)', async ({ page }) => {
+test('a log the catalog does not find lists no version, and says so', async ({ page }) => {
 	historyStatus = 404;
 	await openLog(page);
 	const section = page.getByRole('region', { name: 'Commit log' });
@@ -243,7 +244,9 @@ test('a log the catalog does not find lists no version, and says so (#113)', asy
 	await expect(section).toContainText('No versions');
 });
 
-test('history 403 is a different message from 404 (#113)', async ({ page }) => {
+test('a reader who may not read the log is told so, not that it was not found', async ({
+	page,
+}) => {
 	historyStatus = 403;
 	await openLog(page);
 	await expect(page.getByRole('region', { name: 'Commit log' }).getByRole('status')).toContainText(
@@ -252,8 +255,8 @@ test('history 403 is a different message from 404 (#113)', async ({ page }) => {
 	await expect(page.getByRole('region', { name: 'Commit log' })).not.toContainText('was not found');
 });
 
-test('a drifted history payload is reported, not rendered from (#113)', async ({ page }) => {
-	// `version` is required and numeric on the wire; a string is a contract drift.
+test('a log answer the console cannot read is reported', async ({ page }) => {
+	// `version` must be a number.
 	historyBody = { table: 'db1$t', versions: [{ version: 'five', operation: 'Append' }] };
 	await openLog(page);
 	await expect(page.getByRole('region', { name: 'Commit log' }).getByRole('status')).toContainText(
@@ -261,13 +264,12 @@ test('a drifted history payload is reported, not rendered from (#113)', async ({
 	);
 });
 
-test('restore refuses when the tip moved under the page (#113)', async ({ page }) => {
+test('a restore is refused when someone committed since the page was read', async ({ page }) => {
 	await openLog(page);
 	await page.getByRole('button', { name: 'Details of v2', exact: true }).click();
 	await page.getByTestId('commit-panel').getByRole('button', { name: 'Restore v2' }).click();
 	const dialog = page.getByRole('alertdialog', { name: 'Restore version 2' });
-	// Someone else commits v6 while the page sits open: the pre-flight tip read now disagrees with the
-	// version the page believes is current.
+	// Someone else commits version 6 while the page is open.
 	historyBody = { table: 'db1$t', versions: [{ version: 6, operation: 'Append' }] };
 	await dialog.getByLabel('Type v2 to confirm').fill('v2');
 	await dialog.getByRole('button', { name: 'Restore' }).click();
@@ -275,7 +277,7 @@ test('restore refuses when the tip moved under the page (#113)', async ({ page }
 	expect(await restoreCall(page)).toBeUndefined();
 });
 
-test('restore says so when the staleness check could not run (#113)', async ({ page }) => {
+test('restore says so when the staleness check could not run', async ({ page }) => {
 	tipStatus = 404;
 	await openLog(page);
 	await page.getByRole('button', { name: 'Details of v2', exact: true }).click();
@@ -289,9 +291,7 @@ test('restore says so when the staleness check could not run (#113)', async ({ p
 	);
 });
 
-test('older commits load on asking, from the page token the log answered (#113)', async ({
-	page,
-}) => {
+test('older commits load on asking, from the page token the log answered', async ({ page }) => {
 	historyBody = { ...HISTORY, versions: HISTORY.versions.slice(0, 3), page_token: 'below-v3' };
 	olderBody = { table: 'db1$t', versions: HISTORY.versions.slice(3) };
 	await openLog(page);
@@ -301,16 +301,13 @@ test('older commits load on asking, from the page token the log answered (#113)'
 	await expect(page.getByTestId('commit-log').locator('tbody tr')).toHaveCount(5);
 	await expect(rowFor(page, 1)).toContainText('Overwrite');
 	expect(historyCalls).toContain('?limit=50&page_token=below-v3');
-	// The oldest version is read: nothing more to load.
 	await expect(page.getByRole('button', { name: /older commits/ })).toHaveCount(0);
 });
 
-test('the history tab is deep-linkable (#113)', async ({ page }) => {
+test('the Versions tab opens from its address', async ({ page }) => {
 	await openLog(page);
 	await expect(page).toHaveURL(/\?tab=versions/);
 	await page.reload();
-	// The tab survives the reload, so the log is a shareable link and not a click-path. (A cold reload of
-	// this route compiles the whole detail page, so it gets a longer budget than the default 5s.)
 	await expect(page.getByRole('tab', { name: 'versions' })).toHaveAttribute(
 		'aria-selected',
 		'true',
@@ -321,8 +318,7 @@ test('the history tab is deep-linkable (#113)', async ({ page }) => {
 	await expect(page.getByRole('region', { name: 'Commit log' })).toBeVisible({ timeout: 20_000 });
 });
 
-/** The run behind v4, as the catalog's `provenance` door answers it: an input the reader sees at the
- *  version it read, one on a branch that no longer stands, and one left out (`complete: false`). */
+/** The run that wrote version 4. One input no longer exists, and `complete: false` says that another was left out. */
 const RUN_V4 = {
 	table: 'db1$t',
 	uuid: 'u-t',
@@ -353,8 +349,6 @@ test('a version’s run names its author, job, run and the inputs it read; a ver
 		if (url.pathname.endsWith('/provenance')) provenance.push(url.search);
 	});
 	await openLog(page);
-	// The log's own rows carry who committed each version and the job: a person by name with the key to
-	// copy, a ServiceAccount by its own name, a dash where the catalog recorded none.
 	const v4Author = rowFor(page, 4).getByTestId('commit-author');
 	await expect(v4Author).toContainText('Alice Ek');
 	await expect(v4Author.getByRole('button', { name: `Copy ${ALICE}` })).toBeVisible();
@@ -364,7 +358,7 @@ test('a version’s run names its author, job, run and the inputs it read; a ver
 	await expect(rowFor(page, 3).getByTestId('commit-author')).toHaveText('—');
 	await expect(rowFor(page, 4).getByTestId('run-job')).toHaveText('clean-orders');
 	await expect(rowFor(page, 5).getByTestId('run-job')).toHaveText('—');
-	// …and no row asked the provenance door: only the selected commit's panel does.
+	// Only the panel of the selected commit reads the provenance.
 	expect(provenance).toEqual([]);
 
 	await page.getByRole('button', { name: 'Details of v4', exact: true }).click();
@@ -381,7 +375,7 @@ test('a version’s run names its author, job, run and the inputs it read; a ver
 		'/projects/acme/tables/db1%24src?tab=versions&version=7',
 	);
 	await expect(run).toContainText('v7');
-	// A table that no longer stands is named, not linked; its branch is said.
+	// A table that no longer exists has no link.
 	await expect(run.getByRole('link', { name: 'db1 › old' })).toHaveCount(0);
 	await expect(run).toContainText('db1 › old');
 	await expect(run).toContainText('v2 @ exp');
@@ -406,6 +400,7 @@ test('a lineage edge opens the run that declared it on the Versions tab', async 
 				{
 					output: 'u-t',
 					input: 'u-src',
+					first_declared_at: '2026-12-01T10:00:00Z',
 					commit: { version: 4, committed_at: '2026-12-01T10:00:00Z', job: 'clean-orders' },
 				},
 			],
@@ -421,6 +416,7 @@ test('a lineage edge opens the run that declared it on the Versions tab', async 
 				{
 					output: 'u-out',
 					input: 'u-t',
+					first_declared_at: '2026-12-02T10:00:00Z',
 					commit: { version: 9, committed_at: '2026-12-02T10:00:00Z', job: 'publish' },
 				},
 			],
@@ -429,7 +425,6 @@ test('a lineage edge opens the run that declared it on the Versions tab', async 
 	});
 	await page.goto('/projects/acme/tables/db1%24t?tab=lineage');
 	const lineage = page.getByTestId('table-lineage');
-	// The step into another table opens that table's commit.
 	await expect(lineage.getByRole('link', { name: /publish · v9/ })).toHaveAttribute(
 		'href',
 		'/projects/acme/tables/db1%24out?tab=versions&version=9',

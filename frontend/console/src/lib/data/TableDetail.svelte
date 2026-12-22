@@ -1,16 +1,10 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	// `/tables/<id>` — the catalog table-detail view (#52): schema, stats, version + tag history, the
-	// #50 maintenance policy (owner-gated set/delete), and its Access tab (every grant at the level it is held, and why). Data comes from the
-	// `fetchTableDetail` query, which fans out the six catalog reads from the browser and answers them as
-	// one aggregate; every write is a command carrying the signed-in user's bearer. A dataset the
-	// catalog does not register renders the honest not-in-catalog state instead of a broken page.
+	// A table's page: its tabs, and the Settings menu that holds the writes. A write elsewhere on the page calls `load`,
+	// which reads the page's one aggregate again.
 	//
-	// The page reads first (#901): the overview is the table's stats, its maintenance, labels, contract and schema,
-	// read; every write is behind the one Settings menu in the header (`./table-detail/TableSettings`), whose
-	// panels hold the sections that own each write. This file owns the ONE read (`load`), the derived part-splits,
-	// the tab bar and the page states. The sections mount under `{#key table}`, so a navigation REMOUNTS them: every
-	// editor, draft and armed confirm belongs to one table and resets by construction.
+	// A section with an editor, a draft or a typed confirmation must sit under `{#key table}`, or it carries over when
+	// the reader goes to another table.
 	import { GrantsPanel } from '#lib/access/grants-panel/index.ts';
 	import { Database, RefreshCw, ShieldAlert } from '@lucide/svelte';
 	import * as Alert from '@ui-kit/core/alert';
@@ -20,7 +14,6 @@
 	import { formatBytes } from '@ui-kit/core/utils';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import type { Policy } from '#lib/policies.ts';
 	import { partErrored, type TableStats, type TableDetail } from './catalog';
 	import { fetchTableDetail } from './remote/catalog.api';
 	import CatalogName from './CatalogName.svelte';
@@ -45,19 +38,10 @@
 
 	let { table, scope }: { table: string; scope: Scope } = $props();
 
-	// The FGA view lives on an Access TAB (overview stays the default), and the overview carries the
-	// table's labels and its data contract. Preview shows rows; Versions is the commit log with its tags and
-	// branches; Lineage is what it was written from and what was written from it; Connect is how a
-	// pipeline reaches the table.
-	// `?tab=` deep-links a tab (the registry drawer's "access" jump uses it) and the tab bar now WRITES it,
-	// so a tab is linkable, reload-stable and back-button-able.
 	const TABS = ['overview', 'preview', 'versions', 'lineage', 'connect', 'access'];
-	/** The platform's metadata keys: the catalog answers them and refuses a caller's write of one. */
+	/** The catalog answers these metadata keys and refuses to have one written. */
 	const RESERVED_PREFIX = 'rask.';
-	// DERIVED from the URL, not mirrored into it: the tab is a linkable, reload-stable, back-button-able
-	// piece of the address, and deriving it is the only way that cannot race. (Mirroring `tab` into the URL
-	// from an effect left the deep link at the mercy of effect order — on reload the mirror stripped
-	// `?tab=history` before the reader saw it, and the page opened on overview.)
+	// Read from the URL. Kept in state and written to the URL by an effect, a `?tab=` link can be lost on load.
 	const tab = $derived.by(() => {
 		const wanted = page.url.searchParams.get('tab') ?? 'overview';
 		return TABS.includes(wanted) ? wanted : 'overview';
@@ -70,13 +54,9 @@
 		goto(url, { replace: true, reset: false });
 	}
 
-	// The detail aggregate, held through the read layer: one instance per table, so a navigation reads
-	// the new table's instance (no latest-wins guard to hand-write) and a write's `load()` re-reads it.
 	const detailRead = $derived(fetchTableDetail({ table }));
 	const answer = $derived(detailRead.current);
-	// A failed re-read after a write keeps the last good detail on screen, as a refused write does: the
-	// page only falls back to its failure states while no answer for this table has ever been good. The
-	// memo is a plain (non-reactive) cache the derivation alone writes.
+	// A read that fails after a good one keeps the good one on screen. Not reactive: only the derived below writes it.
 	let lastGood: { for: string; value: TableDetail } | null = null;
 	const detail = $derived.by((): TableDetail | null => {
 		if (answer?.ok) {
@@ -87,12 +67,9 @@
 	});
 	const lastStatus = $derived(answer === undefined ? 0 : answer.ok ? 200 : answer.status);
 
-	// The properties editor seeds once from what it mounts with, and its save upserts every row. On a
-	// return to a table the read layer paints the answer kept from the earlier visit while it re-reads,
-	// so the editor mounts only once this visit has read the table good: seeded from a kept answer, its
-	// save would write back a value the catalog has since changed. Once mounted it stays for the visit,
-	// so a re-read after its own save neither reseeds it nor unmounts it on a failure. The memo is a
-	// plain cache the derivation alone writes, keyed by the visit.
+	// The properties editor takes its values once, when it mounts, and its save writes every row. On a return to a table
+	// the read first shows the answer kept from the last visit, so the editor waits for this visit's own answer: a save
+	// from the old one would undo what others have written since.
 	const detailVisit = $derived(detailRead.visit());
 	let readThisVisit: object | null = null;
 	const propertiesReady = $derived.by((): boolean => {
@@ -104,33 +81,30 @@
 	const notInCatalog = $derived(detail === null && lastStatus === 404);
 	const denied = $derived(detail === null && lastStatus === 403);
 	const offline = $derived(detail === null && ![0, 200, 401, 403, 404].includes(lastStatus));
-	// While the table is missing or hidden, the shell's breadcrumb links only the ancestors that exist, as the page does.
+	// The breadcrumb of a missing table must link only the ancestors that exist.
 	$effect(() => markMissing(scope, 'table', table, notInCatalog || denied));
 
-	/** Read the detail again (a write changed it): the call re-reads unless a read is already out. */
+	/** Reads the table again, or joins a read that is out or has just been answered. */
 	async function load(): Promise<void> {
 		await fetchTableDetail({ table });
 	}
 
-	/** Read the detail again past the read cache: the first write made it a different table. */
+	/** Reads the table again in every case. */
 	async function reread(): Promise<void> {
 		await fetchTableDetail({ table }).refresh();
 	}
 
-	// Split each part into "resolved value" vs "upstream failed" so the markup can render an honest
-	// "unavailable" instead of an affirmative empty state (which for policy would invite an overwrite).
+	// Each part of the aggregate can fail alone. A policy that could not be read must not look like no policy, which
+	// would invite someone to overwrite it.
 	const stats = $derived(
 		partErrored(detail?.stats) ? null : ((detail?.stats ?? null) as TableStats | null),
 	);
-	const policy = $derived(
-		partErrored(detail?.policy) ? null : ((detail?.policy ?? null) as Policy | null),
-	);
+	const policies = $derived(partErrored(detail?.policy) ? null : (detail?.policy ?? null));
+	const policy = $derived(policies?.own ?? null);
+	const effectivePolicy = $derived(policies?.effective ?? null);
 	const policyUnavailable = $derived(partErrored(detail?.policy));
 	const schemaFields = $derived((detail?.describe.schema?.fields ?? []) as SchemaField[]);
-	// #74 tail — the table's schema-level metadata map (what schema_metadata/update sets), for the properties
-	// editor. `describe.metadata` is the current map; absent → an empty, still-editable map. The catalog answers the
-	// table's file format beside it under its reserved `rask.` keys, which no caller writes ([[LH-260]]): they are not
-	// the user's properties, and a save that sent one back would be refused whole.
+	// The table's properties. The reserved keys are left out: a save that sent one back would be refused whole.
 	const tableMeta = $derived(
 		Object.fromEntries(
 			Object.entries((detail?.describe.metadata ?? {}) as Record<string, string>).filter(
@@ -138,8 +112,6 @@
 			),
 		),
 	);
-	// #78 — `description` is the reserved property: the table's own prose. Rendered here READ-ONLY, under
-	// the name; editing it stays in the Properties section, so there is one editor and one door.
 	const tableDescription = $derived((tableMeta.description ?? '').trim());
 	const tags = $derived(
 		partErrored(detail?.tags)
@@ -151,7 +123,7 @@
 					>,
 				),
 	);
-	// Lance branches: a name → BranchContents map (createAt in seconds, manifestSize in bytes).
+	// `createAt` is in seconds, `manifestSize` in bytes.
 	const branches = $derived(
 		partErrored(detail?.branches)
 			? []
@@ -162,7 +134,6 @@
 					>,
 				),
 	);
-	// Indexes on the table (#64) — scalar/vector, each over one or more columns.
 	const indexes = $derived(
 		partErrored(detail?.indexes)
 			? []
@@ -194,6 +165,7 @@
 							{propertiesReady}
 							{indexes}
 							{policy}
+							{effectivePolicy}
 							{policyUnavailable}
 							onchanged={load}
 						/>
@@ -222,16 +194,12 @@
 			</Alert.Title>
 		</Alert.Root>
 	{:else if notInCatalog}
-		<!-- #75: a 404 here is exactly where someone lands right after dropping a table, so this is
-		     where recovery belongs. RecoverCard asks the catalog's trash for a record and renders the
-		     recover offer or the honest not-registered copy itself; keyed so a navigation between two
-		     404s cannot carry one table's record (or a failed undrop's error) onto the next. -->
 		{#key table}
 			<RecoverCard {table} onrecovered={load} />
 		{/key}
 		<ExistingAncestors {scope} kind="table" id={table} />
 	{:else if denied}
-		<!-- A 403 is the catalog keeping existence to itself: it does not say the table exists. -->
+		<!-- A 403 does not tell a hidden table from a missing one, so the text may not claim that it exists. -->
 		<Empty.Root size="sm" align="start" data-testid="table-not-visible">
 			<Empty.Title
 				>No table {table} that you can see: it does not exist, or you hold no grant on it.</Empty.Title
@@ -253,13 +221,10 @@
 		<div class="flex flex-col gap-4">
 			<DetailTabs tabs={TABS} active={tab} onselect={selectTab} />
 			{#if tab === 'preview'}
-				<!-- Keyed by table: a navigation remounts the preview, so its typed limit and rows reset. -->
 				{#key table}
 					<TablePreview {table} />
 				{/key}
 			{:else if tab === 'versions'}
-				<!-- #113 the commit log. Keyed by table so a navigation REMOUNTS it: every selection, armed
-				     confirm and filter belongs to one table and resets by construction. -->
 				{#key table}
 					<TableHistory
 						{table}
@@ -270,7 +235,6 @@
 					/>
 				{/key}
 			{:else if tab === 'lineage'}
-				<!-- Keyed by table: a navigation to a table the graph links remounts it, so its depth resets. -->
 				{#key table}
 					<TableLineage {table} />
 				{/key}
@@ -314,7 +278,6 @@
 								<dt class="text-muted-foreground text-[0.8125rem]">Indexes</dt>
 								<dd class="font-mono">{stats?.num_indices ?? 0}</dd>
 							</div>
-							<!-- #78 the catalog's fixed file format (Lance columnar, storage 2.2) — never a silent guess. -->
 							{#if detail.format}
 								<div class="flex flex-col">
 									<dt class="text-muted-foreground text-[0.8125rem]">Format</dt>
@@ -333,9 +296,8 @@
 					{/if}
 				</section>
 
-				<!-- The sections own their state; `{#key table}` is what resets it on navigation. -->
 				{#key table}
-					<TableHealth {table} {policy} {policyUnavailable} />
+					<TableHealth {table} {effectivePolicy} {policyUnavailable} />
 					<ObjectLabels kind="table" id={table} />
 					<TableContract {table} />
 					<SchemaSection fields={schemaFields} />

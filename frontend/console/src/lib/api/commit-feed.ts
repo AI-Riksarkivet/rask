@@ -4,16 +4,12 @@ import { mirrors } from './mirrors.ts';
 import { parse } from './parse.js';
 
 /**
- * The catalog's commit feed (`GET /management/v1/commit-events`, docs/COMMIT-EVENTS.md): how the console
- * reads one announcement, and the pulse every data-shaped panel re-reads on.
- *
- * A feed row is the CloudEvents envelope the catalog published, its OpenLineage event as `data`, served
- * whole: what a person reads off a commit (its time, what it did, the tables it wrote, who wrote it) is
- * read from that event here, in one place.
+ * The catalog's commit feed (`GET /management/v1/commit-events`, docs/COMMIT-EVENTS.md): one row read as a
+ * commit, and the pulse the data panels re-read on. A row is a CloudEvents envelope with an OpenLineage
+ * event as its `data`.
  */
 
-/** One page of the feed, parsed at the wire boundary: the rows, the cursor to pass back, and whether
- *  the stream no longer holds what followed the cursor sent. */
+/** One page of the feed. `reset` says the stream no longer holds what followed the cursor sent. */
 export const CommitPageSchema = mirrors<components['schemas']['CommitEvents']>()(
 	v.object({
 		events: v.array(v.object({ seq: v.number(), event: v.record(v.string(), v.unknown()) })),
@@ -25,8 +21,6 @@ export const CommitPageSchema = mirrors<components['schemas']['CommitEvents']>()
 export type CommitPage = v.InferOutput<typeof CommitPageSchema>;
 export type CommitEntry = CommitPage['events'][number];
 
-/** A facet bag: rask's own two facets, each read for the one field the console shows, and the
- *  standard lifecycle facet a rename carries. */
 const FacetsSchema = v.looseObject({
 	rask_lance: v.optional(v.looseObject({ operation: v.optional(v.string()) })),
 	rask_author: v.optional(v.looseObject({ sub: v.optional(v.string()) })),
@@ -39,11 +33,9 @@ const FacetsSchema = v.looseObject({
 	),
 });
 
-/** A dataset as an OpenLineage event names it. */
 const DatasetSchema = v.looseObject({ name: v.string(), facets: v.optional(FacetsSchema) });
 
-/** The OpenLineage event an envelope carries: a run event, or a dataset change (a `DatasetEvent`,
- *  which names no run and no job). Only what the console reads is named. */
+/** A run event, or a dataset change (a `DatasetEvent`), which names no run and no job. */
 const LineageEventSchema = v.looseObject({
 	eventType: v.optional(v.string()),
 	eventTime: v.optional(v.string()),
@@ -53,7 +45,6 @@ const LineageEventSchema = v.looseObject({
 	dataset: v.optional(DatasetSchema),
 });
 
-/** The CloudEvents envelope a row carries (docs/COMMIT-EVENTS.md § The envelope on the bus). */
 const EnvelopeSchema = v.looseObject({
 	id: v.string(),
 	type: v.string(),
@@ -63,34 +54,28 @@ const EnvelopeSchema = v.looseObject({
 
 /** One commit as the console shows it. */
 export interface Commit {
-	/** The row's position on the commit topic's stream. */
+	/** The row's position on the stream. */
 	seq: number;
-	/** The envelope's id, which names one event however often it is delivered; null for a row that
-	 *  does not read as an envelope. */
+	/** The envelope's id, the same on every delivery; null for a row that is no envelope. */
 	id: string | null;
-	/** When it happened, offset included; null when the event names no instant. */
+	/** When it happened, offset included. */
 	at: string | null;
-	/** The run's state (`COMPLETE`, `FAIL`, ...); null for a dataset change, which ends no run. */
+	/** The run's state (`COMPLETE`, `FAIL`); null for a dataset change. */
 	state: string | null;
-	/** The job that ran, `<namespace>/<name>`; null for a dataset change. */
+	/** `<namespace>/<name>`; null for a dataset change. */
 	job: string | null;
-	/** What the catalog did (`insert`, `create_table`, `rename_table`, ...): the `rask_lance` facet's
-	 *  `operation`, else the run's state, else `event`. */
+	/** What the catalog did (`insert`, `create_table`), else the run's state, else `event`. */
 	operation: string;
-	/** The tables it wrote: a run's outputs, or the table a dataset change changed. */
+	/** The tables it wrote or changed. */
 	tables: string[];
-	/** The verified author, the `rask_author` facet's `sub`; null when it names none. */
+	/** The verified author. */
 	author: string | null;
-	/** The name a rename moved the table away from, its `lifecycleStateChange` facet's `previousIdentifier`;
-	 *  null for any other change. */
+	/** A renamed table's old name. */
 	renamedFrom: string | null;
 }
 
-/**
- * Read one feed row as a commit. A row whose envelope does not read as one carrying an OpenLineage
- * event is still listed, by its position, as an `event` naming nothing: the catalog serves only
- * announcements it parsed, so such a row is contract drift the reader is shown rather than hidden.
- */
+/** Read one feed row as a commit. A row that does not parse is listed as an `event` naming nothing, so the
+ *  reader sees that something is there. */
 export function readCommit(entry: CommitEntry): Commit {
 	const read = v.safeParse(EnvelopeSchema, entry.event);
 	if (!read.success) {
@@ -125,71 +110,47 @@ export function readCommit(entry: CommitEntry): Commit {
 	};
 }
 
-/** One beat of the commit feed: a number that moves when a commit this caller may see arrived. */
 export interface CommitPulse {
-	/** A count of the changes seen since the pulse opened, 0 at its arrival: the cursor every
-	 *  data-shaped surface re-reads on. A count of our own, not the stream's sequence, because a reset can
-	 *  hand back the very cursor the follower held, and a reset is a change every panel must re-read on. */
+	/** A count of the changes seen, 0 at first. It is not the stream's sequence, because a reset can hand back
+	 *  the cursor already held, and a reset is a change. */
 	generation: number;
 }
 
-/** How often the feed is followed. */
 export const POLL_MS = 5000;
-/** A probe is a liveness signal, not a page load: bound it so a wedged upstream can't stall the loop. */
+/** Short, so a hung upstream cannot stall the loop. */
 export const PROBE_TIMEOUT_MS = 4000;
-/**
- * The most stream messages one follow reads. A read moves the cursor past every message it read, served
- * or not, so a follower reading fewer messages a poll than the estate commits would fall behind for
- * good on an estate where most commits are someone else's. The door's own default.
- */
+/** The most stream messages one follow reads. Messages the caller may not see count too, so a lower limit
+ *  would fall behind for good on a busy estate. */
 export const FOLLOW_LIMIT = 100;
-/**
- * The most stream messages a list of recent commits reads: the door's own ceiling. A reader is served
- * only the commits they may see among them, so a list says how many it looked at when none was one.
- */
+/** The most stream messages a list of recent commits reads, the door's ceiling. The reader is served only
+ *  those of them they may see. */
 export const RECENT_WINDOW = 500;
 
 export interface CommitPulseOptions {
 	/** The catalog's same-origin base, `/api/catalog`. */
 	catalogApi: string;
-	/** The fetch to use — `authorizedFetch`, so the signed-in person's bearer rides along. */
+	/** `authorizedFetch`, or a test's own. */
 	fetch: (input: string, init?: RequestInit) => Promise<Response>;
 	/** The wait between polls; a test passes its own. */
 	sleep?: (ms: number) => Promise<void>;
 }
 
 /**
- * The commit pulse: one stream carrying the cursor, opened once per page.
+ * Follow the feed from the stream's head, and yield when a commit the caller may see arrives.
  *
- * FOLLOWED FORWARD from the stream's head. The head is a read with no `since` and a limit of one, whose
- * cursor is the newest message the stream holds; each poll then reads only what lies after the cursor,
- * and a poll at the head is one request of the stream. The feed judges every row per caller, so a
- * commit this caller may not see moves the cursor and pulses nothing.
+ * After a visible commit the follower moves to the head, so a burst of commits is one pulse. The pulse is
+ * yielded after the head is read, so no commit falls between the two. A `reset` page pulses too: what was
+ * missed cannot be read, so every panel must re-read.
  *
- * ONE PULSE PER BURST. When a visible commit arrives the follower asks for the head again and stands
- * there, so a burst of commits is one pulse, not one every poll until it is drained: each pulse makes
- * every panel re-read, and that read sees the whole burst. The pulse is yielded after the head is
- * read, so no commit can fall between the two.
- *
- * NEVER `since=0`. That reads from the oldest message the stream holds. A head answering cursor 0 (an
- * empty stream, or a newest message whose signers' keys cannot be read yet) is asked again on the next
- * poll, and pulses nothing until it moves off 0.
- *
- * A RESET IS A CHANGE. A page answering `reset` says the stream no longer holds what followed the
- * cursor (retention removed it, or the stream was made again): what was missed cannot be read, so the
- * follower starts again from the head and pulses, and every panel re-reads.
- *
- * FAIL QUIET. A read that 401s, 403s, times out or cannot connect does NOT throw and does not end the
- * stream — it simply does not tick. Every consuming panel already renders its own honest sign-in /
- * denied / offline state from its own read's status; a cursor that threw would replace that with a
- * boundary error.
+ * A failed read neither throws nor ends the stream. Each panel shows its own read's failure, which a cursor
+ * that threw would replace with an error boundary.
  */
 export async function* commitPulse(opts: CommitPulseOptions): AsyncGenerator<CommitPulse> {
 	const { catalogApi, fetch } = opts;
 	const sleep =
 		opts.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 
-	/** One page of the feed, or `null` when the read did not resolve. */
+	/** One page of the feed, or `null` when the read failed. */
 	async function read(query: string): Promise<CommitPage | null> {
 		try {
 			const res = await fetch(`${catalogApi}/management/v1/commit-events?${query}`, {
@@ -202,12 +163,10 @@ export async function* commitPulse(opts: CommitPulseOptions): AsyncGenerator<Com
 		}
 	}
 	const head = async (): Promise<number | null> => (await read('limit=1'))?.cursor ?? null;
-	/** A cursor to follow from, or `null` for none: `since=0` reads from the oldest message the stream
-	 *  holds, so a head answering 0 (an empty stream, or one whose newest message cannot be judged yet)
-	 *  is no place to follow from, and the head is asked again instead. */
+	/** `since=0` would read from the stream's oldest message, so a head answering 0 (an empty stream, or a
+	 *  newest message that cannot be judged yet) is asked again. */
 	const usable = (cursor: number): number | null => (cursor > 0 ? cursor : null);
 
-	// Where the follower stands; `null` until the head names a place to follow from.
 	let since: number | null = null;
 	let arrived = false;
 	let generation = 0;
@@ -217,12 +176,11 @@ export async function* commitPulse(opts: CommitPulseOptions): AsyncGenerator<Com
 			if (answered !== null) {
 				since = usable(answered);
 				if (!arrived) {
-					// The first answer is the cursor's ARRIVAL: it settles every consumer into an honest
-					// state instead of leaving it in `pending`.
+					// The first answer is the cursor's arrival, which no consumer reads as a change.
 					arrived = true;
 					yield { generation };
 				} else if (since !== null) {
-					// The head moved off 0 while the follower waited: commits landed it has not judged.
+					// The head moved off 0: commits landed that the follower has not read.
 					generation += 1;
 					yield { generation };
 				}

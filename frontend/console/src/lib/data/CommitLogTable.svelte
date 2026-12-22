@@ -1,7 +1,5 @@
 <script lang="ts">
-	// The commit log's table (#113): the design system's DataTable over tanstack, one row per version,
-	// with sorting and a real page size, which are this view's own state. It renders the rows it is
-	// handed (already filtered) and reports a row's selection up; the log owns which commit is selected.
+	// A table's versions, one row each. The caller filters the rows and holds the selection.
 	import { ChevronDown, ChevronRight } from '@lucide/svelte';
 	import { Badge } from '@ui-kit/core/badge';
 	import { Button } from '@ui-kit/core/button';
@@ -32,15 +30,14 @@
 		onselect,
 		summary,
 	}: {
-		/** The rows to show, after the log's filters. */
 		rows: LogRow[];
-		/** Whether the table has no version at all (rather than none matching the filters). */
+		/** The log itself is empty, before any filter. */
 		empty: boolean;
 		loading: boolean;
 		currentVersion: number | null;
 		selectedVersion: number | null;
 		onselect: (version: number) => void;
-		/** The footer line: how many commits are shown of how many read. */
+		/** The footer's line. */
 		summary: string;
 	} = $props();
 
@@ -73,8 +70,6 @@
 			cell: ({ row }) => renderSnippet(changeCell, row.original),
 		},
 		{
-			// Who committed it and the job that wrote it, as the log's own row carries them: nothing is
-			// asked per row.
 			id: 'author',
 			accessorFn: (r) => r.author ?? '',
 			header: 'Author',
@@ -128,7 +123,6 @@
 		getPaginationRowModel: getPaginationRowModel(),
 	});
 
-	// Each kind of operation in a tone of the design system's badge, so the log reads in every theme and mode.
 	const TONE: Record<string, BadgeVariant> = {
 		append: 'success',
 		delete: 'destructive',
@@ -167,8 +161,7 @@
 
 {#snippet changeCell(row: LogRow)}
 	{#if row.change.length > 0}
-		<!-- The log stays scannable only if no cell can stretch the table: a long predicate is one unbroken string, so
-		     the cell is capped and cut, the whole text in its title and, uncut, in the commit panel below. -->
+		<!-- A long predicate is one unbroken string and would stretch the table; the commit's panel shows it whole. -->
 		<span
 			class="inline-block max-w-[20ch] truncate align-bottom text-[0.8125rem]"
 			title={row.change.map((b) => b.text).join(' · ')}
@@ -178,8 +171,6 @@
 				<span class={[bit.mono && 'font-mono']}>{bit.text}</span>
 			{/each}
 		</span>
-	{:else if row.operation === 'Restore'}
-		<span class="text-muted-foreground">the version restored is not recorded</span>
 	{:else}
 		<span class="text-muted-foreground">—</span>
 	{/if}
@@ -206,8 +197,6 @@
 	{#if row.committed != null}
 		<span class="font-mono text-[0.8125rem] whitespace-nowrap">{formatZoned(row.committed)}</span>
 	{:else if row.naive}
-		<!-- The wire's own string, verbatim: it carries no offset, so this view will not pretend to know
-		     which zone it is in by reformatting it. -->
 		<span class="font-mono text-[0.8125rem]"
 			>{row.naive}<span class="text-muted-foreground"> (no time zone given)</span></span
 		>
@@ -217,9 +206,6 @@
 {/snippet}
 
 {#snippet actionsCell(row: LogRow)}
-	<!-- A chevron, not the word "details": five columns of real content already fill the card, and the
-	     word cost more width than the whole actions column is worth. The accessible name still says what it
-	     opens, and the row itself is clickable. -->
 	{@const Chevron = selectedVersion === row.version ? ChevronDown : ChevronRight}
 	<Button
 		variant="ghost"

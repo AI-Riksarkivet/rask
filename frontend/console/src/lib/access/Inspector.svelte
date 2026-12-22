@@ -1,7 +1,6 @@
 <script lang="ts">
-	// The right-hand drawer: the verdict, the selected node's raw tuples, and the model — the three
-	// things that were separate tabs. They live here BESIDE the canvas, not instead of it, so reading a
-	// tuple never costs you the graph you were reading it about.
+	// The panel beside the access graph: the verdict, the selected node's stored tuples with grant and revoke,
+	// and the model's text.
 	import { Badge } from '@ui-kit/core/badge';
 	import { Button, buttonVariants } from '@ui-kit/core/button';
 	import * as Collapsible from '@ui-kit/core/collapsible';
@@ -15,31 +14,27 @@
 	import { timeBoxLabel } from './time-box.ts';
 	import { BOOKKEEPING_RELATIONS, type Tuple } from '../access';
 	import { fetchObjectTuples } from '../remote/access.api';
+	import { idType } from './graph';
 	import GrantDialog from './InspectorGrantDialog.svelte';
 	import RevokeDialog from './InspectorRevokeDialog.svelte';
 	import Verdict from './InspectorVerdict.svelte';
 
 	type Props = {
+		/** The node's id in the store: a table or a namespace by its uuid. */
 		selected: string | null;
-		/** The name the selected table or namespace holds now; `selected` is its uuid object, as OpenFGA holds it. */
+		/** The table's or namespace's current name. */
 		selectedName: string | null;
 		verdict: { allowed: boolean; user: string; relation: string; object: string } | null;
-		/** The derivation, already flattened to words by the explorer — rendered here as the chain. */
+		/** The derivation in words, one hop each. */
 		chain: readonly string[];
 		dsl: string | null;
-		/** Relations the MODEL says are directly assignable on the selected object's type. A grant can
-		 *  only ever name one of these — a derived `can_*` is rejected by the catalog — so the dialog
-		 *  offers exactly them instead of a free-text box that learns the rule from a 400. */
+		/** The relations a tuple on the selected object's type may name. */
 		assignableRelations: readonly string[];
-		/** The signed-in principal key, so "grant to me" is one click and nobody has to type their own
-		 *  `<idp-id>~<user id>`. */
+		/** The signed-in person's principal key. */
 		mySub: string | null;
-		/** The stored tuples the current verdict rests on — exported WITH the assertion so the pasted
-		 *  test is self-contained. See `toFgaYaml`: `fga model test` never reads the live store. */
+		/** The stored tuples the verdict rests on. */
 		supportingTuples: readonly Tuple[];
-		/** `{condition: {parameter: type}}` from the compiled model. Drives the grant dialog's TYPED
-		 *  parameter inputs — a hand-kept copy would drift the moment the model gains a parameter, and a
-		 *  missing CEL operand is a 503, not a soft failure. */
+		/** `{condition: {parameter: type}}` from the model. */
 		modelConditions: Record<string, Record<string, string>>;
 		onchanged: () => void;
 	};
@@ -57,11 +52,19 @@
 		onchanged,
 	}: Props = $props();
 
-	// The tuples stored on the selected node: one read per object, held here and read below.
 	const tuplesRead = $derived(selected ? fetchObjectTuples(selected) : null);
 	const tuplesResult = $derived(tuplesRead?.current);
 	const tuples = $derived(tuplesResult?.ok ? tuplesResult.data.tuples : null);
 	const truncated = $derived(tuplesResult?.ok ? tuplesResult.data.truncated : false);
+	/** Where the grants of the selected person or role are stored; null for a node that grants are stored on. */
+	const holder = $derived.by(() => {
+		const type = selected === null ? '' : idType(selected);
+		if (type === 'user')
+			return 'What this person is granted is stored on each object it opens, and the graph draws it.';
+		if (type === 'role')
+			return 'What this role is granted is stored on each object it opens, and the graph draws it. Only its members are stored here.';
+		return null;
+	});
 	/** 0 while the first answer is out, else the answer's status. */
 	const status = $derived(
 		tuplesResult === undefined ? 0 : tuplesResult.ok ? 200 : tuplesResult.status,
@@ -72,7 +75,6 @@
 	let showModel = $state(false);
 	let revokeTarget = $state<Tuple | null>(null);
 
-	/** A write's outcome: say it, and on success read the node's tuples again and tell the explorer. */
 	async function written(outcome: { ok: boolean; text: string }): Promise<void> {
 		message = outcome;
 		if (!outcome.ok) return;
@@ -87,7 +89,7 @@
 	<section class="flex flex-col gap-2">
 		<div class="flex items-center justify-between gap-2">
 			<h2 class="text-[0.6875rem] tracking-wider uppercase">Tuples</h2>
-			{#if selected}
+			{#if selected && assignableRelations.length > 0}
 				<Button size="sm" variant="outline" onclick={() => (grantOpen = true)}>
 					<Plus size={12} /> Grant
 				</Button>
@@ -107,6 +109,9 @@
 			<p class="text-muted-foreground truncate font-mono text-[0.8125rem]" title={selected}>
 				{selected}
 			</p>
+			{#if holder !== null}
+				<p class="text-muted-foreground text-[0.8125rem]">{holder}</p>
+			{/if}
 			{#if status === 0 && tuples === null}
 				<Spinner label="Reading the tuples stored here…" showLabel />
 			{:else if status === 401 || status === 403}
@@ -119,11 +124,13 @@
 					<Alert.Title>Tuple store unreachable (HTTP {status}).</Alert.Title>
 				</Alert.Root>
 			{:else if tuples.length === 0}
-				<Empty.Root size="sm" align="start" class="py-1">
-					<Empty.Description>
-						No tuples stored on this object — any access it has is derived.
-					</Empty.Description>
-				</Empty.Root>
+				{#if holder === null}
+					<Empty.Root size="sm" align="start" class="py-1">
+						<Empty.Description>
+							No tuples stored on this object — any access it has is derived.
+						</Empty.Description>
+					</Empty.Root>
+				{/if}
 			{:else}
 				<ul class="flex flex-col gap-1">
 					{#each tuples as t (`${t.user}|${t.relation}|${t.object}`)}
@@ -174,8 +181,6 @@
 
 	{#if dsl}
 		<Collapsible.Root bind:open={showModel} class="flex flex-col gap-2">
-			<!-- "Model DSL", not "Model": the shared sidebar already owns a nav group called "Models", and
-			     a bare "Model" collides with it for anything selecting by accessible name. -->
 			<Collapsible.Trigger
 				class={cn(
 					buttonVariants({ variant: 'ghost', size: 'sm' }),
@@ -185,8 +190,6 @@
 				Model DSL {showModel ? '−' : '+'}
 			</Collapsible.Trigger>
 			<Collapsible.Content>
-				<!-- Read-only, permanently. The model lives in three checked-in files with a CI drift gate;
-				     a UI that mutated it would make that gate a liar. Tuples are data; the model is code. -->
 				<CodeBlock.Root size="sm">
 					<CodeBlock.Content code={dsl} class="max-h-72" aria-label="The authorization model" />
 				</CodeBlock.Root>

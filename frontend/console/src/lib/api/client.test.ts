@@ -1,11 +1,6 @@
-/**
- * The transport's failures, as a page reads them: what a door's problem body says in members a client
- * dispatches on, and whether a request no answer came to ran out of time or never reached the door.
- */
 import { describe, expect, test } from 'vitest';
 import { refusedAsProtected, upstreamJSON, type ApiFailure } from './client';
 
-/** One request against a fetch that answers `respond()`, as its failure. */
 async function failureOf(respond: () => Promise<Response>): Promise<ApiFailure> {
 	const result = await upstreamJSON({
 		fetch: (() => respond()) as typeof fetch,
@@ -54,7 +49,6 @@ describe('a refused request', () => {
 	test.each([
 		['a protected container', 'https://lance.org/problems/protectedcontainererror', true],
 		['a protected table', 'https://lance.org/problems/protectedtableerror', true],
-		// The sentence says "protected" and the type does not: the type decides.
 		['a container that holds something', 'https://lance.org/problems/containerholdserror', false],
 	])(
 		'is a protection refusal by its type, never by its sentence: %s',

@@ -4,21 +4,15 @@
 	import { on } from 'svelte/events';
 	import { cn } from '@ui-kit/core/utils';
 
-	// A wordmark that OPENS around a piece of media: `firstText`, a curtain that widens from nothing
-	// to its target, then `secondText`. Ported from the sv-animations component of the same name —
-	// its spring lives in motion/framer, which this estate does not carry, so the tween is GSAP's
-	// `power4.out`: the reference asked for a spring with `bounce: 0`, i.e. settle with NO overshoot.
-	//
-	// The root is a <span> and every part of the lockup is phrasing content, so the whole thing can
-	// sit inside a heading or a paragraph without producing invalid markup.
+	// Two words that open to show an image between them. It uses only inline elements, so it may stand in a heading.
 
 	interface Props {
 		firstText: string;
 		secondText: string;
 		mediaSrc: string;
-		/** Leave empty when the media is decoration — anything here joins the wordmark's accessible name. */
+		/** Read out between the two words; leave it empty for a decoration. */
 		alt?: string;
-		/** Open width in px at >= 640px; below that the curtain opens to SMALL_FACTOR of it. */
+		/** The image's width in pixels on a screen of 640 px or more; `SMALL_FACTOR` of it on a smaller one. */
 		targetWidth?: number;
 		class?: string;
 	}
@@ -32,21 +26,12 @@
 		class: className,
 	}: Props = $props();
 
-	// The reference's two widths were 100px / 40px. Kept as a ratio so `targetWidth` stays one prop
-	// and the small-screen size cannot drift away from it.
+	/** The style below has the same factor. */
 	const SMALL_FACTOR = 0.4;
 
-	// Width is ANIMATED rather than declared, and the closed state lives in CSS below rather than in
-	// a `gsap.from()`: `from` renders its start values only after the attachment runs, so the open
-	// state would paint for a frame and then snap shut. matchMedia owns both the breakpoint and the
-	// reduced-motion branch, and reverts each when its query stops matching — which is also what
-	// replays the tween at the other width when the viewport crosses 640px.
-	//
-	// `small` and `large` MUST tile the whole range. gsap.matchMedia runs its callback only while at
-	// least ONE of its queries matches, so a lone `small` + `reduce` pair leaves a wide viewport with
-	// no reduced-motion preference matching nothing at all — the callback never fires and the curtain
-	// stays shut at width 0. That is why GSAP's own docs pair isDesktop with isMobile rather than
-	// testing one side. `reduce` only selects the branch; it is never the thing that triggers it.
+	// The closed width is set in the style below: `gsap.from()` would show the image open for one frame first.
+	// `small` and `large` together must match every width, because GSAP calls back only while some query matches, and
+	// the image stays closed until it does.
 	function openCurtain(target: number): Attachment<HTMLElement> {
 		return (node) => {
 			const mm = gsap.matchMedia();
@@ -70,14 +55,8 @@
 		};
 	}
 
-	// IDLE + HOVER, and they must not fight over the same properties. The idle bob owns `y` and
-	// `rotate` on an endless yoyo; the hover owns `scale` alone and leaves the bob running underneath,
-	// so pointing at the frog makes it grow mid-bob instead of yanking it to a pose and dropping it
-	// back when the tween is overwritten. That collision is exactly what `overwrite: 'auto'` would
-	// cause if both touched `y` — the fix is disjoint properties, not a bigger hammer.
-	//
-	// The bob starts after the curtain has opened (the width tween is 1s + 0.1 delay) so the two reads
-	// as one gesture: reveal, then settle into breathing.
+	// Moves only `y` and `rotate`, and `hoverLift` only `scale`, so that the two can run at once. The delay lets the
+	// opening finish.
 	const idleBob: Attachment<HTMLElement> = (node) => {
 		const mm = gsap.matchMedia();
 		mm.add('(prefers-reduced-motion: no-preference)', () => {
@@ -89,15 +68,10 @@
 		return () => mm.revert();
 	};
 
-	// HOVER. The curtain is the only playful thing on an otherwise sober landing, so it answers the
-	// pointer with a scale — registered only when motion is allowed, so under `reduce` the element
-	// simply does not respond, which is the correct non-answer rather than an instant jump.
 	const hoverLift: Attachment<HTMLElement> = (node) => {
 		const mm = gsap.matchMedia();
 		mm.add('(prefers-reduced-motion: no-preference)', () => {
 			const to = (vars: gsap.TweenVars) => gsap.to(node, { duration: 0.35, ...vars });
-			// `on` from svelte/events, not addEventListener: it returns its own unsubscriber, so the
-			// two listeners cannot drift out of sync with their removals (the estate lints for this).
 			const offEnter = on(node, 'pointerenter', () => to({ scale: 1.18, ease: 'back.out(2.5)' }));
 			const offLeave = on(node, 'pointerleave', () => to({ scale: 1, ease: 'power2.out' }));
 			return () => {
@@ -118,16 +92,13 @@
 		{@attach idleBob}
 		{@attach hoverLift}
 	>
-		<!-- object-cover is what makes the widening read as a REVEAL rather than a horizontal squash:
-		     the image keeps its aspect ratio and the box crops it. -->
 		<img class="h-full w-full object-cover" src={mediaSrc} {alt} />
 	</span>
 	<span>{secondText}</span>
 </span>
 
 <style>
-	/* Closed until the attachment opens it. Height is fixed so the line does not reflow while the
-	   width tweens, and steps at the same breakpoint and ratio the width does. */
+	/* Closed until `openCurtain` opens it. The height is fixed, so the line does not move while the width grows. */
 	.curtain {
 		width: 0;
 		height: calc(var(--curtain-h) * 0.4);

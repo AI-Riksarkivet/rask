@@ -1,8 +1,6 @@
 <script lang="ts">
-	// A declared table: its name is reserved and it holds no version, so there is no schema, row,
-	// history or index to show, and the routes that read a dataset answer it 404. The one thing to do
-	// here is its first write, which the catalog's create route lands into the declared location
-	// (`POST /v1/table/{id}/create` with an Arrow body); appending is refused until then.
+	// The page of a table that is only declared: its name is reserved and it has no version, so the catalog answers 404
+	// to any read of its data. Its first rows must be sent as a create; an append is refused until then.
 	import { Button } from '@ui-kit/core/button';
 	import * as Field from '@ui-kit/core/field';
 	import { Textarea } from '@ui-kit/core/textarea';
@@ -16,7 +14,7 @@
 	let rowsJson = $state('');
 	let busy = $state(false);
 	let problem = $state<string | null>(null);
-	// Kept while an unanswered first write of the same rows is retried, so the catalog creates the table once (LH-577).
+	// A retry of a write that got no answer sends the same key, so the catalog creates the table once.
 	const writeKey = new WriteKey();
 
 	async function write(): Promise<void> {

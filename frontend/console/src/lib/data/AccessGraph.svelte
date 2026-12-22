@@ -1,14 +1,12 @@
 <script lang="ts" module>
-	// The authorization graph around one object, read one hop at a time: the object's own grants and its
-	// container edge first (`access/graph`), then, as the reader asks, the container's (namespace,
-	// warehouse, project), and a role's assignees (the project's role door). Subjects on the left, the
-	// objects they hold rungs on to the right, so the path that grants a rung reads left to right.
+	// The grants around one object, people on the left and the objects they lead to on the right. It starts from
+	// the object's own; the reader opens each container's grants and each role's assignees.
 	import * as Alert from '@ui-kit/core/alert';
 	import { Spinner } from '@ui-kit/core/spinner';
 	import AccessNode, { type AccessNodeType } from '#lib/data/AccessNode.svelte';
 	import type { NodeTypes } from '@xyflow/svelte';
 
-	// svelte-flow rule 5: register node components ONCE at module scope, not inline.
+	// At module scope, because Svelte Flow needs the same object on every render.
 	const nodeTypes: NodeTypes = { access: AccessNode };
 </script>
 
@@ -27,17 +25,16 @@
 	}: {
 		/** The object first, then each container above it, nearest first. */
 		levels: readonly Level[];
-		/** The project whose roles the graph names and opens; `null` when there is none to read. */
+		/** The project whose roles the graph names and opens. */
 		project: string | null;
-		/** The subject the reader asked about, marked on the canvas. */
+		/** The subject to mark. */
 		subject?: string | null;
 	} = $props();
 
 	const focus = $derived(levels[0]);
 	const focusKey = $derived(focus ? `${focus.kind}:${focus.id}` : '');
 
-	// How many levels are drawn, and which roles are opened: both held for the object they were opened
-	// on, so another object starts from its own hop.
+	// What the reader opened, kept with its object so that another object starts closed.
 	let opened = $state<{ for: string; depth: number; roles: string[] } | null>(null);
 	const depth = $derived(opened?.for === focusKey ? opened.depth : 1);
 	const openRoles = $derived(opened?.for === focusKey ? opened.roles : []);
@@ -61,7 +58,7 @@
 		labels: Record<string, string>;
 		depths: Record<string, number>;
 		edges: { source: string; target: string; relation: string }[];
-		/** The node that stands for the next level, once the last drawn level names its container. */
+		/** The node of the next level to open. */
 		next: string | null;
 		failures: string[];
 		loading: boolean;
@@ -102,7 +99,7 @@
 				edges.push(e);
 				const above = levels[i + 1];
 				if (e.source === g.object && above !== undefined) {
-					// The container is the next level up: name it by its path, not its stored id.
+					// The graph names the container by its stored id.
 					labels[e.target] = levelName(above);
 					depths[e.target] = 3 + i;
 					if (i === depth - 1) next = e.target;
@@ -141,8 +138,7 @@
 	const columnOf = (id: string): number =>
 		drawn.depths[id] ?? (id.includes('#') ? 1 : drawn.types[id] === 'user' ? 0 : 1);
 
-	// Writable deriveds: Svelte Flow writes a drag back through the binding, and the next answer
-	// replaces it.
+	// Svelte Flow writes a drag back through the binding, and the next answer replaces it.
 	let nodes = $derived.by((): AccessNodeType[] => {
 		const ids = Object.keys(drawn.types);
 		const placed = layout(ids, drawn.edges, columnOf, { column: 260 });
@@ -171,7 +167,6 @@
 	const fitTrigger = $derived(`${focusKey}:${nodes.length}:${edges.length}`);
 
 	const nextLevel = $derived(drawn.next === null ? undefined : levels[depth]);
-	/** The roles on the canvas that are not opened yet. */
 	const closedRoles = $derived(
 		project === null
 			? []

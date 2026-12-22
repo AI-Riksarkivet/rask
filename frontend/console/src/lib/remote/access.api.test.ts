@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { everyTuple } from './access.api';
 
-/** A catalog that answers each tuple-page request with the next of `pages`, recording the URLs it was asked. */
+/** Answers each request with the next of `pages` and returns the URLs asked. An undefined page is a 500. */
 function catalogAnswering(pages: unknown[]) {
 	const asked: string[] = [];
 	vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
@@ -13,7 +13,7 @@ function catalogAnswering(pages: unknown[]) {
 	return asked;
 }
 
-/** A table held by its uuid, as the catalog answers it, with its current name beside it. */
+/** The catalog stores a table's tuples under its uuid. */
 const TABLE = 'table:6f0c2f3e-1b7a-4c41-9d3e-0a6f2b8c1d01';
 const tuple = (user: string) => ({
 	user,

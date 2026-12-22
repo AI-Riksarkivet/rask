@@ -1,9 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { signIn } from './session';
 
-// The workbench keeps a person's layout and named views in this browser, under a key derived from
-// who signed in. Signed-in specs, because the key is the signed-in principal's and a reload signs in
-// again (tokens live in memory, so the mock issuer is visited on every page load).
+// The workbench keeps each person's layout and named views in the browser, so these tests sign in.
 
 const tab = (page: Page, title: string) => page.getByRole('tab', { name: new RegExp(`^${title}`) });
 
@@ -18,7 +16,7 @@ test('a rearranged layout survives a reload and its sign-in, even one right afte
 	await expect(tab(page, 'Events')).toBeVisible();
 	await page.getByRole('button', { name: 'Close Events' }).click();
 	await expect(tab(page, 'Events')).toHaveCount(0);
-	// No wait for the debounced save: leaving the page writes what is pending.
+	// Saving waits a moment after a change, but leaving the page saves at once.
 	await page.reload();
 	await expect(tab(page, 'Tables')).toBeVisible();
 	await expect(tab(page, 'Events')).toHaveCount(0);

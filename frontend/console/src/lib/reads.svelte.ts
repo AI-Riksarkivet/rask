@@ -1,24 +1,15 @@
 /**
- * The console's data layer: three browser-side builders for the console's data functions —
- * `query` (a cached, refreshable read), `query.live` (a cursor that advances) and `command` (a
- * write, recorded in the reader's activity log, `activity.svelte.ts`). Each `*.api.ts` module
- * declares its reads and writes with them, and every one reaches its service's door same-origin with
- * the signed-in person's bearer. A component holds a read as
- * `await read()`, `read().current`, `read().refresh()`, and a live cursor as `live().current` and
- * `live().error`.
+ * The console's data layer: `query` (a cached, refreshable read), `query.live` (a cursor that advances) and
+ * `command` (a write, recorded in the reader's activity log).
  *
- * Semantics a caller relies on:
- *  - Calling a read with the same arguments returns the SAME instance, so a write's
- *    `void read().refresh()` updates every holder of that read.
- *  - A call deduplicates a burst (a read settled within {@link FRESH_MS} is reused) and otherwise
- *    re-reads, so opening a page shows the estate as it is now rather than a cached answer.
- *  - A failing read rejects (`error(403, …)` included) and leaves `.current` as it was.
- *  - Calling a read never makes the CALLER depend on the read's own bookkeeping: an effect that calls
- *    `read()` must not re-run because that read started or settled (its `loading`), or a refresh from
- *    anywhere would re-run every effect that once asked for it.
- *  - `.current` may be an answer from an earlier visit, painted at once while the re-read is out. A
- *    holder that must act only on what was read now (an editor that seeds once from it) holds
- *    `read().visit()` and waits for its `settled`.
+ * What a caller relies on:
+ *  - Calling a read with the same arguments returns the same instance, so a write's
+ *    `void read().refresh()` updates every holder of it.
+ *  - A call reuses a read settled within {@link FRESH_MS} and otherwise reads again.
+ *  - A failing read rejects and leaves `.current` as it was.
+ *  - An effect that calls `read()` does not re-run when that read starts or settles.
+ *  - `.current` may be an answer from an earlier visit, shown while the new read is out. A holder that
+ *    must act only on what was read now holds `read().visit()` and waits for its `settled`.
  */
 import { error, isHttpError } from '@sveltejs/kit';
 import type { ApiResult } from '#lib/api/client.ts';
@@ -32,8 +23,8 @@ type Validated<Out> =
 	| { value: Out; issues?: undefined }
 	| { issues: readonly { message: string }[] };
 
-/** The Standard Schema surface (valibot implements it): what a caller passes is the schema's INPUT,
- *  what the function receives is its OUTPUT, defaults applied. */
+/** The Standard Schema surface, which valibot implements: a caller passes `In`, and the function receives
+ *  `Out`, defaults applied. */
 type StandardSchema<In, Out> = {
 	readonly '~standard': {
 		validate: (value: unknown) => Validated<Out> | Promise<Validated<Out>>;
@@ -51,23 +42,20 @@ async function validated<Out>(
 	return result.value;
 }
 
-/** One read, held. It is a Promise of its latest read; what is reactive is `.current`, `.error` and
- *  `.loading`. The promise itself is a plain field, so an effect that awaits a read does not come to
- *  depend on it and re-run when the read is refreshed elsewhere. */
+/** One read, held: a promise of its latest answer, with `.current`, `.error` and `.loading` reactive. The
+ *  promise is a plain field, so an effect that awaits a read does not re-run when it is refreshed. */
 class Query<T> implements Promise<T> {
 	current = $state.raw<T | undefined>(undefined);
 	error = $state.raw<unknown>(undefined);
 	loading = $state(false);
-	/** How many reads of this instance settled, and how many of those answered: what a {@link Visit}
-	 *  compares against to tell an answer read during it from one kept from before. */
+	/** How many reads settled, and how many of those answered, for a {@link Visit} to compare against. */
 	settles = $state(0);
 	answers = $state(0);
 	#run: () => Promise<T>;
 	#promise: Promise<T>;
 	#settledAt = 0;
-	/** Which start is the latest. Only the latest writes `current`, `error` and `loading`: a refresh
-	 *  started while an older read is in flight supersedes it, and the older answer, however late it
-	 *  lands, must not overwrite the newer one or clear `loading` while the newer is still out. */
+	/** Which start is the latest. Only that one writes the state: an older read's late answer must not
+	 *  overwrite a newer one, or clear `loading` while the newer is out. */
 	#generation = 0;
 
 	constructor(run: () => Promise<T>) {
@@ -106,10 +94,12 @@ class Query<T> implements Promise<T> {
 		return promise;
 	}
 
-	/** Read again; holders of this instance see the new value. */
 	refresh(): Promise<void> {
 		this.#promise = this.#start();
-		return this.#promise.then(() => undefined);
+		const done = this.#promise.then(() => undefined);
+		// This is a promise of its own, so what settles the read in `#start` does not settle it.
+		done.catch(() => {});
+		return done;
 	}
 
 	/** Re-read unless a read is in flight or settled within {@link FRESH_MS}. */
@@ -118,14 +108,12 @@ class Query<T> implements Promise<T> {
 		this.#promise = this.#start();
 	}
 
-	/** This read as a visit that starts now sees it (see {@link Visit}). */
+	/** A {@link Visit} of this read that starts now. */
 	visit(): Visit<T> {
 		return new Visit(this);
 	}
 
-	// A read IS a promise of its latest value, as a SvelteKit remote query is: `await read()` is how a
-	// page holds it, and that is the point rather than an accident.
-	// oxlint-disable-next-line unicorn/no-thenable
+	// oxlint-disable-next-line unicorn/no-thenable -- a page holds a read with `await read()`
 	get then(): Promise<T>['then'] {
 		const promise = this.#promise;
 		return promise.then.bind(promise);
@@ -144,13 +132,11 @@ class Query<T> implements Promise<T> {
 	readonly [Symbol.toStringTag] = 'Query';
 }
 
-/** One visit's view of a read: a page, or a part of one, that must act only on what was read since it
- *  began. `settled` holds once a read counted as this visit's has landed, answered or failed, and
- *  `current` is the answer only when it was read during the visit.
+/** A read as seen by a page that must act only on what was read since it opened. `settled` is true once a
+ *  read of this visit has answered or failed, and `current` is set only by an answer read during it.
  *
- *  A read in flight when the visit begins is this visit's (calling a read starts one unless an answer
- *  is under {@link FRESH_MS} old). A read idle when it begins settled within that window, which the read
- *  layer already treats as now, so its last settle counts. */
+ *  A read in flight when the visit begins counts as this visit's. An idle one settled within
+ *  {@link FRESH_MS}, or the call would have started another, so its last answer counts too. */
 class Visit<T> {
 	readonly #read: Query<T>;
 	readonly #settlesBefore: number;
@@ -179,13 +165,12 @@ class Visit<T> {
 
 const keyOf = (args: unknown[]): string => JSON.stringify(args);
 
-/** A declared read: call it for the instance its arguments name. `refreshIfRead` re-reads that
- *  instance only if something has read it in this page life, and reads nothing otherwise: what a write
- *  calls for a listing it changed that no surface may hold (a sidebar level nobody opened). */
+/** A declared read: call it for the instance its arguments name. */
 type Read<A extends unknown[], T> = ((...args: A) => Query<T>) & {
+	/** Re-read the instance if anything has read it since the page loaded, else do nothing. */
 	refreshIfRead(...args: A): void;
-	/** Re-read every instance read in this page life, for a write that cannot name which it changed. */
-	refreshEveryRead(): void;
+	/** Re-read every instance, or those whose arguments `which` picks, for a write that cannot name each one it changed. */
+	refreshEveryRead(which?: (...args: A) => boolean): void;
 };
 
 /** Declare a read. With a schema first, the argument is validated before the read runs. */
@@ -200,41 +185,38 @@ export function query(
 		| [() => Promise<unknown>]
 		| [StandardSchema<unknown, unknown> | 'unchecked', (input: unknown) => Promise<unknown>]
 ): Read<unknown[], unknown> {
-	// UNBOUNDED, on purpose. Same arguments, same instance is what lets a write's `read().refresh()`
-	// reach every holder; evicting an instance a component still holds would leave that holder on a
-	// copy no refresh reaches. The map lives one page life (tokens are in memory, so a reload starts
-	// a new one) and grows by the distinct argument sets a person opens in it.
-	const instances = new Map<string, Query<unknown>>();
+	// Unbounded: a component holding an evicted instance would keep a copy that no refresh reaches. A
+	// reload starts a new map.
+	const instances = new Map<string, { args: unknown[]; read: Query<unknown> }>();
 	const [schema, run] = declared.length === 1 ? (['unchecked', declared[0]] as const) : declared;
 	const read = (...args: unknown[]) =>
 		untrack(() => {
 			const key = keyOf(args);
 			const held = instances.get(key);
 			if (held) {
-				held.touch();
-				return held;
+				held.read.touch();
+				return held.read;
 			}
 			const instance = new Query(async () => run(await validated(schema, args[0])));
-			instances.set(key, instance);
+			instances.set(key, { args, read: instance });
 			return instance;
 		});
 	return Object.assign(read, {
 		refreshIfRead: (...args: unknown[]): void => {
-			void instances.get(keyOf(args))?.refresh();
+			void instances.get(keyOf(args))?.read.refresh();
 		},
-		refreshEveryRead: (): void => {
-			for (const instance of instances.values()) void instance.refresh();
+		refreshEveryRead: (which?: (...args: unknown[]) => boolean): void => {
+			for (const { args, read } of instances.values())
+				if (which?.(...args) ?? true) void read.refresh();
 		},
 	});
 }
 
-/** One live cursor: the latest value a generator yielded, read through `.current` (undefined until
- *  the first value), `.connected` and `.error` (set when the generator throws, `error(403, …)`
- *  included). It is deliberately not a promise: a template `await` of a cursor that may not answer
- *  for seconds holds the page's first render batch open until it does, and on Svelte 5.57.3 with
- *  `experimental.async` a state write made in that batch reads as its previous value in a concurrent
- *  batch: bits-ui's sidebar collapsibles, constructed open, render `hidden` (measured 2026-11-11 on a
- *  hard load of `/admin/events`, pinned by `e2e/admin/control-events.spec.ts`). */
+/** One live cursor: the latest value a generator yielded.
+ *
+ *  Not a promise, because a template `await` of it would hold the page's first render batch open until it
+ *  answers. On Svelte 5.57.3 with `experimental.async`, state written in that batch reads as its previous
+ *  value elsewhere, and the sidebar's groups render `hidden`. */
 class LiveQuery<T> {
 	current = $state.raw<T | undefined>(undefined);
 	connected = $state(false);
@@ -258,12 +240,10 @@ class LiveQuery<T> {
 	}
 }
 
-/** Declare a live cursor: a generator the browser runs once per argument set and reads from. */
+/** Declare a live cursor: a generator run once per argument set. */
 query.live = function live<A extends unknown[], T>(
 	open: (...args: A) => AsyncGenerator<T>,
 ): (...args: A) => LiveQuery<T> {
-	// Unbounded for the reason `query`'s map is; every live read declared today takes no argument,
-	// so each holds one instance.
 	const instances = new Map<string, LiveQuery<T>>();
 	return (...args: A) =>
 		untrack(() => {
@@ -277,28 +257,21 @@ query.live = function live<A extends unknown[], T>(
 		});
 };
 
-/** What a write is called in the reader's activity log: a short phrase naming the action and its
- *  object ("Drop table bronze$events"), or a function of the caller's input that writes one, with the
- *  principal keys the phrase names beside it when it names any (the bell shows each with its key to
- *  copy). It takes the input as the caller passed it, before validation, so a write the schema refuses
- *  is named too. */
+/** What the reader's activity log calls a write: a phrase naming the action and its object ("Drop table
+ *  bronze$events"), with any principal keys it names. The function form gets the input before validation,
+ *  so a write the schema refuses is named too. */
 type Named = string | { text: string; principals: readonly string[] };
 type Label<In> = string | ((input: In) => Named);
 
-/** What a thrown error says, for the log: a SvelteKit HTTP error (a schema refusal is `error(400, …)`)
- *  keeps its status. */
 function thrownFailure(err: unknown): ActivityOutcome {
 	if (isHttpError(err)) return { ok: false, status: err.status, detail: err.body.message };
 	return { ok: false, status: null, detail: err instanceof Error ? err.message : String(err) };
 }
 
-/** Every write answers the shared `ApiResult` union (`#lib/api/client.ts`), whose failure carries the
- *  door's status and detail. */
 type WriteResult = ApiResult<unknown>;
 
-/** Declare a write, named for the reader's activity log. With a schema, the argument is validated
- *  before the write runs. Every call records its outcome: a success, an `ApiResult` failure with its
- *  status and detail, or a thrown error, which is recorded and re-thrown. */
+/** Declare a write. With a schema, the argument is validated before the write runs. Every call records its
+ *  outcome in the activity log under `label`; a thrown error is recorded and re-thrown. */
 export function command<T extends WriteResult>(
 	label: string,
 	run: () => Promise<T>,

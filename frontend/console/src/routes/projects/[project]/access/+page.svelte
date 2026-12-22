@@ -1,8 +1,5 @@
 <script lang="ts">
-	// A project's Access (ADR 0236): who holds which rung on the project itself — `describer` and
-	// `modifier` reach every warehouse of the project, `decider` lets a service ask the decision door
-	// about its objects — each grant listed where it is held, and, for a person or role the reader picks,
-	// whether they hold an action and why. Every warehouse, namespace and table has its own Access too.
+	// The grants on a project, which reach everything in it.
 	import { ShieldCheck } from '@lucide/svelte';
 	import { page } from '$app/state';
 	import { GrantsPanel } from '#lib/access/grants-panel/index.ts';

@@ -2,10 +2,8 @@ import { test, expect, type Page } from '@playwright/test';
 import { ME_MEMBER, mockMe, signIn, TOKEN } from './session';
 import { MOCK_CATALOG } from './ports';
 
-// Row-drawer coverage for the WAREHOUSE registry (goal cond 8): clicking a row opens the bits-ui
-// drawer with the full record + jump links, and the in-cell link/action button stopPropagation so they
-// keep their own behavior without also opening it. The registry is seeded on the mock catalog per
-// bearer.
+// A project's list of warehouses. A click on a row opens a drawer with the record; a click on a link or button in the row
+// does not.
 
 const WAREHOUSES = [
 	{
@@ -26,9 +24,10 @@ const WAREHOUSES = [
 	},
 ];
 
+test.use({ timezoneId: 'UTC' });
+
 let token: string;
 
-/** Pre-seed exact catalog responses for THIS test's bearer ("METHOD /path" → body). */
 const seed = async (page: Page, routes: Record<string, unknown>): Promise<void> => {
 	await page.request.post(`${MOCK_CATALOG}/__mock/seed`, { data: { bearer: token, routes } });
 };
@@ -42,22 +41,14 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 
 test('a warehouse row opens the full record with its project link', async ({ page }) => {
 	await page.goto('/projects/acme?tab=warehouses');
-	// the second record: click its BUCKET cell (id is a link, actions is a button)
+	// The cell with the bucket holds no link or button.
 	await page.locator('tbody tr').getByText('acme-gold-bucket', { exact: true }).click();
 	const drawer = page.getByRole('dialog');
 	await expect(drawer).toContainText('acme-gold');
 	await expect(drawer).toContainText('s3://acme-gold-bucket');
-	// The record names its project, a link to the project's own page.
 	const jump = drawer.getByRole('link', { name: 'acme', exact: true });
 	await expect(jump).toHaveAttribute('href', '/projects/acme');
-});
-
-test('a warehouse row states when it was created', async ({ page }) => {
-	await page.goto('/projects/acme?tab=warehouses');
-	await page.locator('tbody tr').getByText('acme-bucket', { exact: true }).click();
-	const drawer = page.getByRole('dialog');
-	await expect(drawer).toContainText('acme-wh');
-	await expect(drawer).toContainText('2026-07-01T00:00:00Z');
+	await expect(drawer).toContainText('2026-07-01 00:00:00 UTC');
 });
 
 test('Enter on a row action opens only that action, and the skip link reaches the content', async ({
@@ -65,7 +56,7 @@ test('Enter on a row action opens only that action, and the skip link reaches th
 }) => {
 	await page.goto('/projects/acme?tab=warehouses');
 	await expect(page.getByRole('link', { name: 'acme-gold' })).toBeVisible();
-	// The first stop on the page skips the sidebar.
+	// The first Tab reaches the link that skips the sidebar.
 	await page.keyboard.press('Tab');
 	const skip = page.getByRole('link', { name: 'Skip to content' });
 	await expect(skip).toBeFocused();
@@ -74,7 +65,7 @@ test('Enter on a row action opens only that action, and the skip link reaches th
 
 	await page.getByRole('button', { name: 'Delete warehouse acme-wh', exact: true }).focus();
 	await page.keyboard.press('Enter');
-	// One dialog: the delete. The row's own drawer stays shut.
+	// Only the delete dialog opens; the row's drawer stays shut.
 	const dialogs = page.getByRole('dialog');
 	await expect(dialogs).toHaveCount(1);
 	await expect(dialogs).toContainText('acme-wh');
@@ -95,11 +86,12 @@ test('a person who is not an estate admin never reads the estate-only events fee
 		const path = new URL(req.url()).pathname;
 		if (path.endsWith('/management/v1/events')) polled.push(path);
 	});
+	await page.clock.install();
 	await page.goto('/projects/acme?tab=warehouses');
 	await expect(page.getByRole('link', { name: 'acme-gold' })).toBeVisible();
-	// Longer than one poll of the control cursor: a cursor opened for this person would have asked.
-	await page.waitForTimeout(6_000);
-	// The admin area's refusal page reads nothing either.
+	// Longer than one poll interval of the events.
+	await page.clock.runFor(6_000);
+	// The page that refuses the reader does not poll either.
 	await page.goto('/admin');
 	await expect(
 		page.getByRole('heading', { name: 'You don’t have access to Events', level: 1 }),

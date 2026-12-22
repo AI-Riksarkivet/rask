@@ -1,10 +1,7 @@
 <script lang="ts">
 	import Link from '#lib/Link.svelte';
-	// The run behind one version of a table (ADR 0231): who made the commit, under which job and run,
-	// when, and the tables it declared it read, each by its path at the version and on the branch it
-	// read, linked to that commit on its own table's Versions tab while the table stands. What the
-	// catalog's `provenance` door answers the reader is all it shows: an input the reader may not see is
-	// left out by the catalog and said in one line.
+	// The run that wrote one version of a table, and the tables it read. The catalog leaves out an input the reader may
+	// not see, and the panel says that one is missing.
 	import { page } from '$app/state';
 	import { scopeOf, tableHref } from '#lib/scope.ts';
 	import { formatZoned } from '@ui-kit/core/utils';
@@ -24,7 +21,7 @@
 	}: {
 		table: string;
 		version: number;
-		/** The branch the version is on; absent for main. */
+		/** Absent for main. */
 		branch?: string | undefined;
 	} = $props();
 

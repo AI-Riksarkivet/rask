@@ -3,21 +3,17 @@ import { mockMe, signIn, TOKEN } from './session';
 import { MOCK_CATALOG } from './ports';
 import { cellUnder } from '../table-cell';
 
-// Hermetic /namespaces coverage (#64 + the #85 drop lifecycle + the create): the page lists each
-// warehouse's namespaces through the spec's ListNamespaces (the root's children are the warehouses,
-// a warehouse's its namespaces) and counts their tables from the catalog table list. Every id opens
-// with its warehouse (`acme-wh$bronze$events`). The list, the create and the drop are data functions
-// in `*.api.ts`, run in the browser with the signed-in session's bearer, so the catalog is seeded on
-// the mock and the writes asserted through its per-bearer ledger.
+// A project's Namespaces tab. The namespaces come from each warehouse's own listing, the table counts from the list of
+// tables. Every id starts with its warehouse: `acme-wh$bronze$events`.
 
 type Body = Record<string, unknown>;
 
 const ALL_TABLES = {
 	tables: ['acme-wh$bronze$events', 'acme-wh$gold$catalog', 'acme-wh$gold$metrics'],
 };
-/** The post-drop world a successful cascade drop of `acme-wh$bronze` leaves behind. */
+/** The tables left when `acme-wh$bronze` is dropped. */
 const AFTER_DROP = { tables: ['acme-wh$gold$catalog', 'acme-wh$gold$metrics'] };
-/** The warehouse's own listing: its namespace NAMES, `silver` among them though it holds no table. */
+/** `silver` has no tables. */
 const LISTED = { namespaces: ['bronze', 'gold', 'silver'] };
 const AFTER_DROP_LISTED = { namespaces: ['gold', 'silver'] };
 
@@ -42,13 +38,19 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 	await signIn(context, { token });
 	await mockMe(page);
 	await seed(page, {
-		'GET /v1/table': ALL_TABLES,
+		'GET /management/v1/tables': ALL_TABLES,
 		'GET /v1/namespace/%24/list': { namespaces: ['acme-wh'] },
 		'GET /v1/namespace/acme-wh/list': LISTED,
 		'POST /v1/namespace/acme-wh%24bronze/drop': {},
 		'POST /v1/namespace/acme-wh%24gold/drop': {},
 		'GET /management/v1/projects': {
-			projects: [{ project: 'acme', warehouses: [{ id: 'acme-wh' }] }],
+			projects: [
+				{
+					project: 'acme',
+					warehouses: [{ id: 'acme-wh', bucket: 'acme-wh-bucket', status: 'active' }],
+					admins: [],
+				},
+			],
 		},
 		'GET /management/v1/warehouses': {
 			warehouses: [
@@ -63,7 +65,6 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 			],
 		},
 	});
-	// The labels the namespaces carry (ADR 0211), in the mock's label store.
 	await page.request.post(`${MOCK_CATALOG}/__mock/labels`, {
 		data: {
 			bearer: token,
@@ -85,8 +86,7 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 	});
 });
 
-/** A namespace's row link, by its whole id, which the list names by its path inside its warehouse:
- *  the warehouse column beside it names the warehouse. */
+/** The link of a namespace's row, by the namespace's full id. */
 const nsLink = (page: Page, id: string) =>
 	page.getByRole('cell').getByRole('link', {
 		name: id.split('$').slice(1).join(' › '),
@@ -98,29 +98,23 @@ test('lists one sortable row per namespace with table counts and the labels each
 }) => {
 	await page.goto('/projects/acme?tab=namespaces');
 	await expect(page.getByRole('heading', { name: 'Namespaces' })).toBeVisible();
-	// One DataTable row per namespace (goal cond 4), derived from the registry ids the browser
-	// read from the catalog with this test's own bearer.
 	const bronze = page.locator('tr', { has: nsLink(page, 'acme-wh$bronze') });
-	// Each cell says its thing once: the namespace column the path inside the warehouse, the warehouse
-	// column the warehouse.
+	// The warehouse has a column of its own.
 	await expect(
 		await cellUnder(page, nsLink(page, 'acme-wh$bronze'), 'namespace'),
 	).not.toContainText('acme-wh ›');
 	await expect(bronze).toContainText('1');
-	await expect(bronze.locator('[data-slot="label-chips"]')).toHaveText('raw'); // a marker: its name
-	await expect(bronze).toContainText('acme-wh'); // its warehouse, read off its id
+	await expect(bronze.locator('[data-slot="label-chips"]')).toHaveText('raw');
+	await expect(bronze).toContainText('acme-wh');
 	const gold = page.locator('tr', { has: nsLink(page, 'acme-wh$gold') });
 	await expect(gold).toContainText('2');
 	await expect(gold.locator('[data-slot="label-chips"]')).toHaveText('owner=research');
-	// A namespace that holds no table is listed by its warehouse, so it has a row all the same (#66).
 	const silver = page.locator('tr', { has: nsLink(page, 'acme-wh$silver') });
 	await expect(silver).toContainText('0');
-	// the name links into the namespace detail view
 	await expect(nsLink(page, 'acme-wh$bronze')).toHaveAttribute(
 		'href',
 		'/projects/acme/namespaces/acme-wh%24bronze',
 	);
-	// the text search narrows the rows
 	await page.getByPlaceholder('Search namespaces…').fill('bronze');
 	await expect(nsLink(page, 'acme-wh$gold')).toHaveCount(0);
 	await expect(nsLink(page, 'acme-wh$bronze')).toBeVisible();
@@ -142,13 +136,11 @@ test('the label filter narrows the namespaces to those carrying it, in the URL',
 test('New namespace creates one in the chosen warehouse through the spec door, and lists it', async ({
 	page,
 }) => {
-	// The create is the spec's CreateNamespace on `<warehouse>$<name>`, mode Create, so a name already
-	// there is refused rather than kept; the warehouse's listing re-reads in the same flight.
+	// With the mode `Create` the catalog refuses a name that is already in use.
 	await seed(page, { 'POST /v1/namespace/acme-wh%24raw/create': { properties: {} } });
 	await page.goto('/projects/acme?tab=namespaces');
 	await page.getByRole('button', { name: 'New namespace' }).click();
 	const form = page.getByRole('form', { name: 'Create namespace' });
-	// The form says why Create waits, and a name holding the delimiter is no name of its own.
 	await expect(form.locator('#create-hint')).toHaveText('Creating needs a warehouse and a name.');
 	await form.getByLabel('Warehouse').click();
 	await page.getByRole('option', { name: 'acme-wh', exact: true }).click();
@@ -171,31 +163,26 @@ test('New namespace creates one in the chosen warehouse through the spec door, a
 	await expect(nsLink(page, 'acme-wh$raw')).toBeVisible();
 });
 
-test('drop confirms via the AlertDialog, posts the cascade behavior, and the row disappears', async ({
+test('a person drops a namespace with everything in it, and it leaves the list', async ({
 	page,
 }) => {
 	await page.goto('/projects/acme?tab=namespaces');
 	await expect(nsLink(page, 'acme-wh$bronze')).toBeVisible();
-	// The post-drop catalog, staged BEFORE the write: the drop refreshes the list in the same flight,
-	// so what the page re-renders from is the catalog's answer, never a local splice.
+	// Set before the click, because the page reads the list again as part of the drop.
 	await seed(page, {
-		'GET /v1/table': AFTER_DROP,
+		'GET /management/v1/tables': AFTER_DROP,
 		'GET /v1/namespace/acme-wh/list': AFTER_DROP_LISTED,
 	});
 	await page.getByRole('button', { name: 'Drop namespace acme-wh$bronze', exact: true }).click();
-	// The confirm is the portalled design-system AlertDialog — drive it by role, not the trigger row.
 	const dialog = page.getByRole('alertdialog');
 	await expect(dialog).toContainText('Drop namespace acme-wh$bronze');
-	await dialog.getByRole('checkbox').check(); // Cascade — bronze holds a table, Restrict would refuse
+	await dialog.getByRole('checkbox').check(); // Cascade, because `bronze` has a table.
 	await dialog.getByRole('button', { name: 'Drop', exact: true }).click();
-	// Poll (don't race the ledger) — the cascade choice is a BODY field, not a query param.
 	await expect
 		.poll(async () => await callTo(page, '/v1/namespace/acme-wh%24bronze/drop'))
 		.toMatchObject({ method: 'POST', body: { behavior: 'Cascade' } });
-	// The dialog must CLOSE after the drop — a still-open dialog keeps the destructive action armed for a
-	// second confirm-free fire (audit: major).
+	// A dialog that stayed open could send the drop again.
 	await expect(page.getByRole('alertdialog')).toHaveCount(0);
-	// The success re-load renders the post-drop catalog: bronze gone, gold intact.
 	await expect(nsLink(page, 'acme-wh$bronze')).toHaveCount(0);
 	await expect(nsLink(page, 'acme-wh$gold')).toBeVisible();
 	await expect(page.getByRole('status').filter({ hasText: 'dropped' })).toContainText(
@@ -203,15 +190,12 @@ test('drop confirms via the AlertDialog, posts the cascade behavior, and the row
 	);
 });
 
-test('an unticked confirm posts Restrict — the default must never silently cascade', async ({
-	page,
-}) => {
+test('a drop takes nothing along unless the person asked for it', async ({ page }) => {
 	await page.goto('/projects/acme?tab=namespaces');
 	await page.getByRole('button', { name: 'Drop namespace acme-wh$gold', exact: true }).click();
 	const dialog = page.getByRole('alertdialog');
 	await expect(dialog).toContainText('Drop namespace acme-wh$gold');
-	// Leave the cascade checkbox UNTICKED: the wire contract must carry Restrict (refuse-on-non-empty) —
-	// this pins the default so a mapping inversion can't silently cascade-destroy a namespace.
+	// The cascade box stays empty, so the drop must be sent as `Restrict`, which refuses a namespace that is not empty.
 	await dialog.getByRole('button', { name: 'Drop', exact: true }).click();
 	await expect
 		.poll(async () => await callTo(page, '/v1/namespace/acme-wh%24gold/drop'))
@@ -219,7 +203,52 @@ test('an unticked confirm posts Restrict — the default must never silently cas
 	await expect(page.getByRole('alertdialog')).toHaveCount(0);
 });
 
-test('cancelling the confirm never posts the drop', async ({ page }) => {
+test('a drop that would end the recovery of dropped tables is refused in its dialog, which names them', async ({
+	page,
+}) => {
+	const detail =
+		"namespace 'acme-wh$silver' is where 2 dropped object(s) in the trash would be restored: undrop them first, " +
+		'or drop the namespace with behavior=Cascade under a grace period, which keeps it restorable too';
+	await seed(page, {
+		'POST /v1/namespace/acme-wh%24silver/drop': {
+			status: 409,
+			body: {
+				type: 'https://lance.org/problems/heldintrasherror',
+				title: 'HeldInTrashError',
+				status: 409,
+				code: 3,
+				holds: ['acme-wh$silver$features', 'acme-wh$silver$features'],
+				detail,
+				error: detail,
+			},
+		},
+	});
+	await page.goto('/projects/acme?tab=namespaces');
+	await page.getByRole('button', { name: 'Drop namespace acme-wh$silver', exact: true }).click();
+	const dialog = page.getByRole('alertdialog');
+	// Someone who may skip the recovery window gets no refusal, so the loss is said before the drop.
+	await expect(dialog).toContainText(
+		'Whatever was dropped from it earlier can then no longer be restored.',
+	);
+	await dialog.getByRole('button', { name: 'Drop', exact: true }).click();
+
+	const held = dialog.getByTestId('drop-hold');
+	await expect(held).toContainText(
+		'Not dropped: 2 dropped objects can still be restored into this namespace.',
+	);
+	// Two tables of one name were dropped, and both would be lost.
+	await expect(held.getByRole('listitem')).toHaveText([
+		'acme-wh › silver › features',
+		'acme-wh › silver › features',
+	]);
+	await expect(held.getByRole('link', { name: 'the warehouse’s page' })).toHaveAttribute(
+		'href',
+		'/projects/acme/warehouses/acme-wh',
+	);
+	await expect(nsLink(page, 'acme-wh$silver')).toBeVisible();
+});
+
+test('cancelling a drop drops nothing', async ({ page }) => {
 	await page.goto('/projects/acme?tab=namespaces');
 	await page.getByRole('button', { name: 'Drop namespace acme-wh$gold', exact: true }).click();
 	await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' }).click();
@@ -260,8 +289,7 @@ test('a row offers its drop, and the header New namespace, only where the reader
 	});
 });
 
-test('a 403 drop surfaces the forbidden state and keeps the namespace listed', async ({ page }) => {
-	// Deny the drop like the catalog's FGA gate (the modify level's can_delete) does for a non-owner.
+test('a refused drop says so and keeps the namespace listed', async ({ page }) => {
 	await seed(page, {
 		'POST /v1/namespace/acme-wh%24gold/drop': { status: 403, body: { detail: 'forbidden' } },
 	});
@@ -274,13 +302,11 @@ test('a 403 drop surfaces the forbidden state and keeps the namespace listed', a
 	await expect(nsLink(page, 'acme-wh$gold')).toBeVisible();
 });
 
-test('a warehouse whose listing failed says so — it never reads as "no namespaces" (#86)', async ({
+test('a warehouse whose listing failed says so — it never reads as "no namespaces"', async ({
 	page,
 }) => {
-	// THE point of #86: this page seeds its rows from each warehouse's listing so an empty namespace
-	// is visible (#83), and a listing that could not answer must degrade LOUDLY, never into an empty
-	// array — #66's exact shape, an invisible namespace with nothing said. A deactivated warehouse
-	// answers its listing 403, and that is said by name too.
+	// Only a warehouse's listing shows its empty namespaces, so the page must say which listing failed. The catalog answers
+	// 403 for a deactivated warehouse.
 	await seed(page, {
 		'GET /v1/namespace/acme-wh/list': { status: 403, body: { detail: 'warehouse deactivated' } },
 	});
@@ -289,8 +315,7 @@ test('a warehouse whose listing failed says so — it never reads as "no namespa
 		'The namespaces of warehouse acme-wh could not be listed',
 	);
 	await expect(page.getByTestId('namespaces-partial')).toContainText('warehouse deactivated');
-	// …and the table-derived rows still render, because the degrade is PARTIAL, not a blank page:
-	// what is lost is only the empty namespaces, which is exactly what the banner says.
+	// Namespaces that have tables are still listed.
 	await expect(nsLink(page, 'acme-wh$bronze')).toBeVisible();
 	await expect(nsLink(page, 'acme-wh$silver')).toHaveCount(0);
 });

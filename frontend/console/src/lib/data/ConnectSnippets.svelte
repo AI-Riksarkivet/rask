@@ -1,7 +1,5 @@
 <script lang="ts">
-	// "Connect your compute": what a pipeline on its own engine runs to reach this table or namespace
-	// through the catalog's Lance REST namespace, in pylance and in LanceDB. The bearer is read from the environment,
-	// so the page holds and shows no secret, and the storage credential is the one the catalog vends.
+	// The Connect tab: a pylance and a LanceDB snippet that open this table or namespace.
 	import * as CodeBlock from '@ui-kit/core/code-block';
 	import { auth } from '#lib/auth.svelte.ts';
 	import { CATALOG_API } from '#lib/upstreams.ts';

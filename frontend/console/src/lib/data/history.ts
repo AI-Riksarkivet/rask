@@ -1,12 +1,7 @@
-// #113 the pure core of the commit log: how a Lance transaction row reads as "what changed". Kept out of
-// the component so each rule is testable through the DOM without a live catalog — and so the honesty rules
-// (never claim 0, never reinterpret a naive timestamp) live in one place.
+// How a row of a table's commit log reads as "what changed".
 import type { HistoryRow } from './catalog';
 
-/** The tone of an operation chip. Lance's operation names, mapped onto the palette the reference console
- * uses for the same idea (`SnapshotCompare.vue` — append green, delete red, overwrite amber, merge info,
- * compact/rewrite teal); `unknown` is the honest tone for a transaction we could not read or an operation
- * Lance added after this table was written. */
+/** The colour of an operation's chip. */
 export type OpTone = 'append' | 'delete' | 'rewrite' | 'schema' | 'index' | 'restore' | 'unknown';
 
 const OP_TONES: Record<string, OpTone> = {
@@ -24,14 +19,13 @@ const OP_TONES: Record<string, OpTone> = {
 	datareplacement: 'rewrite',
 };
 
-/** Tone for a Lance operation name. Unrecognised (or null) → `unknown`, never a confident colour. */
+/** `unknown` for a transaction that could not be read and for an operation a later Lance adds. */
 export function opTone(operation: string | null | undefined): OpTone {
 	if (!operation) return 'unknown';
 	return OP_TONES[operation.toLowerCase()] ?? 'unknown';
 }
 
-/** The row's own columns, and the commit the catalog recorded behind it — everything else on the wire is
- * transaction DETAIL and belongs in "what changed" plus the raw-field expander. */
+/** The keys the log has a column for; every other key is a detail of the transaction. */
 const ROW_KEYS = new Set([
 	'version',
 	'timestamp',
@@ -42,14 +36,12 @@ const ROW_KEYS = new Set([
 	'run_id',
 ]);
 
-/** One piece of the "what changed" cell. `mono` marks values that are the caller's own text (a predicate,
- * an index name) — those are shown verbatim, never paraphrased. */
+/** One piece of the "what changed" cell, in monospace where it is a value such as a predicate. */
 export type ChangeBit = { text: string; mono?: boolean };
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-/** How many of a list-valued detail field the wire reported: the catalog collapses fragment/index lists to
- * a count, but an older/newer backend may send the list itself — accept both rather than render `[object]`. */
+/** A detail's count: the catalog sends a list's length; a list is counted here. */
 function count(value: unknown): number | null {
 	if (typeof value === 'number' && Number.isFinite(value)) return value;
 	if (Array.isArray(value)) return value.length;
@@ -61,8 +53,7 @@ function text(value: unknown): string | null {
 	return null;
 }
 
-/** The names inside a `new_indices` / `removed_indices` detail field, when the backend sends objects rather
- * than a count. */
+/** The index names in a detail, when it is a list. */
 function indexNames(value: unknown): string[] {
 	if (!Array.isArray(value)) return [];
 	return value
@@ -76,15 +67,8 @@ function indexNames(value: unknown): string[] {
 		.filter((name) => name !== '');
 }
 
-/** "What changed", derived from the KEYS PRESENT on the row — never from a per-operation switch.
- *
- * Two honesty rules are enforced here and pinned by the e2e:
- *  - a numeric detail of 0 is not a statement. `fields_modified: 0` comes back on an Update that demonstrably
- *    did modify a column (the backend's own integration test refuses to pin it), and `-0 removed` is noise,
- *    so zeros are dropped rather than rendered.
- *  - the delete predicate is shown exactly as the caller wrote it, in mono. It is the single most useful
- *    field in the log; a "Delete happened" row without it is not an answer.
- */
+/** What a version changed, read from whichever details the row carries. A zero is left out: Lance reports
+ * `fields_modified: 0` for an update that did change a column. */
 export function summarizeChange(row: HistoryRow): ChangeBit[] {
 	const bits: ChangeBit[] = [];
 	const push = (text: string, mono = false) => bits.push(mono ? { text, mono } : { text });
@@ -96,11 +80,9 @@ export function summarizeChange(row: HistoryRow): ChangeBit[] {
 	const mode = text(detail.update_mode);
 	if (mode) push(mode);
 
-	// Restore's target version. The catalog does not send it yet (reported: adding `version` to its detail
-	// whitelist would OVERWRITE the row's own version — it needs a distinct key), so this renders as soon as
-	// a `restored_from` arrives and stays silent, not wrong, until then.
+	// The version a `Restore` brought back; the row's own `version` is the new one it made.
 	const restored = count(detail.restored_from);
-	if (restored !== null) push(`→ v${restored}`, true);
+	if (restored !== null) push(`restored v${restored}`);
 
 	const fields = count(detail.fields_modified);
 	if (fields !== null && fields > 0) push(`${plural(fields, 'field')} rewritten`);
@@ -131,43 +113,32 @@ export function summarizeChange(row: HistoryRow): ChangeBit[] {
 	return bits;
 }
 
-/** Every transaction field the wire carried for this version, uninterpreted, in wire order — the escape
- * hatch behind the summary, and what keeps the view forward-compatible with fields the backend adds. */
+/** Every detail of the transaction as the catalog sent it. */
 export function rawFields(row: HistoryRow): { key: string; value: string }[] {
 	return Object.entries(row as Record<string, unknown>)
 		.filter(([key]) => !ROW_KEYS.has(key))
 		.map(([key, value]) => ({ key, value: value === null ? 'null' : String(value) }));
 }
 
-/** Whether this row is a schema change, for the "schema changes only" filter. `schema_set` covers the create;
- * Lance's `Project` (a column drop) and `Merge` (a column add) are schema changes that carry `schema`, not
- * `new_schema`, and the catalog currently reports `schema_set: false` for both (reported). Treating the two
- * operation names as schema changes keeps the filter honest against today's backend. */
-export function isSchemaChange(row: HistoryRow): boolean {
-	if (row.schema_set === true) return true;
-	const op = (row.operation ?? '').toLowerCase();
-	return op === 'project' || op === 'merge';
-}
-
-/** A commit time from the log as epoch ms, when it names its offset (`Z` or `±hh:mm`); `null` otherwise. A
- * time without one is the writing process's local clock, which `new Date()` would reread as the browser's,
- * so it is never parsed and only shown verbatim. */
+/** A commit time as epoch ms, or `null` when it names no offset. Show such a time as it is written: it is the
+ * writer's clock, and `Date` would read it as the browser's. */
 export function committedAt(timestamp: string | null | undefined): number | null {
 	if (!timestamp || !/(Z|[+-]\d{2}:?\d{2})$/.test(timestamp)) return null;
 	const ms = Date.parse(timestamp);
 	return Number.isNaN(ms) ? null : ms;
 }
 
-/** One row of a table's commit log: a version the format reports, its transaction and the commit the
- *  catalog recorded behind it, as one page of the log answered. */
+/** One row of the commit log as it is shown. */
 export type LogRow = {
 	version: number;
 	txn: HistoryRow;
+	/** Epoch ms, or `null` when the time names no offset. */
 	committed: number | null;
+	/** The time as written, when it names no offset. */
 	naive: string | null;
-	/** Who committed it, as the catalog recorded the verified caller; `null` where none is recorded. */
+	/** Who committed it; `null` where the catalog recorded nobody. */
 	author: string | null;
-	/** The job and run its writer named; `null` where it named none. */
+	/** The job and run the writer named. */
 	job: string | null;
 	jobNamespace: string | null;
 	runId: string | null;

@@ -6,23 +6,16 @@
 	import { mergeProps } from 'bits-ui';
 	import type { PageNav, PageNavGroup, PageNavLeaf } from './nav-config.ts';
 
-	// The console's routes, in sections, all soft navigations inside one router.
+	// The sidebar's rows, in groups.
 	let { pathname = '', nav = null }: { pathname?: string; nav?: PageNav | null } = $props();
 
-	// The RAIL's own collapse state. Load-bearing for `groupOpen` below: in icon mode a collapsed
-	// group renders NOTHING — `Collapsible.Content` does not mount its items — so the icons vanish,
-	// and the label you would click to get them back is itself hidden by `group-data-[collapsible=icon]`.
-	// The rail would then show a gap where a section is, with no way to recover it.
 	const sidebar = useSidebar();
 
-	/** The groups the reader collapsed or opened by hand, by label: their choice holds until they
-	 *  change it, including while they navigate. */
+	/** By label, the groups that the reader opened or closed. */
 	let chosen = $state<Record<string, boolean>>({});
 
-	/** A group is open as the reader left it; until they choose, when it is not declared collapsed or
-	 *  holds the active route. Always open while the rail is collapsed to icons, where "closed" would
-	 *  mean the section's icons are simply absent. */
 	function groupOpen(group: PageNavGroup, p: string): boolean {
+		// Collapsed to icons, the sidebar hides the headings, so a closed group could not be opened again.
 		if (sidebar.state === 'collapsed') return true;
 		const choice = group.label === undefined ? undefined : chosen[group.label];
 		return choice ?? (!group.defaultCollapsed || holdsActive(group.items, p));
@@ -32,7 +25,7 @@
 		return items.some((i) => isActive(i, p));
 	}
 
-	/** Each distinct reason a group's rows cannot be opened, said once under the group. */
+	/** Why rows are disabled, each reason once; they are printed under the group. */
 	function refusals(items: PageNavLeaf[]): string[] {
 		return [...new Set(items.flatMap((i) => (i.unavailable ? [i.unavailable] : [])))];
 	}
@@ -40,13 +33,10 @@
 	const uid = $props.id();
 	const noteId = (group: number, reason: number) => `${uid}-refusal-${group}-${reason}`;
 
-	/** The mobile sheet closes once the reader picks a page in it. */
 	function picked(): void {
 		if (sidebar.isMobile) sidebar.setOpenMobile(false);
 	}
 
-	/** Active if the leaf matches, or any of its children do (so a parent highlights and expands
-	 *  while you are inside it). */
 	function isActive(leaf: PageNavLeaf, p: string): boolean {
 		return leaf.match(p) || (leaf.children?.some((c) => c.match(p)) ?? false);
 	}
@@ -58,10 +48,7 @@
 	describedBy: string | undefined,
 )}
 	{#if leaf.unavailable}
-		<!-- SHOWN, not hidden — and not a link. A <span> rather than a disabled <a>: an anchor with an
-		     href is reachable by keyboard and by paste however it is styled, and this must not navigate
-		     to a page that cannot render. `aria-disabled`, and the reason as its description: the
-		     group's note below the rows, which a pointer, a keyboard and a touch all reach. -->
+		<!-- A link with `aria-disabled` could still be followed. -->
 		<span
 			{...props}
 			aria-disabled="true"
@@ -103,8 +90,6 @@
 						{/snippet}
 					</Sidebar.MenuButton>
 					{#if leaf.children?.length && !leaf.unavailable}
-						<!-- Sub-routes stay mounted but collapse with the parent, so the rail keeps a stable
-					     height while you move around inside a section. -->
 						<Collapsible.Root open={isActive(leaf, pathname)}>
 							<Collapsible.Content>
 								<Sidebar.MenuSub>
@@ -126,7 +111,7 @@
 		{/each}
 	</Sidebar.Menu>
 	{#each notes as note, index (note)}
-		<!-- The icon rail has no room for it: there the row's tooltip carries the same reason. -->
+		<!-- Collapsed to icons, the row's tooltip says this instead. -->
 		<p
 			id={noteId(groupIndex, index)}
 			data-slot="sidebar-refusal"
@@ -140,7 +125,6 @@
 {#if nav}
 	{#each nav.groups as group, index (group.label ?? `rows-${index}`)}
 		{#if group.label === undefined}
-			<!-- Rows with no heading: the top of the rail, above every labelled section. -->
 			<Sidebar.Group>
 				<Sidebar.GroupContent>
 					{@render rows(group.items, index)}
@@ -149,7 +133,7 @@
 		{:else}
 			{@const label = group.label}
 			{@const open = groupOpen(group, pathname)}
-			<!-- A closed group that holds the page you are on says so on its heading. -->
+			<!-- Marks the heading of a closed group that holds the current page. -->
 			{@const marked = !open && holdsActive(group.items, pathname)}
 			<Collapsible.Root
 				{open}
@@ -159,7 +143,6 @@
 				<Sidebar.Group>
 					<Sidebar.GroupLabel>
 						{#snippet child({ props })}
-							<!-- mergeProps joins the label's classes with the mark's. -->
 							<Collapsible.Trigger
 								{...mergeProps(props, {
 									'data-active': marked,

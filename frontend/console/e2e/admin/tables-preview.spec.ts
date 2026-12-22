@@ -3,13 +3,8 @@ import { Binary, Int32, Table, Utf8, tableToIPC, vectorFromArray } from 'apache-
 import { mockMe, signIn, TOKEN } from './session';
 import { MOCK_CATALOG } from './ports';
 
-// Hermetic PREVIEW-tab coverage (goal cond 5): the tab posts a spec `QueryTable` ({"k": N, "vector": {}})
-// to the catalog's /v1/table/{id}/query and parses the Arrow-IPC FILE response with apache-arrow.
-// The fixture bytes here are REAL Arrow (built with the same library), so the parse path — schema
-// extraction, typed headers, BigInt/blob cells — is exercised, not mocked around.
-//
-// The query route answers Arrow bytes to a browser POST this file intercepts. The detail aggregate
-// the tab hangs off is a `query` over six catalog reads, which are seeded on the mock catalog.
+// A table's Preview tab. It asks the catalog for the first rows, which come as an Arrow IPC file. Here apache-arrow builds
+// that file.
 
 const json = (route: Route, body: unknown, status = 200) =>
 	route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
@@ -17,11 +12,11 @@ const json = (route: Route, body: unknown, status = 200) =>
 const TABLE = 'db1%24t';
 const ABSENT = { status: 404, body: { detail: 'none' } };
 
-/** describe gates the page; every other part is genuinely absent here (404 → null). */
+/** Without `describe` the page shows nothing. Its other reads may answer 404. */
 const DETAIL_ROUTES: Record<string, unknown> = {
 	[`POST /v1/table/${TABLE}/describe`]: {
 		version: 1,
-		schema: { fields: [{ name: 'id', type: 'int32', nullable: false }] },
+		schema: { fields: [{ name: 'id', type: { type: 'int32' }, nullable: false }] },
 	},
 	[`POST /v1/table/${TABLE}/stats`]: ABSENT,
 	[`POST /v1/table/${TABLE}/tags/list`]: ABSENT,
@@ -34,8 +29,6 @@ const DETAIL_ROUTES: Record<string, unknown> = {
 	},
 };
 
-// Three rows: an int column, a string column, and a binary (blob) column whose cells must render
-// as the honest "<blob 2 KiB>" size badge, never inline bytes.
 function arrowFixture(): Buffer {
 	const table = new Table({
 		id: vectorFromArray([1, 2, 3], new Int32()),
@@ -67,7 +60,6 @@ test.beforeEach(async ({ context, page }, testInfo) => {
 	queryResponse = arrowFixture();
 	await signIn(context, { token });
 	await mockMe(page);
-	await page.route('**/api/datasets/**/producers', (route) => json(route, { producers: [] }));
 	await page.route('**/api/catalog/v1/table/*/query', (route) => {
 		queryBody = route.request().postDataJSON() as Record<string, unknown>;
 		return route.fulfill({
@@ -84,13 +76,11 @@ test('the preview tab posts a k-row query and renders the typed grid from real A
 }) => {
 	await page.goto('/projects/acme/tables/db1%24t');
 	await page.getByRole('tab', { name: 'preview' }).click();
-	// the catalog door contract: the browser sends ONLY the row budget
+	// An empty `vector` asks for the first `k` rows.
 	await expect.poll(() => queryBody).toEqual({ k: 50, vector: {} });
 	const section = page.getByRole('region', { name: 'Preview' });
-	// typed headers: column name + its Arrow type from the parsed schema
 	await expect(section.getByRole('columnheader', { name: /id/ })).toContainText('Int32');
 	await expect(section.getByRole('columnheader', { name: /name/ })).toContainText('Utf8');
-	// plain cells render values; the string column arrives verbatim
 	await expect(section.getByRole('cell', { name: 'alpha' })).toBeVisible();
 	await expect(section.getByRole('cell', { name: 'gamma' })).toBeVisible();
 });
@@ -99,7 +89,7 @@ test('blob cells render the honest size chip, never raw bytes (goal cond 5)', as
 	await page.goto('/projects/acme/tables/db1%24t');
 	await page.getByRole('tab', { name: 'preview' }).click();
 	const section = page.getByRole('region', { name: 'Preview' });
-	// 2048 B → 2 KiB, 512 B → 512 B: binary units under their binary names; the bytes stay opaque
+	// Bytes are shown by their size alone.
 	await expect(section.getByText('<blob 2 KiB>')).toBeVisible();
 	await expect(section.getByText('<blob 512 B>')).toBeVisible();
 });
@@ -114,6 +104,47 @@ test('a changed row limit reloads with the new budget', async ({ page }) => {
 	await expect.poll(() => queryBody).toEqual({ k: 5, vector: {} });
 });
 
+test('a table with large rows is read again with the rows that fit, and any other refusal gives the catalog’s reason', async ({
+	page,
+}) => {
+	const refusal = (detail: string, members: Record<string, unknown> = {}) => ({
+		type: 'https://lance.org/problems/invalidinputerror',
+		title: 'InvalidInputError',
+		status: 400,
+		code: 13,
+		detail,
+		error: detail,
+		...members,
+	});
+	const asked: number[] = [];
+	await page.route('**/api/catalog/v1/table/*/query', (route) => {
+		const { k } = route.request().postDataJSON() as { k: number };
+		asked.push(k);
+		if (k === 7) return json(route, refusal('the filter names no column'), 400);
+		if (k === 8) return json(route, { detail: 'unavailable' }, 503);
+		return k > 3
+			? json(route, refusal(`k = ${k} rows are too many`, { rows_that_fit: 3 }), 400)
+			: route.fallback();
+	});
+	await page.goto('/projects/acme/tables/db1%24t?tab=preview');
+	const section = page.getByRole('region', { name: 'Preview' });
+	await expect(section.getByRole('cell', { name: 'gamma' })).toBeVisible();
+	await expect(section.getByTestId('preview-fitted')).toHaveText(
+		'This table’s rows are large: only 3 rows fit in one answer.',
+	);
+	expect(asked).toEqual([50, 3]);
+
+	const limit = section.getByLabel('Preview row limit');
+	await limit.fill('7');
+	await section.getByRole('button', { name: 'Load' }).click();
+	await expect(section.getByText('the filter names no column')).toBeVisible();
+	await expect(section.getByText('did not answer')).toHaveCount(0);
+	await limit.fill('8');
+	await section.getByRole('button', { name: 'Load' }).click();
+	await expect(section.getByText('The catalog did not answer (HTTP 503).')).toBeVisible();
+	expect(asked).toEqual([50, 3, 7, 8]);
+});
+
 test('an empty table states the honest empty message', async ({ page }) => {
 	queryResponse = emptyFixture();
 	await page.goto('/projects/acme/tables/db1%24t');
@@ -124,7 +155,7 @@ test('an empty table states the honest empty message', async ({ page }) => {
 });
 
 test('a 403 preview renders the reader-denied state (never an empty grid)', async ({ page }) => {
-	// A later page.route wins over the beforeEach one — deny like the catalog's can_read_data gate.
+	// Playwright asks the route added last first, so this one replaces the one in `beforeEach`.
 	await page.route('**/api/catalog/v1/table/*/query', (route) =>
 		json(route, { detail: 'forbidden' }, 403),
 	);
@@ -148,10 +179,4 @@ test('a non-Arrow body surfaces the parse-drift error instead of lying', async (
 	await expect(
 		page.getByRole('status').filter({ hasText: /preview response is not readable Arrow IPC/ }),
 	).toBeVisible();
-});
-
-test('?tab=preview deep-links straight onto the tab', async ({ page }) => {
-	await page.goto('/projects/acme/tables/db1%24t?tab=preview');
-	await expect(page.getByRole('tab', { name: 'preview' })).toHaveAttribute('aria-selected', 'true');
-	await expect.poll(() => queryBody).toEqual({ k: 50, vector: {} });
 });

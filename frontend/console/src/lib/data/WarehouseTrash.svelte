@@ -1,9 +1,6 @@
 <script lang="ts">
-	/**
-	 * A warehouse's trash: each recoverable drop under it that the caller holds a grant on, as the
-	 * catalog's trash listing answers it, with an Undrop for each one short of its deadline. Restoring is
-	 * the only act offered: ending a record or releasing its bytes is maintenance's, past the deadline.
-	 */
+	/** The dropped tables and namespaces of a warehouse that the caller holds a grant on, each with an Undrop until its
+	 *  deadline. */
 	import { Undo2 } from '@lucide/svelte';
 	import * as Alert from '@ui-kit/core/alert';
 	import { Badge } from '@ui-kit/core/badge';
@@ -22,14 +19,13 @@
 	const trashRead = $derived(fetchWarehouseTrash(warehouse));
 	const answer = $derived(trashRead.current);
 
-	/** What tells one row from every other, across warehouses. An entry's uuid does, and a record that
-	 *  names none (the catalog answers `uuid: ""` for it) is told apart by its place in the listing. */
+	/** The catalog answers `uuid: ""` for a record that has none; the key then takes its place in the listing. */
 	const rowKey = (entry: TrashEntry, at: number): string =>
 		`${warehouse} ${entry.uuid || `${entry.kind} ${entry.id} ${at}`}`;
 
 	/** The row whose undrop is out; one at a time. */
 	let restoring = $state<string | null>(null);
-	/** The catalog's `detail` for each row whose undrop it refused. */
+	/** By row. */
 	let refusals = $state<Record<string, string>>({});
 
 	async function undrop(entry: TrashEntry, row: string): Promise<void> {
@@ -37,7 +33,7 @@
 		restoring = row;
 		const { [row]: _previous, ...others } = refusals;
 		refusals = others;
-		// The read of the warehouse the undrop came from: the page may show another by the time it is answered.
+		// The page may show another warehouse by the time this undrop is answered.
 		const listing = trashRead;
 		const uuid = entry.uuid === '' ? undefined : entry.uuid;
 		try {

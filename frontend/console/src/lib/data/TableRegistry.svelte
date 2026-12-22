@@ -1,15 +1,9 @@
 <script lang="ts">
 	import Link from '#lib/Link.svelte';
-	// A project's tables (the Tables tab of its Overview), or every table the reader is answered with
-	// its project beside it (the workbench's Tables panel), on the design system's DataTable: each
-	// table's name, namespace, rows, size and last change, sortable, 25 a page, with a text search and
-	// a LABEL filter (the labels each table carries, ADR 0211). The warehouse every row shares is said
-	// once above the list rather than in each row.
+	// A project's tables, or with `project={null}` the first tables the reader may see, which a search or a label narrows.
 	//
-	// Rows, size and last change are no listing's: each is read per table (`readTableFigures`: the
-	// spec's stats and the newest entry of the commit log), for the rows on the page shown, through one
-	// queue of at most four tables at once. Sorting by one of them reads the figures of every row the
-	// filters keep, through the same queue, and rows whose figures are not read yet sort last.
+	// No listing holds a table's rows, size and last change, so they are read per table, for the page shown. A sort by
+	// one of them reads up to `FIGURE_SORT_LIMIT` tables, and a table whose figures are not read sorts last.
 	import {
 		createSvelteTable,
 		DataTable,
@@ -35,9 +29,11 @@
 	import { Spinner } from '@ui-kit/core/spinner';
 	import { formatBytes, formatZoned } from '@ui-kit/core/utils';
 	import type { ApiResult } from '#lib/api/client.ts';
-	import { fetchTables } from './remote/catalog.api';
+	import { fetchTables, type FoundTables } from './remote/catalog.api';
 	import TableDeclareForm from './TableDeclareForm.svelte';
 	import { projectOf } from './project-of.ts';
+	import { joinTables } from './warehouse-lists.ts';
+	import { SettledText } from '#lib/settled-text.svelte.ts';
 	import { namespaceHref, tableHref } from '#lib/scope.ts';
 	import { ProjectIndexRead } from './project-index.svelte.ts';
 	import RowDrawer from './RowDrawer.svelte';
@@ -52,48 +48,71 @@
 	import { commitTick, liveRead } from '#lib/live/tick.svelte.ts';
 	import { readTableFigures, type TableFigures } from './table-figures.ts';
 
-	/** How many tables a page lists. */
 	const PAGE_SIZE = 25;
 
-	// Seeded from the shared read instance: a registry mounted again (the workbench remounts a panel
-	// whenever its tab is shown) paints the last rows read at once, and `load` refreshes them.
-	const lastRead = fetchTables().current;
-	let tables = $state<string[] | null>(lastRead?.ok ? [...lastRead.data.tables].sort() : null);
-	let lastStatus = $state(lastRead?.ok ? 200 : 0);
-	let settled = $state(lastRead !== undefined); // distinguishes "still loading" (0, unsettled) from a network error (0, settled)
-
-	/** The project whose tables the registry lists, or `null` for every table the reader is answered,
-	 *  each with its project. Narrowing to a project is a view over the rows the catalog already
-	 *  answered within the reader's grants, never a boundary. */
 	let {
 		project: scope,
+		warehouses = [],
 		label: labelFilter,
 		onlabelchange,
 		frame = 'page',
 	}: {
 		project: string | null;
-		/** The label the rows are filtered to (`''`: any label), held by whoever mounts the registry. */
+		/** The project's warehouses, by id. */
+		warehouses?: readonly string[];
+		/** The label the rows are filtered to; `''` for any. */
 		label: string;
 		onlabelchange: (label: string) => void;
-		/** Where the registry is drawn: a section of its project's page, or a workbench panel (the
-		 *  panel's whole width, with a slim inset). */
+		/** `panel` for the workbench. */
 		frame?: 'page' | 'panel';
 	} = $props();
 
-	// Each row's project, its warehouse's (the first segment of its id).
+	/** How many tables are listed where they are not a project's. */
+	const FIRST = 100;
+
+	const search = new SettledText();
+	/** The text a project's rows are filtered to; without a project the catalog searches. */
+	let globalFilter = $state('');
+
+	const lists = $derived(
+		scope === null
+			? [{ q: search.settled || undefined, label: labelFilter || undefined, enough: FIRST }]
+			: warehouses.map((warehouse) => ({ warehouse })),
+	);
+	const listsKey = $derived(JSON.stringify(lists));
+
+	const namesOf = (found: FoundTables): string[] => found.tables.map((t) => t.name).sort();
+
+	// The workbench mounts this again each time its tab is shown, so it starts with the last rows read.
+	const lastRead = untrack(() => joinTables(lists.map((list) => fetchTables(list).current)));
+	let tables = $state<string[] | null>(lastRead?.ok ? namesOf(lastRead.data) : null);
+	let more = $state(lastRead?.ok === true && lastRead.data.more);
+	let lastStatus = $state(lastRead?.ok ? 200 : 0);
+	let settled = $state(lastRead !== undefined); // `lastStatus` is 0 both before the first answer and after a network error
+	/** The `listsKey` that `tables` answers. */
+	let answeredKey = $state(untrack(() => listsKey));
+
 	const projects = new ProjectIndexRead();
 
 	const unauthorized = $derived(tables === null && lastStatus === 401);
 	const offline = $derived(tables === null && settled && lastStatus !== 401);
 
+	/** Whether the rows on screen still answer an earlier search or label. */
+	const answering = $derived(listsKey !== answeredKey);
+	const emptyMessage = $derived.by(() => {
+		if (search.settled)
+			return `No table you can see has “${search.settled}” in its name${labelFilter ? ` and carries the label ${labelFilter}` : ''}.`;
+		return labelFilter
+			? `No table you can see carries the label ${labelFilter}.`
+			: 'No tables visible to you. The list holds only the tables you have access to: ask a project admin for access, or declare one.';
+	});
+
 	let declaring = $state(false);
 
-	/** The labels each listed table carries, read per project the caller can see (ADR 0211). */
 	const labels = new LabelIndexRead();
 
-	/** Each table's figures once read: its answer, or `'reading'` while the read is out. */
 	const figures = new SvelteMap<string, ApiResult<TableFigures> | 'reading'>();
-	/** The tables whose figures were asked since the list was last read. Plain: asking renders nothing. */
+	/** The tables whose figures were asked for since the list was last read. */
 	let asked = new Set<string>();
 
 	function askFigures(ids: readonly string[]): void {
@@ -107,41 +126,51 @@
 		});
 	}
 
-	async function load(): Promise<void> {
-		const [res] = await Promise.all([fetchTables(), projects.load()]);
+	async function loadTables(): Promise<void> {
+		const key = listsKey;
+		const res = joinTables(await Promise.all(lists.map((list) => fetchTables(list))));
+		// Another search or label was picked meanwhile, and its own reading is under way.
+		if (res === undefined || key !== listsKey) return;
 		settled = true;
-		void labels.load(projects.visible.state);
 		if (res.ok) {
-			// A copy + sort, not toSorted() — the latter is ES2023, above the repo's Safari-16 floor.
-			tables = [...res.data.tables].sort();
+			tables = namesOf(res.data);
+			more = res.data.more;
 			lastStatus = 200;
-			// A commit may have changed any table's figures: those on screen are read again, each once,
-			// and the last answer stays painted until the new one lands.
-			asked = new Set();
+			// A commit may have changed any table, so the figures on screen are read again.
+			if (key === answeredKey) asked = new Set();
 		} else {
-			lastStatus = res.status; // status 0 (offline/timeout) now reads as offline, not a stuck spinner
+			// The rows of another search would read as this one's.
+			if (key !== answeredKey) tables = null;
+			lastStatus = res.status;
 		}
+		answeredKey = key;
 	}
 
-	// The COMMIT cursor, not the catalog control feed: the control feed is estate-admin only (a terminal
-	// 403 for everyone else), while this registry is for any signed-in user — and a table appearing is a
-	// commit the catalog announces (it records its creator on one), so the feed, judged per caller, sees it.
-	// A transient failure keeps the last-good rows and re-reads on the next advance, so "retrying" is
-	// still honest.
-	liveRead(commitTick, () => load());
+	async function loadLabels(): Promise<void> {
+		await (scope === null ? projects.load() : projects.visible.load());
+		void labels.load(projects.visible.state);
+	}
+
+	// The commit feed, because only an estate admin may read the control feed.
+	liveRead(
+		commitTick,
+		() => loadTables(),
+		() => listsKey,
+	);
+	liveRead(commitTick, () => loadLabels());
 
 	type Row = {
 		id: string;
 		namespace: string;
 		labels: Labels;
 		project: string | null;
-		/** Each `undefined` while not read, so a sort by it puts the row last. */
+		/** The figures are `undefined` until read, which sorts the row last. */
 		rows: number | undefined;
 		bytes: number | undefined;
 		modified: number | undefined;
 	};
 
-	/** A commit time as a sortable instant; one with no offset is not read as local time. */
+	/** A commit's time in milliseconds; undefined without an offset, because `Date.parse` would read it as local time. */
 	const instant = (at: string | null): number | undefined => {
 		if (at === null || !/(Z|[+-]\d\d:?\d\d)$/.test(at)) return undefined;
 		const ms = Date.parse(at);
@@ -153,19 +182,11 @@
 			id,
 			namespace: parentNamespace(id),
 			labels: labels.of('table', id),
-			project: projects.index ? projectOf(projects.index, id) : null,
+			project: scope ?? (projects.index ? projectOf(projects.index, id) : null),
 		})),
 	);
-	// A project's rows are known once each row's project is: while the index loads the list is
-	// loading, and when it failed the list says why rather than showing every row, or none.
-	const indexWaits = $derived(scope !== null && projects.state.kind === 'loading');
-	const indexFailure = $derived(
-		scope !== null && projects.state.kind === 'failed' ? projects.state.reason : null,
-	);
 	const keptRows = $derived(
-		baseRows.filter(
-			(r) => (!labelFilter || labelFilter in r.labels) && (scope === null || r.project === scope),
-		),
+		scope === null ? baseRows : baseRows.filter((r) => !labelFilter || labelFilter in r.labels),
 	);
 	const rows = $derived(
 		keptRows.map((r): Row => {
@@ -179,27 +200,21 @@
 			};
 		}),
 	);
-	/** Where a row's page is: under the project listed, or under the row's own project. */
-	const rowScope = (row: Row): string | null => scope ?? row.project;
 
-	/** The warehouse every listed table lies in, said once above the list; `null` when they differ. */
+	/** The warehouse of every table listed; `null` when they differ or more tables may follow. */
 	const sharedWarehouse = $derived.by(() => {
 		const all = new Set(keptRows.map((r) => warehouseOf(r.id)));
-		return all.size === 1 ? ([...all][0] ?? null) : null;
+		return all.size === 1 && !more ? ([...all][0] ?? null) : null;
 	});
-	/** A namespace as its row shows it: inside the shared warehouse, or whole. */
 	const namespaceLabel = (ns: string): string =>
 		sharedWarehouse !== null && pathInWarehouse(ns) !== '' ? pathInWarehouse(ns) : catalogPath(ns);
 
 	let sorting = $state<SortingState>([]);
-	let globalFilter = $state('');
 	let pagination = $state<PaginationState>({ pageIndex: 0, pageSize: PAGE_SIZE });
 	function toFirstPage(): void {
 		pagination = { ...pagination, pageIndex: 0 };
 	}
 
-	// Goal cond 8: a row click opens the table's drawer; a click on a link in the row is the link's
-	// (the data table leaves a click on a control to the control).
 	let drawerOpen = $state(false);
 	let drawerRow = $state<Row | null>(null);
 	function openDrawer(row: Row): void {
@@ -207,7 +222,6 @@
 		drawerOpen = true;
 	}
 
-	/** The figure columns: their values are read per table, so a sort by one reads every kept row's. */
 	const FIGURE_COLUMNS = new Set(['rows', 'size', 'modified']);
 	const FIGURE_HEAD = 'w-32 text-right';
 	const FIGURE_CELL = 'text-right tabular-nums';
@@ -270,7 +284,6 @@
 		},
 	];
 
-	// A project's own list names no project in each row.
 	const columns = $derived(
 		scope === null ? allColumns : allColumns.filter((c) => c.id !== 'project'),
 	);
@@ -286,10 +299,10 @@
 				return sorting;
 			},
 			get globalFilter() {
-				return globalFilter;
+				return scope === null ? '' : globalFilter;
 			},
-			// Never past the last page, whatever moved the rows under it (a search, a re-list, the label filter
-			// from the URL, the page size): the rows before paging read no pagination, so this reads no cycle.
+			// Never past the last page, since the rows can shrink under it. `getPrePaginationRowModel` does not read
+			// the pagination, so this is no cycle.
 			get pagination() {
 				const last = Math.max(
 					0,
@@ -298,8 +311,7 @@
 				return pagination.pageIndex > last ? { ...pagination, pageIndex: last } : pagination;
 			},
 		},
-		// The page is the reader's: a figure that lands re-sorts the rows (`data` changes) and keeps it. Only the
-		// reader's own sort, search or label filter goes back to the first page.
+		// Each figure that is read changes `data`, which would otherwise send the reader back to the first page.
 		autoResetPageIndex: false,
 		onSortingChange: (u) => {
 			sorting = typeof u === 'function' ? u(sorting) : u;
@@ -309,7 +321,7 @@
 			globalFilter = typeof u === 'function' ? u(globalFilter) : u;
 			toFirstPage();
 		},
-		// An updater steps from the page shown, the clamped one, not from an index past the end.
+		// From the table's state, which is never past the last page.
 		onPaginationChange: (u) =>
 			(pagination = typeof u === 'function' ? u(table.getState().pagination) : u),
 		getCoreRowModel: getCoreRowModel(),
@@ -319,12 +331,10 @@
 	});
 
 	const sortedByFigure = $derived(sorting.some((s) => FIGURE_COLUMNS.has(s.id)));
-	/** How many tables a sort by rows, size or last modified reads the figures of: the first this many the filters
-	 *  keep, in name order. Past it the sort covers only those, and the list says so; the rest sort last. */
+	/** How many tables a sort by a figure reads, in name order. The rest sort last, and the list says so. */
 	const FIGURE_SORT_LIMIT = 200;
 	const kept = $derived(table.getFilteredRowModel().rows.length);
-	/** The tables whose figures the list needs: the page shown, or, under a figure sort, the first
-	 *  `FIGURE_SORT_LIMIT` kept rows. */
+	/** The tables whose figures are needed. */
 	const wanted = $derived(
 		sortedByFigure
 			? table
@@ -334,7 +344,7 @@
 			: table.getRowModel().rows.map((r) => r.original.id),
 	);
 	$effect(() => askFigures(wanted));
-	/** Under a figure sort, the tables past the bound are never read: their cells say so, not "reading". */
+	/** A table outside this is never read, and its cells say so. */
 	const read = $derived(new Set(wanted));
 	const unread = $derived(
 		sortedByFigure ? wanted.filter((id) => figures.get(id) === 'reading').length : 0,
@@ -342,11 +352,9 @@
 </script>
 
 {#snippet tableCell(row: Row)}
-	<!-- The table's own name: the namespace column beside it prints the path, so each cell says its
-	     thing once. Search and sort read the full id (`accessorKey: 'id'`). -->
 	<Link
 		class="text-foreground font-mono no-underline hover:underline"
-		href={tableHref(rowScope(row), row.id)}>{leafSegment(row.id)}</Link
+		href={tableHref(row.project, row.id)}>{leafSegment(row.id)}</Link
 	>
 {/snippet}
 {#snippet projectCell(row: Row)}
@@ -360,7 +368,7 @@
 {#snippet nsCell(row: Row)}
 	<Link
 		class="text-muted-foreground hover:text-foreground font-mono no-underline"
-		href={namespaceHref(rowScope(row), row.namespace)}>{namespaceLabel(row.namespace)}</Link
+		href={namespaceHref(row.project, row.namespace)}>{namespaceLabel(row.namespace)}</Link
 	>
 {/snippet}
 {#snippet figureCell({ row, figure }: { row: Row; figure: 'rows' | 'bytes' | 'modified' })}
@@ -392,7 +400,7 @@
 		<span class="text-muted-foreground text-sm"
 			>{scope !== null
 				? 'The tables you may see in this project.'
-				: 'Every table you may see, with its project.'}</span
+				: 'The tables you may see, each with its project.'}</span
 		>
 		{#if !unauthorized}
 			<Button variant="outline" size="sm" class="ml-auto" onclick={() => (declaring = true)}>
@@ -404,7 +412,7 @@
 	<TableDeclareForm
 		open={declaring && !unauthorized}
 		onclose={() => (declaring = false)}
-		onchanged={load}
+		onchanged={loadTables}
 	/>
 
 	{#if unauthorized}
@@ -416,20 +424,14 @@
 				> to see the tables.
 			</Alert.Title>
 		</Alert.Root>
-	{:else if offline}
-		<Alert.Root variant="destructive" size="sm" class="text-sm">
-			<Alert.Title
-				>The catalog could not be reached{lastStatus === 0 ? '' : ` (HTTP ${lastStatus})`}. Trying
-				again.</Alert.Title
-			>
-		</Alert.Root>
 	{:else}
 		<div class="mb-2.5 flex flex-wrap items-center gap-2">
 			<DataTableTextFilter
 				bind:value={
-					() => globalFilter,
+					() => (scope === null ? search.typed : globalFilter),
 					(v) => {
-						globalFilter = v;
+						if (scope === null) search.type(v);
+						else globalFilter = v;
 						toFirstPage();
 					}
 				}
@@ -449,43 +451,45 @@
 				>
 			{/if}
 		</div>
-		{#if labels.state.kind === 'ready'}
-			<LabelIndexNotice failures={labels.state.failures} filtering={labelFilter !== ''} />
-		{/if}
-		{#if sortedByFigure && kept > FIGURE_SORT_LIMIT}
-			<p class="text-muted-foreground mb-2 text-sm" data-testid="figure-sort-bound">
-				Sorted by the figures of the first {FIGURE_SORT_LIMIT} of {kept} tables, in name order; the others
-				are not read for the sort and come last. Narrow the list to sort it whole.
-			</p>
-		{/if}
-		{#if unread > 0}
-			<!-- The live region says one constant thing; the falling count beside it is for the eye only, so it is
-			     not announced at every answer. -->
-			<div class="mb-2 flex items-center gap-2" data-testid="figure-sort-reading">
-				<Spinner label="Reading the tables’ figures…" />
-				<span class="text-muted-foreground text-sm" aria-hidden="true"
-					>Reading the figures of {unread} more table{unread === 1 ? '' : 's'} to sort them</span
+		{#if offline}
+			<Alert.Root variant="destructive" size="sm" class="text-sm">
+				<Alert.Title
+					>The catalog could not be reached{lastStatus === 0 ? '' : ` (HTTP ${lastStatus})`}. Trying
+					again.</Alert.Title
 				>
-			</div>
-		{/if}
-		{#if indexFailure !== null}
-			<Alert.Root
-				variant="destructive"
-				size="sm"
-				class="text-sm"
-				data-testid="project-index-failed"
-			>
-				<Alert.Title>The tables could not be placed in their projects: {indexFailure}.</Alert.Title>
 			</Alert.Root>
 		{:else}
+			{#if labels.state.kind === 'ready'}
+				<LabelIndexNotice failures={labels.state.failures} filtering={labelFilter !== ''} />
+			{/if}
+			{#if sortedByFigure && kept > FIGURE_SORT_LIMIT}
+				<p class="text-muted-foreground mb-2 text-sm" data-testid="figure-sort-bound">
+					Sorted by the figures of the first {FIGURE_SORT_LIMIT} of {kept} tables, in name order; the
+					others are not read for the sort and come last. Narrow the list to sort it whole.
+				</p>
+			{/if}
+			{#if unread > 0}
+				<!-- The count is hidden from screen readers, which would announce it at every answer. -->
+				<div class="mb-2 flex items-center gap-2" data-testid="figure-sort-reading">
+					<Spinner label="Reading the tables’ figures…" />
+					<span class="text-muted-foreground text-sm" aria-hidden="true"
+						>Reading the figures of {unread} more table{unread === 1 ? '' : 's'} to sort them</span
+					>
+				</div>
+			{/if}
+			{#if more && !answering}
+				<p class="text-muted-foreground mb-2 text-sm" data-testid="tables-more">
+					The first {tables?.length} tables by name{search.settled || labelFilter
+						? ' that match'
+						: ''}. There may be more. Search by name or pick a label to find another.
+				</p>
+			{/if}
 			<DataTable
 				{table}
 				loading={tables === null ||
-					indexWaits ||
-					(labelFilter !== '' && labels.state.kind === 'loading')}
-				emptyMessage={labelFilter
-					? `No table you can see carries the label ${labelFilter}.`
-					: 'No tables visible to you. The list holds only the tables you have access to: ask a project admin for access, or declare one.'}
+					answering ||
+					(scope !== null && labelFilter !== '' && labels.state.kind === 'loading')}
+				{emptyMessage}
 				onrowclick={openDrawer}
 			/>
 		{/if}
@@ -505,7 +509,7 @@
 			</dd>
 			<dt class="text-muted-foreground">namespace</dt>
 			<dd class="m-0 break-all">
-				<Link class="font-mono" href={namespaceHref(rowScope(drawerRow), drawerRow.namespace)}
+				<Link class="font-mono" href={namespaceHref(drawerRow.project, drawerRow.namespace)}
 					>{catalogPath(drawerRow.namespace)}</Link
 				>
 			</dd>
@@ -513,20 +517,18 @@
 			<dd class="m-0"><LabelChips labels={drawerRow.labels} /></dd>
 		</dl>
 		<div class="flex gap-2">
-			<Button variant="outline" size="sm" href={tableHref(rowScope(drawerRow), drawerRow.id)}
+			<Button variant="outline" size="sm" href={tableHref(drawerRow.project, drawerRow.id)}
 				>Open detail</Button
 			>
-			<!-- R18 table previewer: deep-link onto the detail pane's preview tab, which reads the
-			     first N rows through the catalog's query door onto the shared data-table. -->
 			<Button
 				variant="outline"
 				size="sm"
-				href={tableHref(rowScope(drawerRow), drawerRow.id, 'tab=preview')}>Preview</Button
+				href={tableHref(drawerRow.project, drawerRow.id, 'tab=preview')}>Preview</Button
 			>
 			<Button
 				variant="outline"
 				size="sm"
-				href={tableHref(rowScope(drawerRow), drawerRow.id, 'tab=access')}>Access</Button
+				href={tableHref(drawerRow.project, drawerRow.id, 'tab=access')}>Access</Button
 			>
 		</div>
 	{/if}

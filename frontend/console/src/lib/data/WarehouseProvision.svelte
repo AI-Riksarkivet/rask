@@ -1,6 +1,5 @@
 <script lang="ts">
-	// A project's Provision form: a warehouse under the project open, its bucket defaulting to its id. Project-admin gated by the catalog (can_create_warehouse); the outcome goes up to the page's
-	// banner, and one write at a time runs on the page, so it shares the lifecycle actions' busy flag.
+	// The form that provisions a warehouse in a project; its bucket defaults to its id. Needs `can_create_warehouse`.
 	import { Button } from '@ui-kit/core/button';
 	import { Input } from '@ui-kit/core/input';
 	import * as Field from '@ui-kit/core/field';
@@ -15,12 +14,12 @@
 		onprovisioned,
 		onfailed,
 	}: {
-		/** The project the warehouse is provisioned under: the one whose page holds the form. */
 		project: string;
+		/** Shared with the page's other actions, so that it sends one write at a time. */
 		busy: boolean;
-		/** A write is going out: the last outcome no longer describes the page. */
+		/** Before the write goes out; the caller clears the last outcome. */
 		onstart: () => void;
-		/** The catalog provisioned it; the page says so and reads its list again. */
+		/** The caller must say so and read its list again. */
 		onprovisioned: (warehouse: Warehouse) => Promise<void>;
 		onfailed: (status: number, detail: string) => void;
 	} = $props();

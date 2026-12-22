@@ -47,6 +47,18 @@ describe('catalogListing', () => {
 			]);
 		},
 	);
+
+	it('reads past an empty page and stops once it holds enough rows', async () => {
+		const asked = catalogAnswering([
+			{ tables: [], page_token: 'one' },
+			{ tables: ['a$t1', 'a$t2'], page_token: 'two' },
+		]);
+
+		const answer = await catalogListing('/management/v1/tables?q=t', 'tables', { enough: 2 });
+
+		expect(answer).toEqual({ ok: true, data: { tables: ['a$t1', 'a$t2'], page_token: 'two' } });
+		expect(asked).toHaveLength(2);
+	});
 });
 
 describe('catalogJSON', () => {

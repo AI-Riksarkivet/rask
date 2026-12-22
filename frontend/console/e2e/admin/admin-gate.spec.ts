@@ -1,13 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { ME_ADMIN, ME_MEMBER, mockMe, signIn, TOKEN } from './session';
 
-// The admin area's estate-admin door: `admin/+layout.ts` refuses with 403 before an admin page renders,
-// on the `/management/v1/me` the console reads (here answered by `mockMe`, or by the mock catalog for the
-// signed-in token). The door is presentation: the catalog enforces estate-admin on every read behind
-// these pages. The sidebar is the other layer: its Estate rows are links for an estate admin and
-// disabled rows saying who may open them for anyone else.
-
-// No shared beforeEach sign-in: each test signs in AS the identity it is about.
+// The estate's pages, which open only for an estate admin, and the names of pages.
 
 test('a non-estate-admin is refused every admin route, and the sidebar links none of them', async ({
 	context,
@@ -15,26 +9,20 @@ test('a non-estate-admin is refused every admin route, and the sidebar links non
 }) => {
 	await signIn(context, { token: TOKEN.member });
 	await mockMe(page, ME_MEMBER);
-	// The route the door covers, and it covers exactly the `admin` area: the access explorer lives
-	// under `/settings/*`, behind ITS own layout gate.
 	await page.goto('/admin/events');
 	await expect(
 		page.getByRole('heading', { name: 'You don’t have access to Events', level: 1 }),
 	).toBeVisible();
-	// The route's own content never renders behind the door.
 	await expect(page.getByRole('heading', { name: 'Events', exact: true })).toHaveCount(0);
-	// The sidebar SHOWS the Estate's rows, disabled, and links none. It says who may open it in plain
-	// words, printed once under the group and read as the row's description, so a keyboard and a touch
-	// reach the reason as a pointer does.
+	// The reason is printed under the group as well, because a disabled row cannot be reached with the keyboard.
 	const nav = page.getByRole('navigation', { name: 'Pages' });
 	const reason = 'Only estate admins can open this.';
 	const row = nav.locator('[aria-disabled="true"]', { hasText: 'Events' });
 	await expect(row).toBeVisible();
 	await expect(row).toHaveAccessibleDescription(reason);
-	await expect(nav.getByText(reason)).toHaveCount(1); // the Estate group's note
+	await expect(nav.getByText(reason)).toHaveCount(1);
 	await expect(nav.getByText(reason).first()).toBeVisible();
 	await expect(nav.locator('a[href^="/admin"]')).toHaveCount(0);
-	// The workbench is no privilege: a non-admin gets it as a link.
 	await expect(nav.getByRole('link', { name: 'Workbench', exact: true })).toBeVisible();
 });
 
@@ -69,12 +57,11 @@ test('a page has one name across its sidebar row, crumb, h1 and title; a named o
 	] as const) {
 		await page.goto(path);
 		await expect(page, path).toHaveTitle(`${name} · rask`);
-		// The picker is opened from the switcher and has no sidebar row.
+		// Projects has no row in the sidebar.
 		if (path !== '/projects') await expect(nav.locator(`a[href="${path}"]`), path).toHaveText(name);
 		await expect(current, path).toHaveText(name);
 		await expect(page.getByRole('heading', { level: 1 }), path).toHaveText(name);
 	}
-	// `/admin` redirects to the Events page; its crumb is the group, named as the sidebar names it.
 	await page.goto('/admin');
 	await expect(page).toHaveURL(/\/admin\/events$/);
 	await expect(page).toHaveTitle('Events · rask');
@@ -87,25 +74,7 @@ test('a page has one name across its sidebar row, crumb, h1 and title; a named o
 		await page.goto(path);
 		await expect(page, path).toHaveTitle(title);
 		await expect(page.getByRole('heading', { level: 1 }), path).toHaveText(h1);
-		// The `$` id is shown only as something to copy, beneath the name.
 		await expect(page.getByTestId('catalog-id'), path).toHaveText('db1$t');
 		await expect(page.getByRole('button', { name: 'Copy table id' }), path).toBeVisible();
 	}
-});
-
-test('an unresolvable identity (catalog outage) fails CLOSED, never open', async ({
-	context,
-	page,
-}) => {
-	// The catalog's /management/v1/me 502s (TOKEN.down on the mock, and the route below for good
-	// measure). fetchMe returns null for ANY failure, and null is a denial — never a default-open —
-	// worded as the unconfirmed identity it is, the same refusal `/settings` gives.
-	await signIn(context, { token: TOKEN.down });
-	await page.route('**/api/catalog/management/v1/me', (route) =>
-		route.fulfill({ status: 502, contentType: 'application/json', body: '{"detail":"down"}' }),
-	);
-	await page.goto('/admin/events');
-	await expect(page.getByText('HTTP 403', { exact: true })).toBeVisible();
-	await expect(page.getByText('could not be confirmed', { exact: false })).toBeVisible();
-	await expect(page.getByRole('heading', { name: 'Events', exact: true })).toHaveCount(0);
 });

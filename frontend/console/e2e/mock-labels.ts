@@ -1,17 +1,8 @@
-// The catalog's label doors (ADR 0211), in memory, for the two mock catalogs (`mock-catalog.ts` and
-// `admin/mock-catalog.ts`): a project's definitions, the labels a table or a namespace carries, and a
-// project's labelled objects. Like everything mutable in those mocks it is kept per BEARER, so the
-// fullyParallel suite shares no state.
+// The label endpoints of both mock catalogs, with state per bearer. They refuse what the catalog refuses, except for
+// permissions: a test that needs a 403 sets it as an answer.
 //
-// It answers as the catalog does where a spec can tell: a name outside the label grammar or a reserved
-// one is 400 (code 13), an evolution that narrows the scope or the allowed values or changes the kind
-// is 400 (code 13), a value that does not fit the definition is 400 (code 13), and a delete while an
-// object carries the label is 409 (code 3). Who may do what is the catalog's FGA and is not modelled:
-// a spec that means a refusal seeds the door's answer, which the mocks serve first.
-//
-// `POST /__mock/labels` seeds a bearer's world: `{bearer, definitions?, objects?, warehouses?}`, each
-// object `{kind, id, project, labels}`, and `warehouses` each warehouse's project, which names the
-// project of an object that carries no label yet (a describe answers its project's `available`).
+// `POST /__mock/labels` sets the state: `{bearer, definitions?, objects?, warehouses?}`. An object is
+// `{kind, id, project, labels}`. `warehouses` gives the project of each warehouse, and so of an object without a label.
 
 type Kind = 'marker' | 'free_text' | 'enumerated';
 type Scope = 'namespace' | 'table';
@@ -58,14 +49,14 @@ const worldOf = (bearer: string): World => {
 const json = (data: unknown, status = 200): Response =>
 	new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
 
-/** The spec's error class each code the mock answers names, the problem body's title. */
+/** The title of a problem body, by Lance Namespace error code. */
 const TITLES: Record<number, string> = {
 	1: 'NamespaceNotFoundError',
 	3: 'NamespaceNotEmptyError',
 	13: 'InvalidInputError',
 };
 
-/** The catalog's problem body (`lakehouse.problems.envelope.problem_body`): RFC 9457 plus the spec's `code` and `error`. */
+/** The catalog's error body: RFC 9457 with `code` and `error` added. */
 const problem = (status: number, code: number, detail: string): Response => {
 	const title = TITLES[code] ?? 'InternalError';
 	const body = {
@@ -91,8 +82,7 @@ const answer = (o: Labelled): Record<string, unknown> => ({
 	labels: o.labels,
 });
 
-/** The world's record of an object, or a fresh one: an object that carries no label has one too, in
- *  the project of the warehouse its id opens with. */
+/** An object's record. One without labels gets a new record, in the project of the warehouse its id starts with. */
 function objectOf(world: World, kind: Scope, id: string): Labelled {
 	return (
 		world.objects.get(objectKey(kind, id)) ?? {
@@ -105,7 +95,6 @@ function objectOf(world: World, kind: Scope, id: string): Labelled {
 	);
 }
 
-/** A describe's answer: the object's labels and the definitions of its project for its kind. */
 const described = (world: World, o: Labelled): Record<string, unknown> => ({
 	...answer(o),
 	available: world.definitions.filter((d) => d.project === o.project && d.scope.includes(o.kind)),
@@ -154,7 +143,6 @@ function setLabel(world: World, kind: Scope, id: string, b: Record<string, unkno
 	const name = typeof b.name === 'string' ? b.name : '';
 	const value = typeof b.value === 'string' ? b.value : null;
 	const held = objectOf(world, kind, id);
-	// The object's project is the definition's: the mock keeps no warehouse registry.
 	const definition = world.definitions.find(
 		(d) => d.name === name && (held.project === '' || d.project === held.project),
 	);
@@ -176,7 +164,7 @@ function setLabel(world: World, kind: Scope, id: string, b: Record<string, unkno
 	return json(answer(next));
 }
 
-/** Serve a label door for `bearer`, or null when `url` is none of them. */
+/** `null` when `url` is not a label endpoint. */
 export async function labelDoor(req: Request, url: URL, bearer: string): Promise<Response | null> {
 	const path = url.pathname;
 	if (path === '/__mock/labels' && req.method === 'POST') {
@@ -260,4 +248,11 @@ export async function labelDoor(req: Request, url: URL, bearer: string): Promise
 		return json(answer(next));
 	}
 	return null;
+}
+
+/** The labels of one object, by name. */
+export function labelsOf(bearer: string, kind: Scope, id: string): Labelled['labels'] {
+	return (
+		[...worldOf(bearer).objects.values()].find((o) => o.kind === kind && o.id === id)?.labels ?? {}
+	);
 }

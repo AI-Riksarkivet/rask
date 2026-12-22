@@ -1,9 +1,7 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	// `/auth/login?redirect=<path>` — the shell's sign-in link: straight to the issuer, back to <path>.
-	// `&prompt=login` (sign-out against an issuer with no end-session endpoint) makes an issuer that
-	// keeps a session authenticate the person again rather than answer from it.
-	// On a stack that signs nobody in it is a no-op back to the landing, never a dead end.
+	// Sends the browser to the issuer, and afterwards to the path in `redirect`. With `prompt=login` the issuer must ask
+	// for the password again, even when it still has a session. With sign-in off this opens the start page.
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';

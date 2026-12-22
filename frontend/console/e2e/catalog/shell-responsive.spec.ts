@@ -1,22 +1,13 @@
 import { test, expect, type Route, type Page } from '@playwright/test';
 import { MOCK_CATALOG } from '../admin/ports';
 
-// Responsive contract for the console's shell (#105, `#lib/shell`). It imports nothing page-specific
-// and asserts nothing about a page's own content — every assertion is about chrome that every page
-// inherits from `AppShell`:
-//
-//   1. the document never scrolls sideways (scrollWidth <= clientWidth) at any width, so a wide
-//      table scrolls INSIDE its container and page content is never sliced off the viewport;
-//   2. the account control never overlaps the breadcrumb — the top bar's one variable-width entry;
-//   3. every page carries the same sidebar, whatever area it is in.
-//
-// Widths span the wide layout (1440, and 1024 = the collapse boundary itself), 900 and 600 (the widths
-// a sideways-scrolling body was first screenshotted at), and 768 in between.
+// The parts that `AppShell` gives every page, at several window widths: the page never scrolls sideways, the account
+// button never covers the breadcrumb, and every page has the same sidebar.
 
 const json = (route: Route, body: unknown, status = 200) =>
 	route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 
-// An estate admin: every sidebar row is a live link, the fullest rail the shell renders.
+// For an estate admin every row of the sidebar is a link.
 const ME_ADMIN = {
 	sub: 'alice',
 	name: 'Alice',
@@ -26,15 +17,14 @@ const ME_ADMIN = {
 	projects: [{ project: 'acme', role: 'admin' }],
 };
 
-// Deliberately long ids: a registry row wider than a 600px viewport is exactly what used to push
-// the document sideways, so the overflow assertion has something real to contain.
+// Long ids, so that a table row is wider than the narrowest window.
 const TABLES = [
 	'acme-bronze$a-very-long-table-identifier-for-overflow-checking-at-every-width',
 	'acme-silver$another-extremely-long-table-identifier-that-a-narrow-list-must-scroll',
 	'acme-gold$catalog',
 ] as const;
 
-/** The project's warehouses, each naming it: the project-scoped lists tell a row's project by them. */
+/** The lists find a table's project through its warehouse's record. */
 const WAREHOUSES = ['acme-bronze', 'acme-silver', 'acme-gold'].map((id) => ({
 	id,
 	project: 'acme',
@@ -44,14 +34,12 @@ const WAREHOUSES = ['acme-bronze', 'acme-silver', 'acme-gold'].map((id) => ({
 	created_at: '2026-07-01T00:00:00Z',
 }));
 
-/** A table as a list's table column names it: its own name, the namespace column beside it holding
- *  the path. */
+/** The table's own name, as a list shows it. */
 const leaf = (id: string): string => id.slice(id.lastIndexOf('$') + 1);
 
 const WIDTHS = [1440, 1024, 900, 768, 600];
 
-/** The shell's collapse breakpoint (`SHELL_COLLAPSE_BREAKPOINT`) — BELOW it the sidebar is an
- *  off-canvas sheet; at or above it, a rail in the document. */
+/** The design system's `SHELL_COLLAPSE_BREAKPOINT`, in pixels. In a narrower window the sidebar is a sheet. */
 const COLLAPSE_AT = 1024;
 
 test.beforeEach(async ({ page }) => {
@@ -60,17 +48,15 @@ test.beforeEach(async ({ page }) => {
 		if (path === '/management/v1/me') return json(route, ME_ADMIN);
 		return route.fallback();
 	});
-	// Everything but `me` falls through to the mock catalog. This is the AUTH-OFF preview: no session,
-	// so the bearer is "" — the one spec allowed to seed that shared bucket. The deliberately LONG table
-	// ids are what stress the layout.
+	// Sign-in is off here, so the bearer is empty and all such tests share its state in the mock. No other test file may set
+	// answers for it.
 	await page.request.post(`${MOCK_CATALOG}/__mock/seed`, {
 		data: {
 			bearer: '',
 			routes: {
-				'GET /v1/table': { tables: TABLES },
+				'GET /management/v1/tables': { tables: TABLES },
 				'GET /management/v1/warehouses': { warehouses: WAREHOUSES },
-				// Each warehouse's own record: a table page the catalog does not describe links in its breadcrumb only
-				// the ancestors it confirms (#901), and these are.
+				// The breadcrumb links only to warehouses that it can read.
 				...Object.fromEntries(WAREHOUSES.map((w) => [`GET /management/v1/warehouses/${w.id}`, w])),
 				'GET /management/v1/projects/acme': {
 					project: 'acme',
@@ -82,8 +68,7 @@ test.beforeEach(async ({ page }) => {
 	});
 });
 
-/** Land on a page route with the shell fully resolved: the identity has landed (so the account
- *  control is past its skeleton state) and, on the tables list, the rows have rendered. */
+/** Opens a page and waits for the account button and, on the tables list, for the rows. */
 async function openShell(page: Page, path = '/projects/acme?tab=tables'): Promise<void> {
 	await page.goto(path);
 	await expect(page.getByRole('button', { name: 'Account' })).toBeVisible();
@@ -124,8 +109,7 @@ for (const width of WIDTHS) {
 	});
 }
 
-/** What a sidebar offers, in order: each row's name and, for a link, where it goes. The project's
- *  warehouse tree is left out: it opens to the page on screen, so it differs page by page by design. */
+/** The sidebar's rows with their links, without the warehouse tree, which opens at the page on screen and so differs. */
 async function sidebarRows(page: Page): Promise<string[]> {
 	const nav = page.getByRole('navigation', { name: 'Pages' });
 	await expect(nav.getByRole('link', { name: 'Workbench', exact: true })).toBeVisible();
@@ -161,15 +145,13 @@ test('every page of a project carries the same sidebar, and a page outside one t
 		await expect(page.getByRole('button', { name: 'Account' })).toBeVisible();
 		expect(await sidebarRows(page), path).toEqual(inProject);
 	}
-	// Off any project the rail holds no project's rows.
+	// These pages are in no project.
 	for (const path of ['/projects', '/admin/events', '/workbench']) {
 		await page.goto(path);
 		await expect(page.getByRole('button', { name: 'Account' })).toBeVisible();
 		const rows = await sidebarRows(page);
 		expect(rows, path).toEqual(inProject.filter((row) => !row.includes('/projects/acme')));
 	}
-	// One header row: the rail's toggle, the breadcrumb, the bell and the account menu, and no second
-	// bar of page links.
 	const header = page.locator('header');
 	await expect(header.getByRole('navigation')).toHaveCount(1);
 	await expect(header.getByRole('navigation', { name: 'Breadcrumb' })).toBeVisible();
@@ -181,23 +163,19 @@ test('the breadcrumb truncates MIDDLE segments and always shows the current page
 	await page.setViewportSize({ width: 600, height: 900 });
 	await page.goto(`/projects/acme/tables/${encodeURIComponent(TABLES[0])}`);
 	const crumbs = page.getByRole('navigation', { name: 'Breadcrumb' });
-	// The current page is the LAST crumb and is never the one that gets dropped (the label is the
-	// table's own name, the last segment of its path, as written).
+	// The last part is the current page and always stays visible.
 	const current = crumbs.locator('[data-slot="breadcrumb-page"]');
 	await expect(current).toBeVisible();
 	await expect(current).toHaveText(TABLES[0].split('$').at(-1) ?? '');
-	// A middle segment is folded behind an ellipsis affordance rather than squeezing the trail…
+	// The menu behind the ellipsis holds the parts in between.
 	const ellipsis = crumbs.locator('[data-slot="breadcrumb-ellipsis"]');
 	await expect(ellipsis).toBeVisible();
-	// …and folding hides it from the ROW, not from the user: the skipped ancestor is still one click
-	// away, so the trail stays navigable.
 	await ellipsis.click();
 	await expect(page.getByRole('menuitem', { name: 'acme-bronze' })).toHaveAttribute(
 		'href',
 		'/projects/acme/warehouses/acme-bronze',
 	);
 	await page.keyboard.press('Escape');
-	// The breadcrumb bar itself never overflows its row.
 	const fits = await crumbs.evaluate((el) => el.scrollWidth <= el.clientWidth + 1);
 	expect(fits).toBe(true);
 });
@@ -205,24 +183,18 @@ test('the breadcrumb truncates MIDDLE segments and always shows the current page
 test('the breadcrumb is the path alone, and writes identifiers as they are', async ({ page }) => {
 	await page.setViewportSize({ width: 1440, height: 900 });
 	const trail = page.getByRole('navigation', { name: 'Breadcrumb' });
-	// The crumbs are the list's items; a separator is drawn but is no item of the list.
 	const crumbs = trail.getByRole('listitem');
-	// innerText, not textContent: it is what the reader sees, CSS text-transform included, and an
-	// identifier re-cased by a stylesheet misreports the data the page is about.
+	// The inner text includes what a stylesheet does to the case of a name.
 	const seen = { useInnerText: true } as const;
 
-	// A catalog object's page: the trail starts at the project, then the object's path through its
-	// warehouse (ADR 0236), each segment printed exactly as the catalog names it.
 	await page.goto(`/projects/acme/tables/${encodeURIComponent(TABLES[2])}`);
 	await expect(page.getByRole('button', { name: 'Account' })).toBeVisible();
 	await expect(crumbs).toHaveText(['acme', ...TABLES[2].split('$')], seen);
-	// Separators go between crumbs: the trail starts with a name, and n crumbs have n - 1 separators.
 	const separators = trail.locator('li[aria-hidden="true"]');
 	await expect(trail.locator('li').first()).not.toHaveAttribute('aria-hidden', 'true');
 	await expect(separators).toHaveCount(TABLES[2].split('$').length);
 
-	// Users & roles is of the Estate group, so its first crumb is the group's plain text, as the
-	// sidebar groups it; `/settings` is no page of its own.
+	// `/settings` is no page, so the first part is the name of the sidebar's group, as text.
 	await page.goto('/settings/access');
 	await expect(page.getByRole('button', { name: 'Account' })).toBeVisible();
 	await expect(crumbs).toHaveText(['Estate', 'Users & roles'], seen);
@@ -238,17 +210,15 @@ test(`the sidebar is off-canvas below ${COLLAPSE_AT}px and on-canvas above it (#
 }) => {
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await openShell(page);
-	// Desktop: the app nav is laid out in the document.
 	await expect(page.locator('[data-slot="sidebar"][data-state="expanded"]')).toBeVisible();
 
 	await page.setViewportSize({ width: 600, height: 900 });
-	// Mobile: no in-document sidebar at all — it becomes a sheet behind the trigger.
 	await expect(page.locator('[data-slot="sidebar"][data-state]')).toHaveCount(0);
 	await page.getByRole('button', { name: 'Toggle Sidebar' }).click();
 	await expect(page.locator('[data-sidebar="sidebar"][data-mobile="true"]')).toBeVisible();
 });
 
-/** Open the phone-width sheet from its trigger with the keyboard, on the tables list. */
+/** Opens the sidebar's sheet at phone width, with the keyboard. */
 async function openSheet(page: Page) {
 	await page.setViewportSize({ width: 390, height: 844 });
 	await openShell(page);
@@ -261,7 +231,7 @@ async function openSheet(page: Page) {
 }
 
 test('at phone width Escape on one of the sheet’s rows closes it', async ({ page }) => {
-	// Each row is a tooltip trigger on the desktop rail; in the sheet none takes the key.
+	// A row with a tooltip would take the Escape key, so the sheet's rows must have none.
 	const sheet = await openSheet(page);
 	await sheet.getByRole('link', { name: 'Access' }).focus();
 	await page.keyboard.press('Escape');
@@ -308,12 +278,10 @@ test('a table wider than the viewport scrolls INSIDE its card (#105)', async ({ 
 			scrolls: scroller.scrollWidth > scroller.clientWidth,
 		};
 	});
-	// The card is bounded by the viewport…
+	// The table scrolls inside its card.
 	expect(measured.cardWidth).toBeLessThanOrEqual(600);
 	expect(measured.cardRight).toBeLessThanOrEqual(600);
-	// …the wide table scrolls inside it…
 	expect(measured.scrolls).toBe(true);
-	// …and the document is never pushed sideways instead.
 	const doc = await page.evaluate(() => document.documentElement.scrollWidth);
 	expect(doc).toBeLessThanOrEqual(600);
 });
@@ -326,8 +294,7 @@ test('at 1440 px a page uses the width the shell gives it (#901)', async ({ page
 		await expect(heading, path).toBeVisible();
 		const measured = await heading.evaluate((h1) => {
 			const main = h1.closest('main')!.getBoundingClientRect().width;
-			// The page's column is the h1's block: a capped column is narrower than the inset by far
-			// more than its padding.
+			// A page with a maximum width is narrower than `main` by far more than its padding.
 			const column = h1.closest('section, header')!.getBoundingClientRect().width;
 			return { main, column };
 		});

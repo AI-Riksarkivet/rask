@@ -2,20 +2,13 @@ import { liveRead, type LiveCursor } from '#lib/api/live.svelte.ts';
 import { commitFeed, controlFeed } from './feeds.api.ts';
 
 /**
- * The console's live CURSORS. The reader itself — `liveRead`, and the rules that make it not a
- * timer — lives in `#lib/api/live.svelte.ts`; what stays here wraps this app's own `feeds.api.ts`.
- *
- * Re-exported so consumers keep importing from one place: a surface asks the app for liveness
- * rather than reaching past it into a package.
- *
- * Pass a cursor (not a call of it) to `liveRead`, which opens it on mount:
+ * The console's live cursors. Pass one to `liveRead` uncalled, since `liveRead` opens it on mount:
  *
  *     liveRead(commitTick, () => load());
  */
 export { liveRead, type LiveCursor };
 
-/** The commit cursor, from the ONE shared `commitFeed` stream, so every data-shaped surface on a
- *  page advances on the same number. */
+/** Moves when a commit the caller may see lands. */
 export function commitTick(): LiveCursor {
 	const feed = commitFeed();
 	return {
@@ -28,8 +21,7 @@ export function commitTick(): LiveCursor {
 	};
 }
 
-/** The CONTROL-plane cursor — for the surfaces whose changes are governance mutations (grants,
- *  warehouses, tenants) rather than data movement; those never move the commit cursor. */
+/** Moves on a governance change (grants, warehouses, projects), and only for an estate admin. */
 export function controlTick(): LiveCursor {
 	const feed = controlFeed();
 	return {

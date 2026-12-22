@@ -1,6 +1,5 @@
 <script lang="ts" module>
-	/** What the dialog does: `branch` creates one, `tag` creates one (on `version` when given), `move` moves the
-	 *  tag `tag`. */
+	/** `branch` and `tag` create one, `move` moves the tag to another version. */
 	export type RefDialogMode =
 		| { kind: 'branch' }
 		| { kind: 'tag'; version?: number }
@@ -8,9 +7,7 @@
 </script>
 
 <script lang="ts">
-	// The one dialog the Versions tab creates and moves its refs in: a new branch from a version, a new tag on a
-	// version, or an existing tag moved to another. Nothing here is a form on the page until its action is
-	// pressed; the dialog owns its draft, its one write in flight and its refusal, and closes on success.
+	// The dialog that creates a branch or a tag, or moves a tag.
 	import { Button } from '@ui-kit/core/button';
 	import { Dialog } from '@ui-kit/core/dialog';
 	import * as Alert from '@ui-kit/core/alert';
@@ -30,9 +27,8 @@
 		open?: boolean;
 		mode: RefDialogMode;
 		table: string;
-		/** The versions a branch may start from or a tag may name, as select options. */
 		versionOptions: { value: string; label: string }[];
-		/** A write landed: the page reads the table's refs again. */
+		/** After a write; the caller must read the table's branches and tags again. */
 		onchange: () => void;
 	} = $props();
 

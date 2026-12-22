@@ -1,10 +1,6 @@
-/**
- * The client error report: one record per unhandled error, with nothing of the sign-in round trip in it.
- */
 import { describe, expect, test } from 'vitest';
 import { makeClientErrorHandler, type ErrorReport } from './observability';
 
-/** The reports an unhandled error at `url` produces. */
 function reportsAt(url: string): ErrorReport[] {
 	const reports: ErrorReport[] = [];
 	const handle = makeClientErrorHandler('console', (report) => reports.push(report));

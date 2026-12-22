@@ -1,27 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { LayoutConfig } from 'horizon-layout';
 import { defaultLayout } from './layout.ts';
+import { memoryStorage } from './memory-storage.ts';
 import { openWorkbenchStore, viewsOf } from './store.ts';
 import { DockViews } from './views.svelte.ts';
 
-/** A `Storage` over a Map: the test environment has no DOM. */
-function memoryStorage(initial: Record<string, string> = {}): Storage {
-	const kept = new Map(Object.entries(initial));
-	return {
-		getItem: (key) => kept.get(key) ?? null,
-		setItem: (key, value) => void kept.set(key, value),
-		removeItem: (key) => void kept.delete(key),
-		clear: () => kept.clear(),
-		key: (index) => [...kept.keys()][index] ?? null,
-		get length() {
-			return kept.size;
-		},
-	};
-}
-
 const tablesOnly: LayoutConfig = { root: { tabs: ['tables'], activeTabIndex: 0 } };
 
-/** The sidebar's state model over a store, with the dock's live layout in `live.layout`. */
+/** `live.layout` stands in for the layout on screen. */
 async function viewsOver(storage: Storage) {
 	const store = await openWorkbenchStore(null, () => storage);
 	const live: { layout: LayoutConfig } = { layout: defaultLayout() };
@@ -68,13 +54,12 @@ describe('the named views', () => {
 		expect(views.select(views.activeId ?? '')).toEqual({ status: 'ok', layout: tablesOnly });
 	});
 
-	it('deleting the active view leaves the arrangement on screen as the draft', async () => {
-		const { views, live } = await viewsOver(memoryStorage());
+	it('deleting the active view leaves no view active', async () => {
+		const { views } = await viewsOver(memoryStorage());
 		await views.saveAs('Both');
 		const id = views.activeId ?? '';
 		expect(await views.remove(id)).toBe(true);
 		expect(views.activeId).toBeNull();
 		expect(views.views).toEqual([]);
-		expect(live.layout).toEqual(defaultLayout());
 	});
 });
