@@ -20,7 +20,7 @@ const ROUND_TRIP = /^\/auth\/(login|callback)(\?|$)/;
  */
 export const load: LayoutLoad = async ({ fetch, url, untrack }) => {
 	await initAuth(fetch);
-	if (auth.configError) error(503, `Sign-in is not configured: ${auth.configError}`);
+	if (auth.configError) error(503, auth.configError);
 	const path = untrack(() => url.pathname + url.search);
 	if (auth.enabled && !auth.session && !ROUND_TRIP.test(path)) {
 		await login(path);

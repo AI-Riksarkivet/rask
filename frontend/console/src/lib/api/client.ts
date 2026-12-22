@@ -2,7 +2,8 @@
 // bearer, which the app supplies through `setBearerProvider`.
 //
 // Every request leaves through `send`. On a 401 it renews the session once and sends the request again; a
-// 401 means the door did nothing, so a write is as safe to resend as a read.
+// 401 means the door did nothing, so a write is as safe to resend as a read. One the network dropped may have
+// arrived, so only a GET or a HEAD is sent again.
 import * as v from 'valibot';
 
 /** A read's timeout: a hung backend must not stack poll ticks. */
@@ -144,6 +145,23 @@ function sameOrigin(url: string): boolean {
 	}
 }
 
+/** How long until a read the network dropped is asked again. Chromium drops every connection it is opening when an
+ *  interface of the machine gains or loses an address (a VPN, a container), twice within 30 ms (measured on 158). */
+const ASK_AGAIN_MS = 250;
+
+/** The answer to `ask`, which is called once more when the network dropped the request, so only for a request that may
+ *  arrive twice. */
+export async function askAgainIfDropped(ask: () => Promise<Response>): Promise<Response> {
+	try {
+		return await ask();
+	} catch (err) {
+		// `fetch` rejects with a TypeError for the network, and with a DOMException for a timeout or an abort.
+		if (!(err instanceof TypeError)) throw err;
+	}
+	await new Promise((resolve) => setTimeout(resolve, ASK_AGAIN_MS));
+	return ask();
+}
+
 interface Sending {
 	/** The browser's by default; a load function passes its own. */
 	fetch?: typeof globalThis.fetch | undefined;
@@ -164,8 +182,11 @@ async function send(input: string, init: RequestInit, sending: Sending = {}): Pr
 	const attempt = (bearer: string | undefined): Promise<Response> => {
 		const headers = new Headers(init.headers);
 		if (bearer) headers.set('authorization', `Bearer ${bearer}`);
-		const signal = sending.timeoutMs ? timeoutSignal(sending.timeoutMs) : init.signal;
-		return doFetch(input, { ...init, headers, ...(signal ? { signal } : {}) });
+		const ask = (): Promise<Response> => {
+			const signal = sending.timeoutMs ? timeoutSignal(sending.timeoutMs) : init.signal;
+			return doFetch(input, { ...init, headers, ...(signal ? { signal } : {}) });
+		};
+		return isRead(init) ? askAgainIfDropped(ask) : ask();
 	};
 	const mayCarry = sameOrigin(input) && !new Headers(init.headers).has('authorization');
 	const bearer = mayCarry ? (sending.bearer ?? currentBearer()) : undefined;

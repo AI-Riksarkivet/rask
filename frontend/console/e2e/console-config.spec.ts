@@ -37,6 +37,19 @@ for (const { name, answer, why } of [
 	});
 }
 
+test('the console starts although the network dropped its first request for /config.json', async ({
+	page,
+}) => {
+	let asked = 0;
+	await page.route('**/config.json', (route) =>
+		asked++ === 0 ? route.abort('internetdisconnected') : route.continue(),
+	);
+
+	await page.goto('/');
+
+	await expect(page.getByRole('navigation', { name: 'Pages' })).toBeVisible();
+});
+
 test('a malformed percent-escape in the path is a 400, not a server error', async ({ request }) => {
 	const res = await request.get('/catalog/%E0%A4%A');
 	expect(res.status()).toBe(400);

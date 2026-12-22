@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import { refusedAsProtected, upstreamJSON, type ApiFailure } from './client';
 
 async function failureOf(respond: () => Promise<Response>): Promise<ApiFailure> {
@@ -85,5 +85,33 @@ describe('a request no answer came to', () => {
 		const failure = await failureOf(() => Promise.reject(thrown));
 
 		expect([failure.status, failure.timedOut]).toEqual([0, timedOut]);
+	});
+});
+
+describe('a request that no answer came to', () => {
+	afterEach(() => vi.useRealTimers());
+
+	const dropped = new TypeError('Failed to fetch');
+	test.each([
+		['a read the network dropped is asked again', 'GET', dropped, 2],
+		['a write is not, since it may have landed', 'POST', dropped, 1],
+		['a read that timed out is not', 'GET', new DOMException('late', 'TimeoutError'), 1],
+	])('%s', async (_, method, failure, asked) => {
+		vi.useFakeTimers();
+		const ask = vi
+			.fn<() => Promise<Response>>()
+			.mockRejectedValueOnce(failure)
+			.mockImplementation(async () => Response.json({ project: 'acme' }));
+
+		const answer = upstreamJSON({
+			fetch: ask as unknown as typeof fetch,
+			base: '/api/catalog',
+			path: '/management/v1/projects/acme',
+			init: { method },
+			upstream: 'catalog',
+		});
+		await vi.runAllTimersAsync();
+
+		expect([(await answer).ok, ask.mock.calls.length]).toEqual([asked === 2, asked]);
 	});
 });

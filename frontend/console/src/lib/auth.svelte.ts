@@ -14,7 +14,7 @@
  */
 import { InMemoryWebStorage, User, UserManager, WebStorageStateStore } from 'oidc-client-ts';
 import * as v from 'valibot';
-import { setBearerProvider, setBearerRenewal } from '#lib/api/client.ts';
+import { askAgainIfDropped, setBearerProvider, setBearerRenewal } from '#lib/api/client.ts';
 import { sameOriginPath } from './return-path.ts';
 
 /** `/config.json`. `scopes` must carry the lakehouse's audience scope (Dex's
@@ -41,7 +41,7 @@ export interface Session {
 class AuthState {
 	/** Whether this stack signs people in at all. */
 	enabled = $state(false);
-	/** Why `/config.json` could not be used; the console then runs nothing. */
+	/** Why the console has no usable `/config.json`, as a sentence; it then runs nothing. */
 	configError = $state<string | null>(null);
 	session = $state.raw<Session | null>(null);
 	/** The session's token expired or was refused, and the issuer gave no new one. */
@@ -71,16 +71,22 @@ function toSession(user: User): Session {
 type ConfigRead = { off: true } | { off: false; config: ConsoleConfig } | { error: string };
 
 async function readConfig(fetch: typeof globalThis.fetch): Promise<ConfigRead> {
+	const unusable = (why: string) => ({ error: `Sign-in is not configured: /config.json ${why}` });
 	let body: unknown;
 	try {
-		const res = await fetch('/config.json', { headers: { accept: 'application/json' } });
-		if (!res.ok) return { error: `/config.json answered ${res.status}` };
+		const res = await askAgainIfDropped(() =>
+			fetch('/config.json', { headers: { accept: 'application/json' } }),
+		);
+		if (!res.ok) return unusable(`answered ${res.status}`);
 		body = await res.json();
 	} catch (err) {
-		return { error: `/config.json could not be read: ${String(err)}` };
+		if (err instanceof SyntaxError) return unusable(`is not JSON: ${err.message}`);
+		return {
+			error: `The console could not load its settings: ${String(err)}. Reload the page to try again.`,
+		};
 	}
 	const read = v.safeParse(ConsoleConfigSchema, body);
-	if (!read.success) return { error: `/config.json is malformed: ${v.summarize(read.issues)}` };
+	if (!read.success) return unusable(`is malformed: ${v.summarize(read.issues)}`);
 	return 'signIn' in read.output ? { off: true } : { off: false, config: read.output };
 }
 

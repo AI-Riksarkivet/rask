@@ -263,8 +263,9 @@ issuer and returns to the requested path; the `/auth/*` pages are the round trip
 (`auth.svelte.ts`) exchanges it (`signinSilent`, the refresh-token grant, never an iframe: the console forbids
 framing itself) a minute before the access token expires and when a door answers 401: `#lib/api/client.ts`'s `send`,
 the one way a request leaves the browser, asks for one renewal and sends the request again, a write included, since a
-401 means the door did nothing. Callers during an exchange share it, so a burst of 401s spends one refresh token. A
-session that cannot be renewed (no refresh token, or the issuer refuses it) has ENDED once a door refused its token or
+401 means the door did nothing. Callers during an exchange share it, so a burst of 401s spends one refresh token.
+A GET or a HEAD the network dropped is asked again once, `/config.json` too (`askAgainIfDropped`): Chromium drops every
+connection it is opening when an interface of the machine gains or loses an address (a VPN, a container). A session that cannot be renewed (no refresh token, or the issuer refuses it) has ENDED once a door refused its token or
 it expired: `auth.ended`, and the root layout shows a notice with "Sign in again", floating above every layer and announced once; an open modal also gets a copy first in its own flow (`#lib/session/into-open-modal.ts`), since its focus scope keeps the keyboard from the page. Nothing redirects on a timer, so
 what a person typed is never thrown away. The mock issuer takes its behaviour per spec by cookie (`issuerBehaviour`
 in `e2e/admin/session.ts`: the token's lifetime, an authorize error, the renewed token, a refused refresh).
@@ -283,8 +284,8 @@ Dex v2.46.1 keeps sessions, reads `prompt` (`server/authflow/login.go`) and adve
 which the product chart renders from its values (`rask-console-config`: `auth.oidc.issuer`, `console.oidc.clientId`,
 `console.oidc.scopes`), so the built app carries no environment. `issuer` may be absolute or a
 same-origin path. Sign-in is OFF only where the config says so, `{"signIn": false}` (no bearer is sent; the auth-off
-Playwright project serves `e2e/console-config.off.json`). A missing or malformed `/config.json` fails closed:
-`auth.svelte.ts` sets `configError`, and the root `+layout.ts` answers 503 saying why, with no `/api` call.
+Playwright project serves `e2e/console-config.off.json`). A missing, malformed or unreachable `/config.json` fails
+closed: `auth.svelte.ts` sets `configError`, and the root `+layout.ts` answers 503 saying why, with no `/api` call.
 
 **The scopes are load-bearing.** The lakehouse's governed doors refuse a token whose `aud` does not name the
 lakehouse, which Dex grants through `audience:server:client_id:<audience>`, and, where `auth.oidc.connectors` names a
@@ -496,6 +497,9 @@ carrying the `mock_oidc_no_end_session` cookie, `withoutEndSession()` in `e2e/ad
 identity cookie, and like an issuer that keeps one, it answers `prompt=login` with its login page even while it holds it. There is no test-only
 bypass in the app. Ports are declared in `e2e/ports.ts` and `e2e/admin/ports.ts`. A read the
 browser makes can also be stubbed per spec with `page.route`, except in a spec that opens a popout: with a route on the context, Playwright holds the stylesheet requests of a window opened as `about:blank`, and the window renders unstyled for a reason the app does not have (measured 2026-11-11, Playwright 1.65).
+On a host that runs the cluster, a failure with `net::ERR_NETWORK_CHANGED` in its trace (`--trace retain-on-failure`) is a pod
+that started or ended, and leaves a blank page or a read that failed: `rask-rustfs-bucket-events` starts one every five
+minutes, on the minute.
 
 **TypeScript.** `strict` and `noUncheckedIndexedAccess` are on in the app (`frontend/console/tsconfig.json`);
 `exactOptionalPropertyTypes` stays off for an upstream reason in Svelte code (Bits UI "union too complex"), and is on for
